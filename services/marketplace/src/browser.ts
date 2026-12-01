@@ -829,6 +829,10 @@ const SETTLE_POLL_INTERVAL_MS = 200;
  * extraction spends no settle budget; an abort ends the window by throwing the caller's abort
  * reason, exactly as the inline loops this helper replaced did. Both Facebook backends poll the
  * same way, so the idiom is owned here once and cannot drift per call site.
+ *
+ * Playwright `page.evaluate` cannot be cancelled directly; each in-flight extraction is bounded by
+ * the page work itself, so aborting or timing out the window stops polling but never cancels an
+ * already-dispatched evaluation.
  */
 export async function settleUntil<T>(input: {
   extract: () => Promise<T>;

@@ -239,7 +239,10 @@ export class FacebookMessengerBackend implements ConversationBackend {
             threadPath: MESSENGER_THREAD_PATH,
             limits: { ...MESSENGER_EXTRACT_LIMITS, maxThreads: this.maxThreads }
           };
-          return settleUntil({
+          // `await` inside the try: the finally detaches the response listener and snapshots the
+          // collector, so returning the pending promise would let it run after the settle window's
+          // evidence was already collected (review #293).
+          return await settleUntil({
             extract: () => page.evaluate(extractMessengerInboxPage, extractOptions),
             accepted: (result) => classifyMessengerInboxPage(result) !== 'unknown',
             timeoutMs: this.settleTimeoutMs,
