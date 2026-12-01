@@ -11,6 +11,12 @@ describe('resolveCredentialBaseUrl loopback acceptance', () => {
     expect(resolveCredentialBaseUrl('http://[::1]:9000', hosts, message)).toBe('http://[::1]:9000');
     expect(resolveCredentialBaseUrl('http://[::1]', hosts, message)).toBe('http://[::1]');
     expect(resolveCredentialBaseUrl('http://[::1]:9000/api', hosts, message)).toBe('http://[::1]:9000/api');
+    expect(resolveCredentialBaseUrl('http://[::1]:9901/', hosts, message)).toBe('http://[::1]:9901');
+  });
+
+  it('matches a bracketed IPv6 literal written into allowedHttpsHosts', () => {
+    // Non-loopback so only the allowlist branch can accept it.
+    expect(resolveCredentialBaseUrl('https://[2001:db8::1]/api', ['[2001:db8::1]'], message)).toBe('https://[2001:db8::1]/api');
   });
 
   it('accepts canonicalized IPv6 loopback spellings', () => {
