@@ -1,5 +1,5 @@
 import { errors } from 'playwright';
-import { BrowserSessionManager, sleepUntilAbort } from './browser.js';
+import { BrowserSessionManager, settleUntil, sleepUntilAbort } from './browser.js';
 import type { ConversationBackend, ConversationThreadListPage, ConsumerThreadListPage, ConsumerThreadSearchPage } from './backend.js';
 import { ProviderError as MarketplaceProviderError, renderDeliveredMessage } from './backend.js';
 import { validateTimeout } from './timeout.js';
@@ -239,14 +239,15 @@ export class FacebookMessengerBackend implements ConversationBackend {
             threadPath: MESSENGER_THREAD_PATH,
             limits: { ...MESSENGER_EXTRACT_LIMITS, maxThreads: this.maxThreads }
           };
-          let pageResult = await page.evaluate(extractMessengerInboxPage, extractOptions);
-          const deadline = Date.now() + this.settleTimeoutMs;
-          while (classifyMessengerInboxPage(pageResult) === 'unknown' && Date.now() < deadline && !taskSignal.aborted) {
-            await sleepUntilAbort(200, taskSignal);
-            if (!taskSignal.aborted) pageResult = await page.evaluate(extractMessengerInboxPage, extractOptions);
-          }
-          if (taskSignal.aborted) throw taskSignal.reason ?? new Error('Browser operation aborted');
-          return pageResult;
+          // `await` inside the try: the finally detaches the response listener and snapshots the
+          // collector, so returning the pending promise would let it run after the settle window's
+          // evidence was already collected (review #293).
+          return await settleUntil({
+            extract: () => page.evaluate(extractMessengerInboxPage, extractOptions),
+            accepted: (result) => classifyMessengerInboxPage(result) !== 'unknown',
+            timeoutMs: this.settleTimeoutMs,
+            signal: taskSignal
+          });
         } finally {
           page.off('response', handler);
           await waitForReadFlush(pendingReads, this.graphqlFlushTimeoutMs);
@@ -484,21 +485,18 @@ export class FacebookMessengerBackend implements ConversationBackend {
           signal: taskSignal
         });
         const extractOptions = { limits: MESSENGER_EXTRACT_LIMITS };
-        let result = await page.evaluate(extractMessengerThreadPage, extractOptions);
-        let resultKind = classifyMessengerThreadPage(result);
-        const deadline = Date.now() + this.settleTimeoutMs;
         // An unrecognized layout keeps settling, and so does an unverified absence: a page can
         // show the unavailable notice before its conversation rows render, so absence counts as
         // verified only when it survives the same settle window (#150).
-        while ((resultKind === 'unknown' || resultKind === 'unavailable') && Date.now() < deadline && !taskSignal.aborted) {
-          await sleepUntilAbort(200, taskSignal);
-          if (!taskSignal.aborted) {
-            result = await page.evaluate(extractMessengerThreadPage, extractOptions);
-            resultKind = classifyMessengerThreadPage(result);
-          }
-        }
-        if (taskSignal.aborted) throw taskSignal.reason ?? new Error('Browser operation aborted');
-        return result;
+        return settleUntil({
+          extract: () => page.evaluate(extractMessengerThreadPage, extractOptions),
+          accepted: (result) => {
+            const kind = classifyMessengerThreadPage(result);
+            return kind !== 'unknown' && kind !== 'unavailable';
+          },
+          timeoutMs: this.settleTimeoutMs,
+          signal: taskSignal
+        });
       });
     } catch (error) {
       mapBrowserOperationError(error, signal, {
@@ -572,17 +570,18 @@ export class FacebookMessengerBackend implements ConversationBackend {
         // Verify the page is a recognized thread conversation before typing anything. A page
         // that cannot be recognized as a thread is an upstream error and is never typed into.
         const extractOptions = { limits: MESSENGER_EXTRACT_LIMITS };
-        let pageKind = classifyMessengerThreadPage(await page.evaluate(extractMessengerThreadPage, extractOptions));
-        const deadline = Date.now() + this.settleTimeoutMs;
         // Same settle rule as the read path: an early notice must survive the window before it
         // ends the verification either way (#150).
-        while ((pageKind === 'unknown' || pageKind === 'unavailable') && Date.now() < deadline && !taskSignal.aborted) {
-          await sleepUntilAbort(200, taskSignal);
-          if (!taskSignal.aborted) {
-            pageKind = classifyMessengerThreadPage(await page.evaluate(extractMessengerThreadPage, extractOptions));
-          }
-        }
-        if (taskSignal.aborted) throw taskSignal.reason ?? new Error('Browser operation aborted');
+        const verified = await settleUntil({
+          extract: () => page.evaluate(extractMessengerThreadPage, extractOptions),
+          accepted: (result) => {
+            const kind = classifyMessengerThreadPage(result);
+            return kind !== 'unknown' && kind !== 'unavailable';
+          },
+          timeoutMs: this.settleTimeoutMs,
+          signal: taskSignal
+        });
+        const pageKind = classifyMessengerThreadPage(verified);
         if (pageKind !== 'messages') {
           // The same observation rule as the read paths (#147): a login, captcha, or checkpoint
           // on the thread page proves the Messenger session is no longer usable, so downgrade

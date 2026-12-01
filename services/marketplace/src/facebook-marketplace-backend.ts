@@ -1,5 +1,5 @@
 import { marketplaceSearchDiagnostic, marketplaceSearchParseDiagnostic } from './facebook-marketplace-diagnostics.js';
-import { BrowserSessionManager, sleepUntilAbort } from './browser.js';
+import { BrowserSessionManager, settleUntil, sleepUntilAbort } from './browser.js';
 import { mapBrowserOperationError } from './browser-error-mapping.js';
 import {
   fetchInputSchema,
@@ -232,17 +232,12 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
         const extractOptions = {
           limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
         };
-        let result = await page.evaluate(extractMarketplaceItem, extractOptions);
-        const deadline = Date.now() + this.settleTimeoutMs;
-        while (classifyMarketplaceItem(result) === 'unknown' && Date.now() < deadline && !taskSignal.aborted) {
-          await sleepUntilAbort(200, taskSignal);
-          if (!taskSignal.aborted) {
-            // Playwright page.evaluate cannot be cancelled directly; the extracted page work is bounded.
-            result = await page.evaluate(extractMarketplaceItem, extractOptions);
-          }
-        }
-        if (taskSignal.aborted) throw taskSignal.reason ?? new Error('Browser operation aborted');
-        return result;
+        return settleUntil({
+          extract: () => page.evaluate(extractMarketplaceItem, extractOptions),
+          accepted: (result) => classifyMarketplaceItem(result) !== 'unknown',
+          timeoutMs: this.settleTimeoutMs,
+          signal: taskSignal
+        });
       });
     } catch (error) {
       mapBrowserOperationError(error, signal, {
