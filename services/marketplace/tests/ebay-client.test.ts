@@ -352,6 +352,7 @@ describe('EbayClient', () => {
     expect(() => new EbayClient({ ...options, baseUrl: 'https://api.ebay.com' })).not.toThrow();
     expect(() => new EbayClient({ ...options, baseUrl: 'https://api.sandbox.ebay.com' })).not.toThrow();
     expect(() => new EbayClient({ ...options, baseUrl: 'http://127.0.0.1:4123' })).not.toThrow();
+    expect(() => new EbayClient({ ...options, baseUrl: 'http://[::1]:4123' })).not.toThrow();
     expect(() => new EbayClient({ ...options, baseUrl: 'https://evil.example.com' })).toThrow(TypeError);
     expect(() => new EbayClient({ ...options, baseUrl: 'http://api.ebay.com' })).toThrow(TypeError);
     expect(EbayHttpError).toBeDefined();
