@@ -819,6 +819,33 @@ export function sleepUntilAbort(milliseconds: number, signal: AbortSignal): Prom
   });
 }
 
+/** The fixed re-extraction cadence of the backend settle window. */
+const SETTLE_POLL_INTERVAL_MS = 200;
+
+/**
+ * The bounded settle window a backend page read applies: take one extraction, then re-extract at
+ * the fixed cadence until the result classifies as decided, the settle deadline passes, or the
+ * task signal aborts. The deadline starts after the first read, so the initial navigation-bound
+ * extraction spends no settle budget; an abort ends the window by throwing the caller's abort
+ * reason, exactly as the inline loops this helper replaced did. Both Facebook backends poll the
+ * same way, so the idiom is owned here once and cannot drift per call site.
+ */
+export async function settleUntil<T>(input: {
+  extract: () => Promise<T>;
+  accepted: (result: T) => boolean;
+  timeoutMs: number;
+  signal: AbortSignal;
+}): Promise<T> {
+  let result = await input.extract();
+  const deadline = Date.now() + input.timeoutMs;
+  while (!input.accepted(result) && Date.now() < deadline && !input.signal.aborted) {
+    await sleepUntilAbort(SETTLE_POLL_INTERVAL_MS, input.signal);
+    if (!input.signal.aborted) result = await input.extract();
+  }
+  if (input.signal.aborted) throw input.signal.reason ?? new Error('Browser operation aborted');
+  return result;
+}
+
 function safeErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     const name = error.name.replace(/[\r\n]/g, ' ');
