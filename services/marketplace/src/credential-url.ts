@@ -23,7 +23,8 @@ export function resolveCredentialBaseUrl(
   // Trim inside the try: a value that is not a trimmable string must fail with the
   // same typed refusal as one that does not parse, not with a property-access error.
   try { parsed = new URL(baseUrl.trim()); } catch { throw new TypeError('baseUrl must be a valid URL'); }
-  const host = parsed.hostname.toLowerCase();
+  // WHATWG serializes IPv6 hosts with brackets, so strip them to compare [::1] and ::1 alike.
+  const host = parsed.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
   const isLoopback = ['127.0.0.1', '::1', 'localhost'].includes(host);
   const isProviderHost = parsed.protocol === 'https:' && allowedHttpsHosts.includes(host);
   if (parsed.username || parsed.password || parsed.search || parsed.hash || (!isProviderHost && !(isLoopback && ['http:', 'https:'].includes(parsed.protocol)))) {

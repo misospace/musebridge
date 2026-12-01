@@ -219,6 +219,7 @@ describe('ThreadsClient', () => {
     expect(() => new ThreadsClient({ ...options, baseUrl: 'https://graph.threads.net' })).not.toThrow();
     expect(() => new ThreadsClient({ ...options, baseUrl: 'http://127.0.0.1:4123' })).not.toThrow();
     expect(() => new ThreadsClient({ ...options, baseUrl: 'http://localhost:4123' })).not.toThrow();
+    expect(() => new ThreadsClient({ ...options, baseUrl: 'http://[::1]:4123' })).not.toThrow();
     expect(() => new ThreadsClient({ ...options, baseUrl: 'https://evil.example.com' })).toThrow(TypeError);
     expect(() => new ThreadsClient({ ...options, baseUrl: 'http://graph.threads.net' })).toThrow(TypeError);
     expect(() => new ThreadsClient({ ...options, baseUrl: 'https://user:pass@graph.threads.net' })).toThrow(TypeError);
