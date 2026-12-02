@@ -434,14 +434,11 @@ export function registerMarketplaceTools(
   const shutdownSignal = options.shutdownSignal;
   const authorizer = options.authorizer ?? new DenyAllAuthorizer();
   server.registerCapabilities({ tools: {} });
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...registry.values()].map(({ name, description, inputSchema, outputSchema }) => ({
-      name,
-      description,
-      inputSchema: toMcpObjectSchema(inputSchema, 'input', name),
-      outputSchema: toMcpObjectSchema(outputSchema, 'output')
-    }))
-  }));
+  // Frozen too, like each cached projection: a mutation attempt on this registration's advertised
+  // list must fail instead of silently altering its later tools/list responses.
+  const advertisedTools = activeTools.map(advertisedTool);
+  Object.freeze(advertisedTools);
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: advertisedTools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const registration = registry.get(request.params.name);
@@ -717,6 +714,44 @@ function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions)
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
+}
+
+/** One tool's advertised JSON Schema projection, served verbatim by tools/list. */
+export interface AdvertisedTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly outputSchema: Record<string, unknown>;
+}
+
+// The stateless HTTP transport builds a fresh MCP server per POST and re-registers the tools on
+// every request (handleMcpRequest in service.ts), so the projection cache must live past a single
+// registration: keyed on the static TOOLS entries, each Zod schema converts at most once per
+// process and a tools/call never pays the conversion after the first registration (#266).
+const advertisedToolCache = new WeakMap<ToolEntry, AdvertisedTool>();
+
+function advertisedTool(tool: ToolEntry): AdvertisedTool {
+  let projected = advertisedToolCache.get(tool);
+  if (projected === undefined) {
+    // One cached projection serves every registration and request, so it is frozen: an in-process
+    // consumer that edited it would otherwise rewrite every later tools/list response.
+    projected = deepFreeze({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: toMcpObjectSchema(tool.inputSchema, 'input', tool.name),
+      outputSchema: toMcpObjectSchema(tool.outputSchema, 'output')
+    });
+    advertisedToolCache.set(tool, projected);
+  }
+  return projected;
+}
+
+function deepFreeze<T>(value: T): Readonly<T> {
+  if (value !== null && typeof value === 'object') {
+    for (const nested of Object.values(value as Record<string, unknown>)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function toMcpObjectSchema(schema: z.ZodType, io: 'input' | 'output', toolName?: ToolName): Record<string, unknown> {

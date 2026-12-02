@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DenyAllAuthorizer } from '../src/authorization.js';
 import { FixtureBackend, type ConversationBackend, type MautrixMetaBackend } from '../src/backend.js';
-import { TOOLS, registerMarketplaceTools, type MarketplaceToolOptions, type ToolEntry } from '../src/tools.js';
+import {
+  TOOLS,
+  registerMarketplaceTools,
+  type AdvertisedTool,
+  type MarketplaceToolOptions,
+  type ToolEntry
+} from '../src/tools.js';
 
 /** A tool whose entry declares the capability it needs (conversation method or meta boundary method). */
 type GatedTool = Extract<ToolEntry, { readonly requires: unknown }>;
@@ -135,6 +142,86 @@ describe('tool registry declaration', () => {
     // Wired: all three appear.
     const withMeta = await listToolNames({ conversations: new FixtureBackend(), metaConversations: fakeMautrixMetaBackend(), authorizer: new DenyAllAuthorizer() });
     for (const name of metaNames) expect(withMeta).toContain(name);
+  });
+});
+
+describe('tools/list payload caching (#266)', () => {
+  // Writable view of the production projection so the freeze tests can attempt the writes the
+  // readonly type forbids; derived from it, so the shapes cannot drift.
+  type WritableAdvertisedTool = { -readonly [K in keyof AdvertisedTool]: AdvertisedTool[K] };
+
+  /** Registers against a capturing fake server and returns the registered ListTools handler. */
+  function listHandler(): () => { tools: WritableAdvertisedTool[] } {
+    let list: (() => { tools: WritableAdvertisedTool[] }) | undefined;
+    const server = {
+      registerCapabilities: () => undefined,
+      setRequestHandler: (schema: unknown, handler: () => { tools: WritableAdvertisedTool[] }) => {
+        if (schema === ListToolsRequestSchema) list = handler;
+      }
+    };
+    registerMarketplaceTools(server as unknown as Server, new FixtureBackend(), { error: () => undefined }, {
+      conversations: new FixtureBackend(),
+      metaConversations: fakeMautrixMetaBackend(),
+      authorizer: new DenyAllAuthorizer()
+    });
+    if (!list) throw new Error('registerMarketplaceTools did not register a ListTools handler');
+    return list;
+  }
+
+  it('serves cached projections to later registrations instead of re-converting', () => {
+    // The stateless transport builds a fresh server and re-registers the tools per HTTP POST, so
+    // the cache is observable across registrations: reference identity of every projected tool
+    // shows a second registration reuses the conversions instead of paying them again.
+    const first = listHandler()().tools;
+    const second = listHandler()().tools;
+    expect(first.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+    expect(second).toHaveLength(first.length);
+    for (const [index, tool] of second.entries()) expect(tool).toBe(first[index]);
+  });
+
+  it('freezes cached projections so no consumer can corrupt a later response', () => {
+    // The same projection object is served to every registration and request, so a write to it or to
+    // its advertised JSON Schema must fail instead of leaking into later tools/list responses.
+    const tools = listHandler()().tools;
+    expect(Object.isFrozen(tools)).toBe(true);
+    expect(() => {
+      tools.pop();
+    }).toThrow(TypeError);
+    for (const tool of tools) {
+      expect(Object.isFrozen(tool)).toBe(true);
+      expect(Object.isFrozen(tool.inputSchema)).toBe(true);
+      expect(Object.isFrozen(tool.outputSchema)).toBe(true);
+      expect(() => {
+        tool.description = 'mutated';
+      }).toThrow(TypeError);
+      expect(() => {
+        tool.inputSchema.type = 'mutated';
+      }).toThrow(TypeError);
+    }
+    const searchProperties = tools.find(({ name }) => name === 'marketplace_search')?.inputSchema.properties as
+      | Record<string, unknown>
+      | undefined;
+    if (!searchProperties) throw new Error('marketplace_search must advertise an object input schema');
+    expect(Object.isFrozen(searchProperties)).toBe(true);
+    expect(() => {
+      searchProperties.query = 'mutated';
+    }).toThrow(TypeError);
+
+    const later = listHandler()().tools;
+    expect(later.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+    expect(later.find(({ name }) => name === 'marketplace_search')?.inputSchema.type).toBe('object');
+  });
+
+  it('keeps the per-tool schema adjustments in the cached projections', () => {
+    const tools = listHandler()().tools;
+    const search = tools.find(({ name }) => name === 'marketplace_search');
+    expect(search?.inputSchema?.description).toBe('min_price must be less than or equal to max_price.');
+    const fetchTool = tools.find(({ name }) => name === 'marketplace_fetch');
+    expect(fetchTool?.inputSchema?.oneOf).toHaveLength(2);
+    for (const tool of tools) {
+      expect(tool.inputSchema?.type).toBe('object');
+      expect(tool.outputSchema).toBeDefined();
+    }
   });
 });
 
