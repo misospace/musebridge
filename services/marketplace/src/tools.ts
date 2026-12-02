@@ -717,7 +717,7 @@ function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions)
 }
 
 /** One tool's advertised JSON Schema projection, served verbatim by tools/list. */
-interface AdvertisedTool {
+export interface AdvertisedTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;

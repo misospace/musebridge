@@ -5,7 +5,13 @@ import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DenyAllAuthorizer } from '../src/authorization.js';
 import { FixtureBackend, type ConversationBackend, type MautrixMetaBackend } from '../src/backend.js';
-import { TOOLS, registerMarketplaceTools, type MarketplaceToolOptions, type ToolEntry } from '../src/tools.js';
+import {
+  TOOLS,
+  registerMarketplaceTools,
+  type AdvertisedTool,
+  type MarketplaceToolOptions,
+  type ToolEntry
+} from '../src/tools.js';
 
 /** A tool whose entry declares the capability it needs (conversation method or meta boundary method). */
 type GatedTool = Extract<ToolEntry, { readonly requires: unknown }>;
@@ -140,14 +146,16 @@ describe('tool registry declaration', () => {
 });
 
 describe('tools/list payload caching (#266)', () => {
-  type AdvertisedTool = { name: string; description?: string; inputSchema: Record<string, unknown>; outputSchema: Record<string, unknown> };
+  // Writable view of the production projection so the freeze tests can attempt the writes the
+  // readonly type forbids; derived from it, so the shapes cannot drift.
+  type WritableAdvertisedTool = { -readonly [K in keyof AdvertisedTool]: AdvertisedTool[K] };
 
   /** Registers against a capturing fake server and returns the registered ListTools handler. */
-  function listHandler(): () => { tools: AdvertisedTool[] } {
-    let list: (() => { tools: AdvertisedTool[] }) | undefined;
+  function listHandler(): () => { tools: WritableAdvertisedTool[] } {
+    let list: (() => { tools: WritableAdvertisedTool[] }) | undefined;
     const server = {
       registerCapabilities: () => undefined,
-      setRequestHandler: (schema: unknown, handler: () => { tools: AdvertisedTool[] }) => {
+      setRequestHandler: (schema: unknown, handler: () => { tools: WritableAdvertisedTool[] }) => {
         if (schema === ListToolsRequestSchema) list = handler;
       }
     };
