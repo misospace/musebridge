@@ -1722,9 +1722,9 @@ describe('production authorizer and messenger reauth wiring', () => {
     const secret = '0123456789abcdef0123456789abcdef0123456789abcdef';
     vi.stubEnv('GRANT_ISSUER_SECRET', secret);
     vi.stubEnv('GRANT_STATE_PATH', '');
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const logger = { error: vi.fn() };
     try {
-      service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0 });
+      service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0, logger });
       await packageEntry.listen(service);
       const address = service.address();
       if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
@@ -1734,12 +1734,11 @@ describe('production authorizer and messenger reauth wiring', () => {
       expect(refusal.ok).toBe(false);
       expect(refusal.error.code).toBe('APPROVAL_REQUIRED');
       expect(refusal.error.message).toBe('No approval authority is configured for write actions.');
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      const message = String(warnSpy.mock.calls[0]?.[0]);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      const message = String(logger.error.mock.calls[0]?.[0]);
       expect(message).toBe('GRANT_ISSUER_SECRET is set but no durable grant consumption state (GRANT_STATE_PATH) is configured; write actions remain deny-all.');
       expect(message).not.toContain(secret);
     } finally {
-      warnSpy.mockRestore();
       await service.close();
     }
   });

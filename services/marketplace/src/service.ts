@@ -428,7 +428,7 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
         ? new FileGrantConsumptionStore({ dir: grantStatePath })
         : undefined);
     if (durableStore === undefined) {
-      console.warn('GRANT_ISSUER_SECRET is set but no durable grant consumption state (GRANT_STATE_PATH) is configured; write actions remain deny-all.');
+      logger.error('GRANT_ISSUER_SECRET is set but no durable grant consumption state (GRANT_STATE_PATH) is configured; write actions remain deny-all.');
       authorizer = new DenyAllAuthorizer();
     } else {
       authorizer = new HmacGrantAuthorizer({ secret: grantIssuerSecret, store: durableStore });
