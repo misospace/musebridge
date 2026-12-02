@@ -175,6 +175,10 @@ describe('tools/list payload caching (#266)', () => {
     // The same projection object is served to every registration and request, so a write to it or to
     // its advertised JSON Schema must fail instead of leaking into later tools/list responses.
     const tools = listHandler()().tools;
+    expect(Object.isFrozen(tools)).toBe(true);
+    expect(() => {
+      tools.pop();
+    }).toThrow(TypeError);
     for (const tool of tools) {
       expect(Object.isFrozen(tool)).toBe(true);
       expect(Object.isFrozen(tool.inputSchema)).toBe(true);

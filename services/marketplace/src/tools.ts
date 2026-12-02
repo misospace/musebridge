@@ -434,7 +434,10 @@ export function registerMarketplaceTools(
   const shutdownSignal = options.shutdownSignal;
   const authorizer = options.authorizer ?? new DenyAllAuthorizer();
   server.registerCapabilities({ tools: {} });
+  // Frozen too, like each cached projection: a mutation attempt on this registration's advertised
+  // list must fail instead of silently altering its later tools/list responses.
   const advertisedTools = activeTools.map(advertisedTool);
+  Object.freeze(advertisedTools);
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: advertisedTools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
