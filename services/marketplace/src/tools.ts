@@ -434,16 +434,7 @@ export function registerMarketplaceTools(
   const shutdownSignal = options.shutdownSignal;
   const authorizer = options.authorizer ?? new DenyAllAuthorizer();
   server.registerCapabilities({ tools: {} });
-  // The advertised list is projected once at registration: tool declarations are static for the
-  // process, so tools/list serves the cached JSON Schema projections instead of re-converting
-  // every Zod schema on every request (#266). A conversion that throws now fails at startup, the
-  // same effective startup failure as the registry guards above.
-  const advertisedTools = [...registry.values()].map(({ name, description, inputSchema, outputSchema }) => ({
-    name,
-    description,
-    inputSchema: toMcpObjectSchema(inputSchema, 'input', name),
-    outputSchema: toMcpObjectSchema(outputSchema, 'output')
-  }));
+  const advertisedTools = activeTools.map(advertisedTool);
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: advertisedTools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -720,6 +711,34 @@ function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions)
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
+}
+
+/** One tool's advertised JSON Schema projection, served verbatim by tools/list. */
+interface AdvertisedTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly outputSchema: Record<string, unknown>;
+}
+
+// The stateless HTTP transport builds a fresh MCP server per POST and re-registers the tools on
+// every request (handleMcpRequest in service.ts), so the projection cache must live past a single
+// registration: keyed on the static TOOLS entries, each Zod schema converts at most once per
+// process and a tools/call never pays the conversion after the first registration (#266).
+const advertisedToolCache = new WeakMap<ToolEntry, AdvertisedTool>();
+
+function advertisedTool(tool: ToolEntry): AdvertisedTool {
+  let projected = advertisedToolCache.get(tool);
+  if (projected === undefined) {
+    projected = {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: toMcpObjectSchema(tool.inputSchema, 'input', tool.name),
+      outputSchema: toMcpObjectSchema(tool.outputSchema, 'output')
+    };
+    advertisedToolCache.set(tool, projected);
+  }
+  return projected;
 }
 
 function toMcpObjectSchema(schema: z.ZodType, io: 'input' | 'output', toolName?: ToolName): Record<string, unknown> {

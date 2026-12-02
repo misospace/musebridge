@@ -160,14 +160,15 @@ describe('tools/list payload caching (#266)', () => {
     return list;
   }
 
-  it('serves the same projected payload object on every request instead of re-converting', () => {
-    const list = listHandler();
-    const first = list();
-    // Reference identity is the observable form of the cache: the projections are computed once at
-    // registration, so no tools/list request re-converts a Zod schema.
-    expect(list().tools).toBe(first.tools);
-    expect(list().tools).toBe(first.tools);
-    expect(first.tools.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+  it('serves cached projections to later registrations instead of re-converting', () => {
+    // The stateless transport builds a fresh server and re-registers the tools per HTTP POST, so
+    // the cache is observable across registrations: reference identity of every projected tool
+    // shows a second registration reuses the conversions instead of paying them again.
+    const first = listHandler()().tools;
+    const second = listHandler()().tools;
+    expect(first.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+    expect(second).toHaveLength(first.length);
+    for (const [index, tool] of second.entries()) expect(tool).toBe(first[index]);
   });
 
   it('keeps the per-tool schema adjustments in the cached projections', () => {
