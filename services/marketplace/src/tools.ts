@@ -730,15 +730,25 @@ const advertisedToolCache = new WeakMap<ToolEntry, AdvertisedTool>();
 function advertisedTool(tool: ToolEntry): AdvertisedTool {
   let projected = advertisedToolCache.get(tool);
   if (projected === undefined) {
-    projected = {
+    // One cached projection serves every registration and request, so it is frozen: an in-process
+    // consumer that edited it would otherwise rewrite every later tools/list response.
+    projected = deepFreeze({
       name: tool.name,
       description: tool.description,
       inputSchema: toMcpObjectSchema(tool.inputSchema, 'input', tool.name),
       outputSchema: toMcpObjectSchema(tool.outputSchema, 'output')
-    };
+    });
     advertisedToolCache.set(tool, projected);
   }
   return projected;
+}
+
+function deepFreeze<T>(value: T): Readonly<T> {
+  if (value !== null && typeof value === 'object') {
+    for (const nested of Object.values(value as Record<string, unknown>)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function toMcpObjectSchema(schema: z.ZodType, io: 'input' | 'output', toolName?: ToolName): Record<string, unknown> {

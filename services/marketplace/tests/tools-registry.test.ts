@@ -140,7 +140,7 @@ describe('tool registry declaration', () => {
 });
 
 describe('tools/list payload caching (#266)', () => {
-  type AdvertisedTool = { name: string; description?: string; inputSchema?: Record<string, unknown>; outputSchema?: Record<string, unknown> };
+  type AdvertisedTool = { name: string; description?: string; inputSchema: Record<string, unknown>; outputSchema: Record<string, unknown> };
 
   /** Registers against a capturing fake server and returns the registered ListTools handler. */
   function listHandler(): () => { tools: AdvertisedTool[] } {
@@ -169,6 +169,35 @@ describe('tools/list payload caching (#266)', () => {
     expect(first.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
     expect(second).toHaveLength(first.length);
     for (const [index, tool] of second.entries()) expect(tool).toBe(first[index]);
+  });
+
+  it('freezes cached projections so no consumer can corrupt a later response', () => {
+    // The same projection object is served to every registration and request, so a write to it or to
+    // its advertised JSON Schema must fail instead of leaking into later tools/list responses.
+    const tools = listHandler()().tools;
+    for (const tool of tools) {
+      expect(Object.isFrozen(tool)).toBe(true);
+      expect(Object.isFrozen(tool.inputSchema)).toBe(true);
+      expect(Object.isFrozen(tool.outputSchema)).toBe(true);
+      expect(() => {
+        tool.description = 'mutated';
+      }).toThrow(TypeError);
+      expect(() => {
+        tool.inputSchema.type = 'mutated';
+      }).toThrow(TypeError);
+    }
+    const searchProperties = tools.find(({ name }) => name === 'marketplace_search')?.inputSchema.properties as
+      | Record<string, unknown>
+      | undefined;
+    if (!searchProperties) throw new Error('marketplace_search must advertise an object input schema');
+    expect(Object.isFrozen(searchProperties)).toBe(true);
+    expect(() => {
+      searchProperties.query = 'mutated';
+    }).toThrow(TypeError);
+
+    const later = listHandler()().tools;
+    expect(later.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+    expect(later.find(({ name }) => name === 'marketplace_search')?.inputSchema.type).toBe('object');
   });
 
   it('keeps the per-tool schema adjustments in the cached projections', () => {
