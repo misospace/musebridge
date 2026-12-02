@@ -1213,6 +1213,28 @@ describe('fixture MCP service', () => {
     expect(fetched.listing.description_coverage).toBe('observed_full');
   });
 
+  it('refuses an oversized host search listing regardless of the coverage label it omits or claims', async () => {
+    await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+    await service.close();
+    const oversized = 'x'.repeat(MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH + 1);
+    for (const listing of [
+      { ...FIXTURE_LISTINGS[0]!, description: oversized },
+      { ...FIXTURE_LISTINGS[0]!, description: oversized, description_coverage: 'observed_full' as const }
+    ]) {
+      await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+      await service.close();
+      const backend: MarketplaceBackend = {
+        name: 'oversized-unlabeled',
+        search: () => [listing],
+        fetch: () => ({ ...listing, description_coverage: 'observed_full' as const })
+      };
+      await startServiceWith(backend, { error: vi.fn() });
+      const client = await connectClient();
+      const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'portland' } }));
+      expect(searched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
+    }
+  });
+
   it('rejects all Origin headers before dispatching a tool', async () => {
     await Promise.allSettled(clients.splice(0).map((client) => client.close()));
     await service.close();

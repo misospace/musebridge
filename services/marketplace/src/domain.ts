@@ -83,8 +83,10 @@ export const sellerSchema = z.object({
 // The field is optional so a host-injected backend that predates it is still valid output; an
 // absent field is unknown coverage, never a claim of completeness. Declaring `preview` carries
 // the preview bound itself: a preview description longer than MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH
-// fails output validation even though the fetch-wide cap is larger, so a host-injected search
-// backend cannot pass off oversized detail text as a preview.
+// fails output validation even though the fetch-wide cap is larger. `marketplace_search` output
+// applies the preview bound to every listing regardless of declared coverage (searchListingSchema),
+// because a search result is a preview by contract, so a host-injected search backend cannot carry
+// oversized detail text with or without a coverage label. Fetch keeps the wider cap.
 export const MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH = 280;
 export const MAX_LISTING_DESCRIPTION_LENGTH = 2000;
 export const LISTING_DESCRIPTION_COVERAGE = ['preview', 'observed_full', 'truncated', 'unknown'] as const;
@@ -114,6 +116,18 @@ export const listingSchema = z.object({
 );
 
 export type Listing = z.infer<typeof listingSchema>;
+
+// `marketplace_search` output boundary: every search result is a preview by contract, so the
+// 280-character bound applies regardless of the declared coverage label. Without this a
+// host-injected search backend that omits the optional coverage field could return up to the
+// fetch-wide cap as a "preview".
+export const searchListingSchema = listingSchema.refine(
+  (listing) => listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
+  {
+    message: `A search listing description must be at most ${MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH} characters`,
+    path: ['description']
+  }
+);
 
 const conversationThreadIdSchema = threadIdSchema;
 
@@ -309,7 +323,7 @@ export const runtimeFailureSchema = z.object({
 export const searchSuccessSchema = z.object({
   ok: z.literal(true),
   backend: backendNameSchema,
-  listings: z.array(listingSchema).max(20)
+  listings: z.array(searchListingSchema).max(20)
 }).strict();
 
 export const fetchSuccessSchema = z.object({

@@ -297,6 +297,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     { file: 'item-description-multiline.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-toggle-discarded-candidate.html', expected: { descriptionTruncated: false, descriptionToggle: null, descriptionText: 'Solid oak chair with a tapered leg. Pickup only.' }, coverage: 'observed_full' },
     { file: 'item-description-absent.html', expected: { descriptionText: null, descriptionTruncated: false, descriptionToggle: null }, coverage: 'unknown' }
   ] as const)('extracts the bounded description from $file with honest coverage', async (testCase) => {
     const html = readFileSync(new URL(`./fixtures/facebook-marketplace/${testCase.file}`, import.meta.url), 'utf8');

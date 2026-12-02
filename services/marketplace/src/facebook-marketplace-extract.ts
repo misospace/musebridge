@@ -457,7 +457,6 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText = bodyLines.find((line) => locationPattern.test(line))?.slice(0, maxTextLength) ?? null;
   }
 
-  let descriptionToggle: 'see_more' | 'see_less' | null = null;
   const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => {
     const raw = element.textContent;
     // Toggle labels are short; a longer element is never one and must not be normalized whole.
@@ -469,24 +468,27 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   };
   // A block-level child renders on its own line, so its edges are line boundaries; inline children flow.
   const isBlockLevel = (element: Element): boolean => !/^(?:inline|contents|none)/.test(getComputedStyle(element).display);
-  interface ObservedDescription { text: string; truncated: boolean }
+  interface ObservedDescription { text: string; truncated: boolean; toggle: 'see_more' | 'see_less' | null }
   // The toggle phrase is a provider affordance only as the whole rendered text of its own element;
   // other occurrences survive verbatim, so the text is built per child. Content past the cap is
   // observed but never retained: the cap plus one character is enough to decide truncation.
+  // The toggle belongs to the observation it was found in, so a candidate that is later discarded
+  // can never mislabel the coverage of the candidate that was chosen.
   const buildDescription = (element: Element): ObservedDescription => {
     const boundary = '\u0001';
     const budget = maxDescriptionLength + 1;
     const parts: string[] = [];
     let kept = 0;
     let overflowHasText = false;
+    let toggle: 'see_more' | 'see_less' | null = null;
     for (const child of Array.from(element.childNodes)) {
       let raw = '';
       let block = false;
       if (child.nodeType === 1) {
         const elementChild = child as Element;
-        const toggle = togglePhrase(elementChild);
-        if (toggle && isVisiblyRendered(elementChild)) {
-          descriptionToggle = toggle;
+        const childToggle = togglePhrase(elementChild);
+        if (childToggle && isVisiblyRendered(elementChild)) {
+          toggle = childToggle;
           continue;
         }
         const innerText = (elementChild as HTMLElement).innerText;
@@ -508,15 +510,13 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       if (block) parts.push(boundary);
     }
     const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
-    return { text, truncated: text.length > maxDescriptionLength || overflowHasText };
+    return { text, truncated: text.length > maxDescriptionLength || overflowHasText, toggle };
   };
+  // A toggle element is never description text: a visible one is the collapse affordance of the
+  // description it sits in, and a hidden one proves nothing. Its label travels with the candidate
+  // so only the selected description's own toggle can affect the coverage claim.
   const descriptionCandidate = (element: Element): ObservedDescription | null => {
-    const ownToggle = togglePhrase(element);
-    if (ownToggle) {
-      // A visible toggle is the collapse affordance; a hidden one proves nothing, and neither is description text.
-      if (isVisiblyRendered(element)) descriptionToggle = ownToggle;
-      return null;
-    }
+    if (togglePhrase(element)) return null;
     const observed = buildDescription(element);
     return observed.text ? observed : null;
   };
@@ -657,7 +657,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText,
     descriptionText,
     descriptionTruncated,
-    descriptionToggle,
+    // Only the selected description's own toggle is an affordance for the returned text.
+    descriptionToggle: observedDescription?.toggle ?? null,
     stateText,
     bodyText,
     imageUrls,
