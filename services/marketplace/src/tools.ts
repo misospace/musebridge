@@ -434,14 +434,17 @@ export function registerMarketplaceTools(
   const shutdownSignal = options.shutdownSignal;
   const authorizer = options.authorizer ?? new DenyAllAuthorizer();
   server.registerCapabilities({ tools: {} });
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...registry.values()].map(({ name, description, inputSchema, outputSchema }) => ({
-      name,
-      description,
-      inputSchema: toMcpObjectSchema(inputSchema, 'input', name),
-      outputSchema: toMcpObjectSchema(outputSchema, 'output')
-    }))
+  // The advertised list is projected once at registration: tool declarations are static for the
+  // process, so tools/list serves the cached JSON Schema projections instead of re-converting
+  // every Zod schema on every request (#266). A conversion that throws now fails at startup, the
+  // same effective startup failure as the registry guards above.
+  const advertisedTools = [...registry.values()].map(({ name, description, inputSchema, outputSchema }) => ({
+    name,
+    description,
+    inputSchema: toMcpObjectSchema(inputSchema, 'input', name),
+    outputSchema: toMcpObjectSchema(outputSchema, 'output')
   }));
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: advertisedTools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const registration = registry.get(request.params.name);

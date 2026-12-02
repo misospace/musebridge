@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DenyAllAuthorizer } from '../src/authorization.js';
 import { FixtureBackend, type ConversationBackend, type MautrixMetaBackend } from '../src/backend.js';
@@ -135,6 +136,50 @@ describe('tool registry declaration', () => {
     // Wired: all three appear.
     const withMeta = await listToolNames({ conversations: new FixtureBackend(), metaConversations: fakeMautrixMetaBackend(), authorizer: new DenyAllAuthorizer() });
     for (const name of metaNames) expect(withMeta).toContain(name);
+  });
+});
+
+describe('tools/list payload caching (#266)', () => {
+  type AdvertisedTool = { name: string; description?: string; inputSchema?: Record<string, unknown>; outputSchema?: Record<string, unknown> };
+
+  /** Registers against a capturing fake server and returns the registered ListTools handler. */
+  function listHandler(): () => { tools: AdvertisedTool[] } {
+    let list: (() => { tools: AdvertisedTool[] }) | undefined;
+    const server = {
+      registerCapabilities: () => undefined,
+      setRequestHandler: (schema: unknown, handler: () => { tools: AdvertisedTool[] }) => {
+        if (schema === ListToolsRequestSchema) list = handler;
+      }
+    };
+    registerMarketplaceTools(server as unknown as Server, new FixtureBackend(), { error: () => undefined }, {
+      conversations: new FixtureBackend(),
+      metaConversations: fakeMautrixMetaBackend(),
+      authorizer: new DenyAllAuthorizer()
+    });
+    if (!list) throw new Error('registerMarketplaceTools did not register a ListTools handler');
+    return list;
+  }
+
+  it('serves the same projected payload object on every request instead of re-converting', () => {
+    const list = listHandler();
+    const first = list();
+    // Reference identity is the observable form of the cache: the projections are computed once at
+    // registration, so no tools/list request re-converts a Zod schema.
+    expect(list().tools).toBe(first.tools);
+    expect(list().tools).toBe(first.tools);
+    expect(first.tools.map(({ name }) => name).sort()).toEqual(TOOLS.map(({ name }) => name).sort());
+  });
+
+  it('keeps the per-tool schema adjustments in the cached projections', () => {
+    const tools = listHandler()().tools;
+    const search = tools.find(({ name }) => name === 'marketplace_search');
+    expect(search?.inputSchema?.description).toBe('min_price must be less than or equal to max_price.');
+    const fetchTool = tools.find(({ name }) => name === 'marketplace_fetch');
+    expect(fetchTool?.inputSchema?.oneOf).toHaveLength(2);
+    for (const tool of tools) {
+      expect(tool.inputSchema?.type).toBe('object');
+      expect(tool.outputSchema).toBeDefined();
+    }
   });
 });
 
