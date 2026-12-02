@@ -1194,6 +1194,25 @@ describe('fixture MCP service', () => {
     expect(fetched.listing.description_coverage).toBeUndefined();
   });
 
+  it('refuses a host search listing that exceeds the preview bound while claiming preview coverage', async () => {
+    await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+    await service.close();
+    const oversized = 'x'.repeat(MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH + 1);
+    const backend: MarketplaceBackend = {
+      name: 'oversized-preview',
+      search: () => [{ ...FIXTURE_LISTINGS[0]!, description: oversized, description_coverage: 'preview' as const }],
+      fetch: () => ({ ...FIXTURE_LISTINGS[0]!, description: oversized, description_coverage: 'observed_full' as const })
+    };
+    await startServiceWith(backend, { error: vi.fn() });
+    const client = await connectClient();
+    const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'portland' } }));
+    expect(searched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
+    // The bound is preview-specific: the same text as observed detail within the fetch cap stays valid.
+    const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
+    expect(fetched.listing.description).toBe(oversized);
+    expect(fetched.listing.description_coverage).toBe('observed_full');
+  });
+
   it('rejects all Origin headers before dispatching a tool', async () => {
     await Promise.allSettled(clients.splice(0).map((client) => client.close()));
     await service.close();

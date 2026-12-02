@@ -81,7 +81,10 @@ export const sellerSchema = z.object({
 //   `unknown`        — the detail description region could not be observed at all, so no
 //                      completeness claim is possible.
 // The field is optional so a host-injected backend that predates it is still valid output; an
-// absent field is unknown coverage, never a claim of completeness.
+// absent field is unknown coverage, never a claim of completeness. Declaring `preview` carries
+// the preview bound itself: a preview description longer than MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH
+// fails output validation even though the fetch-wide cap is larger, so a host-injected search
+// backend cannot pass off oversized detail text as a preview.
 export const MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH = 280;
 export const MAX_LISTING_DESCRIPTION_LENGTH = 2000;
 export const LISTING_DESCRIPTION_COVERAGE = ['preview', 'observed_full', 'truncated', 'unknown'] as const;
@@ -101,7 +104,14 @@ export const listingSchema = z.object({
   images: z.array(httpUrlSchema).max(6),
   seller: sellerSchema.nullable(),
   state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown'])
-}).strict();
+}).strict().refine(
+  (listing) => listing.description_coverage !== 'preview'
+    || listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
+  {
+    message: `A description with "preview" coverage must be at most ${MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH} characters`,
+    path: ['description']
+  }
+);
 
 export type Listing = z.infer<typeof listingSchema>;
 

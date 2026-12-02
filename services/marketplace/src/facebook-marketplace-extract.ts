@@ -384,7 +384,7 @@ export interface ExtractedMarketplaceItem {
   descriptionText: string | null;
   /** The observed description was longer than the kept slice; decided before slicing. */
   descriptionTruncated: boolean;
-  /** A collapse affordance observed structurally: an element whose entire text is the toggle phrase. */
+  /** A collapse affordance observed structurally: a rendered element whose entire text is the toggle phrase. */
   descriptionToggle: 'see_more' | 'see_less' | null;
   stateText: string | null;
   bodyText: string;
@@ -411,6 +411,19 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     const raw = typeof innerText === 'string' && innerText.length > 0 ? innerText : (element.textContent ?? '');
     const normalized = raw.replace(/\s+/g, ' ').trim().slice(0, maximum);
     return normalized || null;
+  };
+  // The captcha visibility gate (#168) is restated here exactly as in extractMarketplacePage:
+  // dormant markup or arbitrary page text mentioning captcha is never a visible challenge. The same
+  // Playwright-style rendered check (non-empty box, no hidden or fully transparent ancestor) gates
+  // the description collapse affordance, so a hidden "See more" is never a provider toggle.
+  const isVisiblyRendered = (element: Element): boolean => {
+    const rect = element.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return false;
+    for (let current: Element | null = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
+    }
+    return true;
   };
   const lastH1s = document.querySelectorAll('h1');
   const heading = lastH1s.length > 0 ? lastH1s[lastH1s.length - 1] ?? null : null;
@@ -446,55 +459,83 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
 
   let descriptionToggle: 'see_more' | 'see_less' | null = null;
   const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => {
-    const normalized = (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const raw = element.textContent;
+    // Toggle labels are short; a longer element is never one and must not be normalized whole.
+    if (raw === null || raw.length > 32) return null;
+    const normalized = raw.replace(/\s+/g, ' ').trim();
     if (/^see more$/i.test(normalized)) return 'see_more';
     if (/^see less$/i.test(normalized)) return 'see_less';
     return null;
   };
-  // The toggle phrase is only a provider affordance when it is the whole element's text; an
-  // in-prose occurrence survives verbatim, so the text is built per child instead of read whole.
-  const buildDescription = (element: Element): string => {
+  // A block-level child renders on its own line, so its edges are line boundaries; inline children flow.
+  const isBlockLevel = (element: Element): boolean => !/^(?:inline|contents|none)/.test(getComputedStyle(element).display);
+  interface ObservedDescription { text: string; truncated: boolean }
+  // The toggle phrase is a provider affordance only as the whole rendered text of its own element;
+  // other occurrences survive verbatim, so the text is built per child. Content past the cap is
+  // observed but never retained: the cap plus one character is enough to decide truncation.
+  const buildDescription = (element: Element): ObservedDescription => {
+    const boundary = '\u0001';
+    const budget = maxDescriptionLength + 1;
     const parts: string[] = [];
+    let kept = 0;
+    let overflowHasText = false;
     for (const child of Array.from(element.childNodes)) {
+      let raw = '';
+      let block = false;
       if (child.nodeType === 1) {
         const elementChild = child as Element;
         const toggle = togglePhrase(elementChild);
-        if (toggle) {
+        if (toggle && isVisiblyRendered(elementChild)) {
           descriptionToggle = toggle;
           continue;
         }
         const innerText = (elementChild as HTMLElement).innerText;
-        parts.push(typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? ''));
+        raw = typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? '');
+        block = isBlockLevel(elementChild);
       } else if (child.nodeType === 3) {
-        parts.push(child.textContent ?? '');
+        raw = child.textContent ?? '';
       }
+      if (raw.length === 0) continue;
+      const room = budget - kept;
+      if (room <= 0) {
+        if (/\S/.test(raw)) overflowHasText = true;
+        continue;
+      }
+      if (block) parts.push(boundary);
+      parts.push(raw.slice(0, room));
+      kept += Math.min(raw.length, room);
+      if (raw.length > room && /\S/.test(raw.slice(room))) overflowHasText = true;
+      if (block) parts.push(boundary);
     }
-    return parts.join('').replace(/\r\n?/g, '\n').trim();
+    const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
+    return { text, truncated: text.length > maxDescriptionLength || overflowHasText };
   };
-  const descriptionCandidate = (element: Element): string | null => {
+  const descriptionCandidate = (element: Element): ObservedDescription | null => {
     const ownToggle = togglePhrase(element);
     if (ownToggle) {
-      descriptionToggle = ownToggle;
+      // A visible toggle is the collapse affordance; a hidden one proves nothing, and neither is description text.
+      if (isVisiblyRendered(element)) descriptionToggle = ownToggle;
       return null;
     }
-    return buildDescription(element) || null;
+    const observed = buildDescription(element);
+    return observed.text ? observed : null;
   };
-  let observedDescription: string | null = null;
+  let observedDescription: ObservedDescription | null = null;
   const conditionLabel = Array.from(document.querySelectorAll('span'))
     .find((span) => (span.textContent ?? '').trim() === 'Condition');
   if (conditionLabel) {
-    const siblingTexts: string[] = [];
+    const siblingDescriptions: ObservedDescription[] = [];
     let current: Element | null = conditionLabel;
-    for (let level = 0; level < 16 && current && siblingTexts.length < 2; level += 1) {
+    for (let level = 0; level < 16 && current && siblingDescriptions.length < 2; level += 1) {
       let sibling = current.nextElementSibling;
-      while (sibling && siblingTexts.length < 2) {
-        const siblingText = descriptionCandidate(sibling);
-        if (siblingText) siblingTexts.push(siblingText);
+      while (sibling && siblingDescriptions.length < 2) {
+        const siblingDescription = descriptionCandidate(sibling);
+        if (siblingDescription) siblingDescriptions.push(siblingDescription);
         sibling = sibling.nextElementSibling;
       }
       current = current.parentElement;
     }
-    observedDescription = siblingTexts[1] ?? null;
+    observedDescription = siblingDescriptions[1] ?? null;
     if (!observedDescription) {
       let ancestor: Element | null = conditionLabel;
       for (let level = 0; level < 16 && ancestor && !observedDescription; level += 1) {
@@ -506,10 +547,10 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     }
   }
   // Truncation is decided on the full observed text before the slice, so the flag cannot lie.
-  const descriptionTruncated = observedDescription !== null && observedDescription.length > maxDescriptionLength;
+  const descriptionTruncated = observedDescription !== null && observedDescription.truncated;
   const descriptionText = observedDescription === null
     ? null
-    : (descriptionTruncated ? observedDescription.slice(0, maxDescriptionLength) : observedDescription) || null;
+    : (descriptionTruncated ? observedDescription.text.slice(0, maxDescriptionLength) : observedDescription.text) || null;
 
   const sellerAnchors = Array.from(document.querySelectorAll('a[href*="/marketplace/profile"]'));
   const fallbackSellerAnchors = sellerAnchors.length > 0 ? [] : Array.from(document.querySelectorAll('a[href*="/profile"]'));
@@ -534,20 +575,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     ? stateInnerText
     : (stateElement?.textContent ?? '');
   const stateText = stateRawText.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, maxTextLength) || null;
-  // Keep these selectors aligned with the search/session probe; this page function cannot use module scope.
-  // The captcha visibility gate (#168) is restated here exactly as in extractMarketplacePage:
-  // dormant markup or arbitrary page text mentioning captcha is never a visible challenge.
-  const isVisiblyRendered = (element: Element): boolean => {
-    // Playwright's visible check requires a non-empty bounding box, so a zero-sized captcha
-    // placeholder is never a rendered challenge, exactly as locator visible:true sees it.
-    const rect = element.getBoundingClientRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    for (let current: Element | null = element; current; current = current.parentElement) {
-      const style = getComputedStyle(current);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
-    }
-    return true;
-  };
+  // The captcha selectors stay aligned with the search/session probe; this page function cannot use module scope.
   const captchaEvidenceVisible = (): boolean => {
     for (const element of document.querySelectorAll('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]')) {
       if (isVisiblyRendered(element)) return true;

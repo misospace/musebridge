@@ -295,6 +295,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     { file: 'item-description-see-less.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_less' }, coverage: 'observed_full' },
     { file: 'item-description-prose-see-more.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-multiline.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-absent.html', expected: { descriptionText: null, descriptionTruncated: false, descriptionToggle: null }, coverage: 'unknown' }
   ] as const)('extracts the bounded description from $file with honest coverage', async (testCase) => {
     const html = readFileSync(new URL(`./fixtures/facebook-marketplace/${testCase.file}`, import.meta.url), 'utf8');
@@ -330,6 +332,14 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     if (testCase.file === 'item-description-multiline.html') {
       expect(extracted.descriptionText).toContain('\n');
       expect(outcome.listing.description).toContain('\n');
+    }
+    if (testCase.file === 'item-description-blocks.html') {
+      // Block children keep their line boundaries; inline spans inside one block keep flowing.
+      expect(extracted.descriptionText).toBe('Cooler included.\nPickup only, no shipping.\nMeasurements: 120 × 60 cm');
+    }
+    if (testCase.file === 'item-description-hidden-toggle.html') {
+      // An unrendered toggle is not a provider affordance: no attribution, and its text is not removed.
+      expect(extracted.descriptionText).toContain('See more');
     }
     if (testCase.file === 'item-description-absent.html') {
       expect(outcome.listing.description).toBe('');
