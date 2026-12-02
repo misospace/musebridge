@@ -1,3 +1,5 @@
+import { MAX_LISTING_DESCRIPTION_LENGTH } from './domain.js';
+
 export const MARKETPLACE_EXTRACT_LIMITS = {
   maxCards: 60,
   maxCardTextLength: 600,
@@ -367,7 +369,9 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
 export const MARKETPLACE_ITEM_EXTRACT_LIMITS = {
   maxImages: 6,
   maxTextLength: 600,
-  maxBodyTextLength: 20000
+  maxBodyTextLength: 20000,
+  // Shares the domain schema bound so the extractor cap and the listing contract cannot drift.
+  maxDescriptionLength: MAX_LISTING_DESCRIPTION_LENGTH
 } as const;
 
 export interface ExtractedMarketplaceItem {
@@ -378,6 +382,10 @@ export interface ExtractedMarketplaceItem {
   priceText: string | null;
   locationText: string | null;
   descriptionText: string | null;
+  /** The observed description was longer than the kept slice; decided before slicing. */
+  descriptionTruncated: boolean;
+  /** A collapse affordance observed structurally: an element whose entire text is the toggle phrase. */
+  descriptionToggle: 'see_more' | 'see_less' | null;
   stateText: string | null;
   bodyText: string;
   imageUrls: string[];
@@ -387,7 +395,7 @@ export interface ExtractedMarketplaceItem {
 }
 
 export interface ExtractMarketplaceItemOptions {
-  limits: { maxImages: number; maxTextLength: number; maxBodyTextLength: number };
+  limits: { maxImages: number; maxTextLength: number; maxBodyTextLength: number; maxDescriptionLength: number };
 }
 
 export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): ExtractedMarketplaceItem {
@@ -396,6 +404,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   const maxImages = boundedLimit(limits.maxImages);
   const maxTextLength = boundedLimit(limits.maxTextLength);
   const maxBodyTextLength = boundedLimit(limits.maxBodyTextLength);
+  const maxDescriptionLength = boundedLimit(limits.maxDescriptionLength);
   const text = (element: Element | null, maximum = maxTextLength): string | null => {
     if (!element) return null;
     const innerText = (element as HTMLElement).innerText;
@@ -435,7 +444,42 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText = bodyLines.find((line) => locationPattern.test(line))?.slice(0, maxTextLength) ?? null;
   }
 
-  let descriptionText: string | null = null;
+  let descriptionToggle: 'see_more' | 'see_less' | null = null;
+  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => {
+    const normalized = (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (/^see more$/i.test(normalized)) return 'see_more';
+    if (/^see less$/i.test(normalized)) return 'see_less';
+    return null;
+  };
+  // The toggle phrase is only a provider affordance when it is the whole element's text; an
+  // in-prose occurrence survives verbatim, so the text is built per child instead of read whole.
+  const buildDescription = (element: Element): string => {
+    const parts: string[] = [];
+    for (const child of Array.from(element.childNodes)) {
+      if (child.nodeType === 1) {
+        const elementChild = child as Element;
+        const toggle = togglePhrase(elementChild);
+        if (toggle) {
+          descriptionToggle = toggle;
+          continue;
+        }
+        const innerText = (elementChild as HTMLElement).innerText;
+        parts.push(typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? ''));
+      } else if (child.nodeType === 3) {
+        parts.push(child.textContent ?? '');
+      }
+    }
+    return parts.join('').replace(/\r\n?/g, '\n').trim();
+  };
+  const descriptionCandidate = (element: Element): string | null => {
+    const ownToggle = togglePhrase(element);
+    if (ownToggle) {
+      descriptionToggle = ownToggle;
+      return null;
+    }
+    return buildDescription(element) || null;
+  };
+  let observedDescription: string | null = null;
   const conditionLabel = Array.from(document.querySelectorAll('span'))
     .find((span) => (span.textContent ?? '').trim() === 'Condition');
   if (conditionLabel) {
@@ -444,23 +488,28 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     for (let level = 0; level < 16 && current && siblingTexts.length < 2; level += 1) {
       let sibling = current.nextElementSibling;
       while (sibling && siblingTexts.length < 2) {
-        const siblingText = text(sibling);
+        const siblingText = descriptionCandidate(sibling);
         if (siblingText) siblingTexts.push(siblingText);
         sibling = sibling.nextElementSibling;
       }
       current = current.parentElement;
     }
-    descriptionText = siblingTexts[1] ?? null;
-    if (!descriptionText) {
+    observedDescription = siblingTexts[1] ?? null;
+    if (!observedDescription) {
       let ancestor: Element | null = conditionLabel;
-      for (let level = 0; level < 16 && ancestor && !descriptionText; level += 1) {
+      for (let level = 0; level < 16 && ancestor && !observedDescription; level += 1) {
         if (ancestor.tagName.toLowerCase() === 'ul' && ancestor.nextElementSibling) {
-          descriptionText = text(ancestor.nextElementSibling);
+          observedDescription = descriptionCandidate(ancestor.nextElementSibling);
         }
         ancestor = ancestor.parentElement;
       }
     }
   }
+  // Truncation is decided on the full observed text before the slice, so the flag cannot lie.
+  const descriptionTruncated = observedDescription !== null && observedDescription.length > maxDescriptionLength;
+  const descriptionText = observedDescription === null
+    ? null
+    : (descriptionTruncated ? observedDescription.slice(0, maxDescriptionLength) : observedDescription) || null;
 
   const sellerAnchors = Array.from(document.querySelectorAll('a[href*="/marketplace/profile"]'));
   const fallbackSellerAnchors = sellerAnchors.length > 0 ? [] : Array.from(document.querySelectorAll('a[href*="/profile"]'));
@@ -579,6 +628,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     priceText,
     locationText,
     descriptionText,
+    descriptionTruncated,
+    descriptionToggle,
     stateText,
     bodyText,
     imageUrls,

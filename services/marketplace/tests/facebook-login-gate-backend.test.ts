@@ -591,7 +591,7 @@ describe('Facebook backend login gate', () => {
       url: 'http://127.0.0.1:1234/marketplace/item/100000000000001/',
       signals: { hasCaptcha: true, hasCheckpoint: false, hasLoginForm: false, hasRateLimitNotice: false, hasNoResultsNotice: false },
       hasUnavailableNotice: false, title: null, priceText: null, locationText: null,
-      descriptionText: null, stateText: null, bodyText: '', imageUrls: [],
+      descriptionText: null, descriptionTruncated: false, descriptionToggle: null, stateText: null, bodyText: '', imageUrls: [],
       sellerHref: null, sellerName: null, timeDateTime: null
     });
     await expect(state.marketplace.fetch(fetchInputSchema.parse({ id: '100000000000001' }), signal()))

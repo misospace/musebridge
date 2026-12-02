@@ -3,7 +3,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.11.0';
+export const SCHEMA_VERSION = '1.12.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -69,6 +69,24 @@ export const sellerSchema = z.object({
   url: httpUrlSchema.optional()
 }).strict();
 
+// Listing description bounds (#284). A search listing carries a bounded preview of at most
+// MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH characters; a fetched listing may carry the full observed
+// detail description up to MAX_LISTING_DESCRIPTION_LENGTH, the single documented fetch bound,
+// with meaningful newlines preserved. Every listing description states its coverage:
+//   `preview`        — search result; a bounded preview, never a claim about the full description.
+//   `observed_full`  — the whole observed detail description is returned: no local clipping at
+//                      the cap and no provider collapse affordance hiding more of it.
+//   `truncated`      — more detail was observed or disclosed than this record returns (the cap
+//                      clipped it, or a visible "See more" toggle discloses hidden text).
+//   `unknown`        — the detail description region could not be observed at all, so no
+//                      completeness claim is possible.
+// The field is optional so a host-injected backend that predates it is still valid output; an
+// absent field is unknown coverage, never a claim of completeness.
+export const MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH = 280;
+export const MAX_LISTING_DESCRIPTION_LENGTH = 2000;
+export const LISTING_DESCRIPTION_COVERAGE = ['preview', 'observed_full', 'truncated', 'unknown'] as const;
+export type ListingDescriptionCoverage = typeof LISTING_DESCRIPTION_COVERAGE[number];
+
 export const listingSchema = z.object({
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
@@ -78,7 +96,8 @@ export const listingSchema = z.object({
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   posted_at: isoDateTimeSchema.nullable(),
   updated_at: isoDateTimeSchema.nullable(),
-  description: z.string().max(280),
+  description: z.string().max(MAX_LISTING_DESCRIPTION_LENGTH),
+  description_coverage: z.enum(LISTING_DESCRIPTION_COVERAGE).optional(),
   images: z.array(httpUrlSchema).max(6),
   seller: sellerSchema.nullable(),
   state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown'])

@@ -262,12 +262,12 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   });
 
   it.each([
-    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', descriptionTruncated: false, descriptionToggle: null, sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],
     ['item-unknown-layout.html', { title: 'Unrecognised listing structure', locationText: null }],
-    ['item-flex.html', { title: 'Flexible layout side table', descriptionText: 'Handmade side table with a sealed walnut top.', locationText: 'Austin, TX' }],
+    ['item-flex.html', { title: 'Flexible layout side table', descriptionText: 'Handmade side table with a sealed walnut top.', descriptionTruncated: false, descriptionToggle: null, locationText: 'Austin, TX' }],
     ['item-missing-price.html', { title: 'Unpriced handmade stool' }],
     // #168: dormant captcha markup matches the raw signal but is not a visible challenge.
     ['item-captcha-dormant.html', { title: null, signals: { hasCaptcha: true, captchaVisible: false } }]
@@ -286,6 +286,54 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     if (file === 'item-sold.html') expect(extracted.stateText).toContain('Sold');
     if (file === 'item-missing-price.html') expect(extracted.priceText).toBeNull();
     if (file === 'item-flex.html') expect(extracted.sellerName).toBe('Another Sample Seller');
+  });
+
+  it.each([
+    { file: 'item-description-long.html', expected: { descriptionTruncated: true, descriptionToggle: null }, coverage: 'truncated', defect: 'The rear brake cable is frayed and needs replacement.' },
+    { file: 'item-description-exact-cap.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-collapsed.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more' }, coverage: 'truncated' },
+    { file: 'item-description-see-less.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_less' }, coverage: 'observed_full' },
+    { file: 'item-description-prose-see-more.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-multiline.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    { file: 'item-description-absent.html', expected: { descriptionText: null, descriptionTruncated: false, descriptionToggle: null }, coverage: 'unknown' }
+  ] as const)('extracts the bounded description from $file with honest coverage', async (testCase) => {
+    const html = readFileSync(new URL(`./fixtures/facebook-marketplace/${testCase.file}`, import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted).toMatchObject(testCase.expected);
+    const outcome = interpretMarketplaceItem({
+      page: extracted,
+      id: '100000000000001',
+      url: 'https://www.facebook.com/marketplace/item/100000000000001/',
+      fallbackCurrency: 'USD'
+    });
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description_coverage).toBe(testCase.coverage);
+    if (testCase.file === 'item-description-long.html') {
+      expect(extracted.descriptionText).toHaveLength(2000);
+      expect(outcome.listing.description).toHaveLength(2000);
+      expect(outcome.listing.description).toContain(testCase.defect);
+    }
+    if (testCase.file === 'item-description-exact-cap.html') {
+      expect(extracted.descriptionText).toHaveLength(2000);
+    }
+    if (testCase.file === 'item-description-collapsed.html') {
+      expect(extracted.descriptionText).not.toContain('See more');
+    }
+    if (testCase.file === 'item-description-prose-see-more.html') {
+      expect(outcome.listing.description).toContain('Ships fast \u2014 see more photos in person. Original receipt included.');
+    }
+    if (testCase.file === 'item-description-multiline.html') {
+      expect(extracted.descriptionText).toContain('\n');
+      expect(outcome.listing.description).toContain('\n');
+    }
+    if (testCase.file === 'item-description-absent.html') {
+      expect(outcome.listing.description).toBe('');
+    }
   });
 
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
@@ -335,6 +383,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       priceText: null,
       locationText: null,
       descriptionText: null,
+      descriptionTruncated: false,
+      descriptionToggle: null,
       stateText: null,
       sellerHref: null,
       sellerName: null,
@@ -344,14 +394,17 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   });
 
   it('caps item extraction fields at configured limits', async () => {
-    await page.setContent('<!doctype html><html><body><main><h1>' + 'T'.repeat(700) + '</h1><div>$1</div>' + Array.from({ length: 8 }, (_, index) => `<img src="https://images.example.invalid/${index}.jpg">`).join('') + '</main></body></html>', { waitUntil: 'domcontentloaded' });
+    const longDescription = 'Solid oak construction with original hardware. '.repeat(10);
+    await page.setContent('<!doctype html><html><body><main><h1>' + 'T'.repeat(700) + '</h1><div>$1</div><ul><li><span>Condition</span><span>Good</span></li><li>' + longDescription + '</li></ul>' + Array.from({ length: 8 }, (_, index) => `<img src="https://images.example.invalid/${index}.jpg">`).join('') + '</main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: { maxImages: 3, maxTextLength: 32, maxBodyTextLength: 40 }
+      limits: { maxImages: 3, maxTextLength: 32, maxBodyTextLength: 40, maxDescriptionLength: 48 }
     });
     expect(extracted.title).toHaveLength(32);
     expect(extracted.bodyText.length).toBeLessThanOrEqual(40);
     expect(extracted.imageUrls).toHaveLength(3);
+    expect(extracted.descriptionText).toHaveLength(48);
+    expect(extracted.descriptionTruncated).toBe(true);
   });
 
   it('blocks every request before network access, including fixture images', async () => {

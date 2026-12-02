@@ -18,7 +18,7 @@ import { facebookCredentialsFromEnv } from '../src/facebook-login.js';
 import { createMarketplaceService, type MarketplaceService, parseBackendKind, parseBackendTimeout, parseEventsBackendKind, parseLoginWaitMs, parseMessengerEnabled, parseMessengerProbeOnly, parseShoppingBackendKind, parseThreadsBackendKind, parseThreadsLiveValidated } from '../src/service.js';
 import * as packageEntry from '../src/index.js';
 import { runBackendOperation } from '../src/tools.js';
-import { SERVICE_VERSION, threadsListInputSchema, threadReadInputSchema } from '../src/domain.js';
+import { MAX_LISTING_DESCRIPTION_LENGTH, MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH, SERVICE_VERSION, threadsListInputSchema, threadReadInputSchema } from '../src/domain.js';
 import { FakeReauthRuntime } from './helpers/fake-reauth-runtime.js';
 import { UnverifiedGrantAuthorizer } from './helpers/unverified-grant-authorizer.js';
 import { symlinkOrSkip } from './helpers/symlink-or-skip.js';
@@ -963,7 +963,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.11.0',
+      schema_version: '1.12.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1099,7 +1099,7 @@ describe('fixture MCP service', () => {
     expect(customSearch.backend).toBe('consumer-test');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.11.0');
+    expect(customStatus.schema_version).toBe('1.12.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1134,7 +1134,7 @@ describe('fixture MCP service', () => {
     });
     const byId = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
     expect(byId.backend).toBe('fixture');
-    expect(byId.listing).toEqual(FIXTURE_LISTINGS[0]);
+    expect(byId.listing).toEqual({ ...FIXTURE_LISTINGS[0], description_coverage: 'observed_full' });
     const byUrl = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { url: 'https://example.com/marketplace/listing/fixture-bike-001#photos' } }));
     expect(byUrl.listing.id).toBe('fixture-bike-001');
     expect(networkFetchSpy.mock.calls.filter(([input]) => String(input).startsWith('https://example.com'))).toHaveLength(0);
@@ -1142,6 +1142,56 @@ describe('fixture MCP service', () => {
     const missing = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-missing' } }));
     expect(missing).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No listing matched the supplied identifier.' } });
     expect((await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-missing' } })).isError).toBe(true);
+  });
+
+  it('serves listing description coverage honestly across the preview, long, exact-cap, and empty fixtures', async () => {
+    const client = await connectClient();
+    const storedLong = FIXTURE_LISTINGS.find(({ id }) => id === 'fixture-desk-007')!.description;
+    expect(storedLong.length).toBeGreaterThan(MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH);
+    expect(storedLong.length).toBeLessThan(MAX_LISTING_DESCRIPTION_LENGTH);
+
+    const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-desk-007' } }));
+    expect(fetched.listing.description).toBe(storedLong);
+    expect(fetched.listing.description).toContain('\n');
+    expect(fetched.listing.description.trimEnd().endsWith('reflected in the asking price.')).toBe(true);
+    expect(fetched.listing.description_coverage).toBe('observed_full');
+
+    const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'drafting', location: 'bend' } }));
+    expect(searched.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-desk-007']);
+    const preview = searched.listings[0].description as string;
+    expect(preview.length).toBeLessThanOrEqual(MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH);
+    expect(storedLong.startsWith(preview)).toBe(true);
+    expect(searched.listings[0].description_coverage).toBe('preview');
+
+    const capped = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-frame-008' } }));
+    // Exactly at the cap is complete detail, not truncation.
+    expect(capped.listing.description).toHaveLength(MAX_LISTING_DESCRIPTION_LENGTH);
+    expect(capped.listing.description_coverage).toBe('observed_full');
+
+    const empty = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-stool-009' } }));
+    expect(empty.listing.description).toBe('');
+    expect(empty.listing.description_coverage).toBe('observed_full');
+
+    const bikeSearch = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } }));
+    expect(bikeSearch.listings[0].description).toBe(FIXTURE_LISTINGS[0]!.description);
+    expect(bikeSearch.listings[0].description_coverage).toBe('preview');
+  });
+
+  it('passes through a bare pre-1.12 host listing without description_coverage', async () => {
+    await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+    await service.close();
+    const backend: MarketplaceBackend = {
+      name: 'pre-coverage',
+      search: () => [{ ...FIXTURE_LISTINGS[0]! }],
+      fetch: () => ({ ...FIXTURE_LISTINGS[0]! })
+    };
+    await startServiceWith(backend, { error: vi.fn() });
+    const client = await connectClient();
+    const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'portland' } }));
+    expect(searched.listings[0]).toEqual(FIXTURE_LISTINGS[0]);
+    const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
+    expect(fetched.listing).toEqual(FIXTURE_LISTINGS[0]);
+    expect(fetched.listing.description_coverage).toBeUndefined();
   });
 
   it('rejects all Origin headers before dispatching a tool', async () => {
@@ -1342,7 +1392,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.11.0');
+    expect(structured(third).schema_version).toBe('1.12.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {
