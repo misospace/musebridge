@@ -371,6 +371,23 @@ describe('fixture MCP service', () => {
     expect(serializedSearchOutputSchema).toContain('"posted_at"');
     expect(serializedSearchOutputSchema).toContain('"updated_at"');
     expect(serializedSearchOutputSchema).toContain('"seller"');
+    // The description length bounds must be visible in the advertised JSON Schema, not only
+    // enforced at parse time: search advertises the 280 preview bound, fetch the wider cap.
+    const searchListingItems = isRecord(successProperties) && isRecord(successProperties.listings)
+      ? successProperties.listings.items
+      : undefined;
+    const searchListingProperties = isRecord(searchListingItems) ? searchListingItems.properties : undefined;
+    expect(isRecord(searchListingProperties) ? searchListingProperties.description : undefined)
+      .toMatchObject({ type: 'string', maxLength: MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH });
+    const fetchOutputSchema: unknown = tools.tools.find(({ name }) => name === 'marketplace_fetch')?.outputSchema;
+    const fetchSuccessProperties = isRecord(fetchOutputSchema) && Array.isArray(fetchOutputSchema.anyOf) && isRecord(fetchOutputSchema.anyOf[0])
+      ? fetchOutputSchema.anyOf[0].properties
+      : undefined;
+    const fetchListingProperties = isRecord(fetchSuccessProperties) && isRecord(fetchSuccessProperties.listing)
+      ? fetchSuccessProperties.listing.properties
+      : undefined;
+    expect(isRecord(fetchListingProperties) ? fetchListingProperties.description : undefined)
+      .toMatchObject({ type: 'string', maxLength: MAX_LISTING_DESCRIPTION_LENGTH });
     const result = await client.callTool({ name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } });
     const output = structured(result);
     expect(output.backend).toBe('fixture');

@@ -92,7 +92,7 @@ export const MAX_LISTING_DESCRIPTION_LENGTH = 2000;
 export const LISTING_DESCRIPTION_COVERAGE = ['preview', 'observed_full', 'truncated', 'unknown'] as const;
 export type ListingDescriptionCoverage = typeof LISTING_DESCRIPTION_COVERAGE[number];
 
-export const listingSchema = z.object({
+const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
   title: z.string().min(1).max(256),
@@ -106,7 +106,9 @@ export const listingSchema = z.object({
   images: z.array(httpUrlSchema).max(6),
   seller: sellerSchema.nullable(),
   state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown'])
-}).strict().refine(
+};
+
+export const listingSchema = z.object(listingShape).strict().refine(
   (listing) => listing.description_coverage !== 'preview'
     || listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
   {
@@ -118,16 +120,17 @@ export const listingSchema = z.object({
 export type Listing = z.infer<typeof listingSchema>;
 
 // `marketplace_search` output boundary: every search result is a preview by contract, so the
-// 280-character bound applies regardless of the declared coverage label. Without this a
+// 280-character bound applies regardless of the declared coverage label. Without it a
 // host-injected search backend that omits the optional coverage field could return up to the
-// fetch-wide cap as a "preview".
-export const searchListingSchema = listingSchema.refine(
-  (listing) => listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
-  {
-    message: `A search listing description must be at most ${MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH} characters`,
-    path: ['description']
-  }
-);
+// fetch-wide cap as a "preview". The bound sits on `description` itself, not on a refine:
+// refines are invisible to `z.toJSONSchema`, so a refined bound would advertise the fetch-wide
+// cap in `tools/list` while enforcing 280 at runtime. The structural max keeps the advertised
+// schema and the enforced bound identical; the hard cap also satisfies the `preview`-labeled
+// rule of `listingSchema`, so no second check is needed here.
+export const searchListingSchema = z.object({
+  ...listingShape,
+  description: z.string().max(MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH)
+}).strict();
 
 const conversationThreadIdSchema = threadIdSchema;
 
