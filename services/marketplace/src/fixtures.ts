@@ -333,6 +333,20 @@ Seller note: there is a hairline crack near the back left corner of the top pane
   }
 ];
 
+// Saved-listing discovery (#279). Synthetic save order for the caller's own bookmarks: listing ids
+// referring to FIXTURE_LISTINGS (canonical ids reused, never re-derived), one deliberate repeat to
+// exercise deduplication, and an id with no match in the catalog — a saved-but-unavailable bookmark
+// the reference implementation must report in `unavailable_ids`. The fixture holds this whole set
+// by construction, which is the proof behind its 'complete' coverage.
+export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
+  'fixture-bike-001',
+  'fixture-sofa-006',
+  'fixture-bike-001',
+  'fixture-gone-404',
+  'fixture-camera-003',
+  'fixture-lamp-004'
+];
+
 // Threads (Meta) social surface (#84). Read-only fixture data — synthetic identifiers,
 // synthetic timestamps, no real Threads content. The shape mirrors the live contract
 // (`threadsPostSchema` / `threadsReplySchema`) and is re-parsed through the schema so
