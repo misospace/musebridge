@@ -236,7 +236,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Steel frame road bike, tuned and ready to ride. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-bike-001.jpg'],
     seller: { id: 'fixture-seller-01', name: 'Fixture Seller' },
-    state: 'active'
+    state: 'active',
+    condition: 'used_good'
   },
   {
     id: 'fixture-chair-002',
@@ -250,7 +251,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Two solid oak chairs with a few marks from use. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-chair-002.jpg'],
     seller: null,
-    state: 'pending'
+    state: 'pending',
+    condition: 'used_fair'
   },
   {
     id: 'fixture-camera-003',
@@ -278,7 +280,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     seller: null,
     description: 'Small brass desk lamp in working condition. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-lamp-004.jpg'],
-    state: 'sold'
+    state: 'sold',
+    condition: 'refurbished'
   },
   {
     id: 'fixture-shelf-005',
@@ -308,6 +311,20 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     images: [],
     state: 'removed'
   }
+];
+
+// Saved-listing discovery (#279). Synthetic save order for the caller's own bookmarks: listing ids
+// referring to FIXTURE_LISTINGS (canonical ids reused, never re-derived), one deliberate repeat to
+// exercise deduplication, and an id with no match in the catalog — a saved-but-unavailable bookmark
+// the reference implementation must report in `unavailable_ids`. The fixture holds this whole set
+// by construction, which is the proof behind its 'complete' coverage.
+export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
+  'fixture-bike-001',
+  'fixture-sofa-006',
+  'fixture-bike-001',
+  'fixture-gone-404',
+  'fixture-camera-003',
+  'fixture-lamp-004'
 ];
 
 // Threads (Meta) social surface (#84). Read-only fixture data — synthetic identifiers,

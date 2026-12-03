@@ -4,7 +4,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DenyAllAuthorizer } from '../src/authorization.js';
-import { FixtureBackend, type ConversationBackend, type MautrixMetaBackend } from '../src/backend.js';
+import { FixtureBackend, type ConversationBackend, type MarketplaceBackend, type MautrixMetaBackend } from '../src/backend.js';
 import {
   TOOLS,
   registerMarketplaceTools,
@@ -20,10 +20,10 @@ type GatedTool = Extract<ToolEntry, { readonly requires: unknown }>;
 const gatedTools = TOOLS.filter((tool): tool is GatedTool => 'requires' in tool);
 
 /** Which wired backend a gated entry reads its capability from, and which method. */
-function capabilityGate(tool: GatedTool): { surface: 'conversations' | 'meta'; method: string } {
-  return 'metaMethod' in tool.requires
-    ? { surface: 'meta', method: tool.requires.metaMethod }
-    : { surface: 'conversations', method: tool.requires.method };
+function capabilityGate(tool: GatedTool): { surface: 'conversations' | 'meta' | 'marketplace'; method: string } {
+  if ('metaMethod' in tool.requires) return { surface: 'meta', method: tool.requires.metaMethod };
+  if ('marketplaceMethod' in tool.requires) return { surface: 'marketplace', method: tool.requires.marketplaceMethod };
+  return { surface: 'conversations', method: tool.requires.method };
 }
 
 /** A minimal synthetic `mautrix-meta` boundary for registration-gate tests (no write methods exist on the type). */
@@ -52,11 +52,18 @@ function mautrixMetaWithout(method: string): MautrixMetaBackend {
   return backend;
 }
 
-async function listToolNames(options: MarketplaceToolOptions): Promise<string[]> {
+/** A primary marketplace backend that serves everything except the named method. */
+function fixtureBackendWithout(method: string): FixtureBackend {
+  const backend = new FixtureBackend();
+  Object.defineProperty(backend, method, { value: undefined, configurable: true });
+  return backend;
+}
+
+async function listToolNames(options: MarketplaceToolOptions, primary: MarketplaceBackend = new FixtureBackend()): Promise<string[]> {
   const server = new Server({ name: 'tools-registry-test', version: '1.0.0' }, { capabilities: { tools: {} } });
   const client = new Client({ name: 'tools-registry-test-client', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  registerMarketplaceTools(server, new FixtureBackend(), { error: () => undefined }, options);
+  registerMarketplaceTools(server, primary, { error: () => undefined }, options);
   try {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     return (await client.listTools()).tools.map(({ name }) => name);
@@ -96,6 +103,7 @@ describe('tool registry declaration', () => {
     expect(gatedTools.map(({ name }) => name).sort()).toEqual([
       'consumer_threads_list',
       'consumer_threads_search',
+      'marketplace_saved_listings',
       'messenger_meta_thread_backfill',
       'messenger_meta_thread_read',
       'messenger_meta_threads_list',
@@ -104,9 +112,10 @@ describe('tool registry declaration', () => {
     ]);
     const conversations = new FixtureBackend();
     const meta = fakeMautrixMetaBackend();
+    const marketplace = new FixtureBackend();
     for (const tool of gatedTools) {
       const gate = capabilityGate(tool);
-      const backend = gate.surface === 'meta' ? meta : conversations;
+      const backend = gate.surface === 'meta' ? meta : gate.surface === 'marketplace' ? marketplace : conversations;
       expect(typeof Reflect.get(backend, gate.method)).toBe('function');
     }
   });
@@ -120,7 +129,8 @@ describe('tool registry declaration', () => {
       const withoutCapability = await listToolNames(
         gate.surface === 'meta'
           ? { conversations: new FixtureBackend(), metaConversations: mautrixMetaWithout(gate.method), authorizer: new DenyAllAuthorizer() }
-          : { conversations: conversationBackendWithout(gate.method), metaConversations: fakeMautrixMetaBackend(), authorizer: new DenyAllAuthorizer() }
+          : { conversations: gate.surface === 'marketplace' ? new FixtureBackend() : conversationBackendWithout(gate.method), metaConversations: fakeMautrixMetaBackend(), authorizer: new DenyAllAuthorizer() },
+        gate.surface === 'marketplace' ? fixtureBackendWithout(gate.method) : new FixtureBackend()
       );
       expect(withoutCapability.sort()).toEqual(declaredNames.filter((name) => name !== tool.name));
 

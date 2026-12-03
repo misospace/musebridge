@@ -324,11 +324,12 @@ describe('fixture MCP service', () => {
     expect(client.getServerVersion()).toEqual({ name: 'marketplace', version: SERVICE_VERSION });
     const tools = await client.listTools();
     expect(tools.tools.map(({ name }) => name)).toEqual([
-      'marketplace_search', 'marketplace_fetch', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
+      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
       'Search marketplace listings.',
       'Fetch one marketplace listing by ID or canonical URL. Does not fetch remote URLs.',
+      'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, coverage says whether the provider set was exhausted, and a saved bookmark whose record cannot be read is named in unavailable_ids instead of vanishing. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
       'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
       'Search one configured shopping source for products with prices, availability, and provenance. Read-only.',
       'Fetch one product offer by canonical ID or URL from the configured shopping source. Read-only.',
@@ -427,6 +428,7 @@ describe('fixture MCP service', () => {
     const minimalArguments: ReadonlyArray<{ name: string; arguments: Record<string, unknown> }> = [
       { name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } },
       { name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } },
+      { name: 'marketplace_saved_listings', arguments: {} },
       { name: 'marketplace_status', arguments: {} },
       { name: 'shopping_search', arguments: { query: 'solar' } },
       { name: 'shopping_fetch', arguments: { id: 'synth-meter-003' } },
@@ -1168,6 +1170,17 @@ describe('fixture MCP service', () => {
     const missing = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-missing' } }));
     expect(missing).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No listing matched the supplied identifier.' } });
     expect((await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-missing' } })).isError).toBe(true);
+  });
+
+  it('reports listing condition additively and keeps the absent state absent', async () => {
+    const client = await connectClient();
+    const bike = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
+    expect(bike.listing.condition).toBe('used_good');
+    const shelf = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-shelf-005' } }));
+    expect(Object.hasOwn(shelf.listing, 'condition')).toBe(false);
+    const search = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'Portland, OR' } }));
+    const searchedBike = search.listings.find((listing: { id: string }) => listing.id === 'fixture-bike-001');
+    expect(searchedBike.condition).toBe('used_good');
   });
 
   it('rejects all Origin headers before dispatching a tool', async () => {
