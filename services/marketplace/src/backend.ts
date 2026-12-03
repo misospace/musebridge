@@ -28,6 +28,7 @@ import {
   type ConversationThreadMessages,
   type ConversationDraft,
   type EventAvailability,
+  type EventsSearchCoverage,
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
@@ -97,9 +98,16 @@ export interface ShoppingBackend {
 
 // Events availability surface (#50). HTTP-API-backed and strictly read-only; `name` is the
 // configured backend kind ('ticketmaster'), while each event carries its own `provider` value.
+// `coverage` (#281) is present only when grounded in validated page metadata — the provider's
+// own echoed `page` container, or the fixture's exhaustive in-memory set — never fabricated.
+export interface EventsSearchPage {
+  events: EventAvailability[];
+  coverage?: EventsSearchCoverage;
+}
+
 export interface EventsBackend {
   readonly name: string;
-  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, signal: AbortSignal): Promise<EventAvailability[]> | EventAvailability[];
+  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, signal: AbortSignal): Promise<EventsSearchPage> | EventsSearchPage;
   fetch(input: ReturnType<typeof eventsFetchInputSchema.parse>, signal: AbortSignal): Promise<EventAvailability | null> | EventAvailability | null;
 }
 

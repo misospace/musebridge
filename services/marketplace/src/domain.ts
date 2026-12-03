@@ -3,7 +3,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.11.0';
+export const SCHEMA_VERSION = '1.12.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -374,13 +374,48 @@ export const eventAvailabilitySchema = z.object({
 
 export type EventAvailability = z.infer<typeof eventAvailabilitySchema>;
 
+// Events search filters (#281). The Discovery API reads `countryCode` as an ISO 3166-1
+// alpha-2 country code and `stateCode` as a 2-3 letter uppercase state/province code
+// (US states and Canadian provinces are 2 letters; Australian states/territories are 3).
+// Values are validated before any request; a rejected value never reaches the provider.
+// `classification` is a bounded classification NAME (segment, genre, sub-genre, type, or
+// sub-type) mapped to the documented `classificationName` filter.
+const MAX_CLASSIFICATION_LENGTH = 64;
+
+// The documented `sort` values for events search are wire strings like `date,asc`. The
+// public contract keeps friendly snake_case names; the provider maps them one-to-one.
+export const eventsSearchSortSchema = z.enum(['date_asc', 'date_desc', 'relevance_asc']);
+export type EventsSearchSort = z.infer<typeof eventsSearchSortSchema>;
+
+// Discovery's documented deep-paging bound: `size * page < 1000` (`page` is the 0-based
+// upstream page). The public `page` is 1-based, so the upstream index is `page - 1`.
+const MAX_EVENTS_SEARCH_DEPTH = 1000;
+
+// Typed pagination/coverage read from the provider's own `page` container (or the fixture's
+// exhaustive in-memory set). Never a fabricated cursor: only a validated, echoed page number
+// is reported. `total_results`/`total_pages` never claim inventory or seat availability.
+export const eventsSearchCoverageSchema = z.object({
+  page: z.number().int().min(1),
+  page_size: z.number().int().min(1),
+  total_results: z.number().int().nonnegative(),
+  total_pages: z.number().int().nonnegative(),
+  has_more: z.boolean()
+}).strict();
+
 export const eventsSearchInputSchema = z.object({
   query: z.string().trim().min(1).max(MAX_QUERY_LENGTH).regex(/\S/),
   city: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).optional(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYYY-MM-DD date').optional(),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYYY-MM-DD date').optional(),
-  limit: z.number().int().min(1).max(20).default(10)
-}).strict().refine((input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date, { message: 'start_date must be on or before end_date', path: ['end_date'] });
+  limit: z.number().int().min(1).max(20).default(10),
+  country_code: z.string().trim().regex(/^[A-Z]{2}$/, 'Must be an ISO 3166-1 alpha-2 country code').optional(),
+  state_code: z.string().trim().regex(/^[A-Z]{2,3}$/, 'Must be a 2-3 letter uppercase state or province code').optional(),
+  classification: z.string().trim().min(1).max(MAX_CLASSIFICATION_LENGTH).regex(/\S/).optional(),
+  sort: eventsSearchSortSchema.optional(),
+  page: z.number().int().min(1).optional()
+}).strict()
+  .refine((input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date, { message: 'start_date must be on or before end_date', path: ['end_date'] })
+  .refine((input) => input.page === undefined || (input.page - 1) * input.limit < MAX_EVENTS_SEARCH_DEPTH, { message: 'Requested page is beyond the provider deep-paging limit: (page - 1) x limit must stay below 1000', path: ['page'] });
 
 export const eventsFetchInputSchema = z.object({
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
@@ -388,9 +423,13 @@ export const eventsFetchInputSchema = z.object({
 }).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, { message: 'Provide exactly one of id or url' });
 
 export type EventsSearchInput = z.infer<typeof eventsSearchInputSchema>;
+export type EventsSearchCoverage = z.infer<typeof eventsSearchCoverageSchema>;
 export type EventsFetchInput = z.infer<typeof eventsFetchInputSchema>;
 
-export const eventsSearchSuccessSchema = z.object({ ok: z.literal(true), backend: backendNameSchema, events: z.array(eventAvailabilitySchema).max(20) }).strict();
+// `coverage` is additive (schema 1.12.0): present only when the backend can ground it in
+// validated page metadata, absent when the provider response carried no readable page
+// container. It is never a fabricated cursor or inventory claim.
+export const eventsSearchSuccessSchema = z.object({ ok: z.literal(true), backend: backendNameSchema, events: z.array(eventAvailabilitySchema).max(20), coverage: eventsSearchCoverageSchema.optional() }).strict();
 export const eventsFetchSuccessSchema = z.object({ ok: z.literal(true), backend: backendNameSchema, event: eventAvailabilitySchema }).strict();
 export const eventsSearchOutputSchema = z.union([eventsSearchSuccessSchema, runtimeFailureSchema]);
 export const eventsFetchOutputSchema = z.union([eventsFetchSuccessSchema, runtimeFailureSchema]);

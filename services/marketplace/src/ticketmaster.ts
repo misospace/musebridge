@@ -12,6 +12,11 @@ export interface TicketmasterSearchOptions {
   city?: string;
   startDate?: string;
   endDate?: string;
+  countryCode?: string;
+  stateCode?: string;
+  classificationName?: string;
+  sort?: string;
+  pageIndex?: number;
   limit: number;
 }
 
@@ -53,6 +58,12 @@ export class TicketmasterClient {
     // the value as the local event time.
     if (options.startDate !== undefined) params.set('localStartDateTime', `${options.startDate}T00:00:00`);
     if (options.endDate !== undefined) params.set('localEndDateTime', `${options.endDate}T23:59:59`);
+    // Values arrive pre-validated from the backend; map them to the documented Discovery parameter names.
+    if (options.countryCode !== undefined) params.set('countryCode', options.countryCode);
+    if (options.stateCode !== undefined) params.set('stateCode', options.stateCode);
+    if (options.classificationName !== undefined) params.set('classificationName', options.classificationName);
+    if (options.sort !== undefined) params.set('sort', options.sort);
+    if (options.pageIndex !== undefined) params.set('page', String(options.pageIndex));
     return this.apiRequest(`/discovery/v2/events.json?${params}`, signal);
   }
 

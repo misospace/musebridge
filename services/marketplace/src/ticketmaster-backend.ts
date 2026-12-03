@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { ProviderError, type EventsBackend } from './backend.js';
-import { eventAvailabilitySchema, type EventAvailability } from './domain.js';
+import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
+import { eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
 import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -17,15 +17,25 @@ export class TicketmasterEventsBackend implements EventsBackend {
     validateTimeout(this.requestTimeoutMs, 'requestTimeoutMs');
   }
 
-  async search(input: Parameters<EventsBackend['search']>[0], signal: AbortSignal): Promise<EventAvailability[]> {
+  async search(input: Parameters<EventsBackend['search']>[0], signal: AbortSignal): Promise<EventsSearchPage> {
     return runWithDeadline(signal, this.requestTimeoutMs, 'Ticketmaster', async (requestSignal) => {
       try {
+        // The public `page` is 1-based; Discovery's `page` parameter is 0-based. When the
+        // caller omits it, the provider serves its default page 0, so the expected echoed
+        // page number is 0 either way and the conflict check below always holds.
+        const expectedPageIndex = input.page === undefined ? 0 : input.page - 1;
         const payload = await this.client.searchEvents(input.query, {
           ...(input.city !== undefined ? { city: input.city } : {}),
           ...(input.start_date !== undefined ? { startDate: input.start_date } : {}),
           ...(input.end_date !== undefined ? { endDate: input.end_date } : {}),
+          ...(input.country_code !== undefined ? { countryCode: input.country_code } : {}),
+          ...(input.state_code !== undefined ? { stateCode: input.state_code } : {}),
+          ...(input.classification !== undefined ? { classificationName: input.classification } : {}),
+          ...(input.sort !== undefined ? { sort: EVENT_SORT.get(input.sort)! } : {}),
+          ...(input.page !== undefined ? { pageIndex: expectedPageIndex } : {}),
           limit: input.limit
-        }, requestSignal) as { _embedded?: { events?: unknown }; page?: { totalElements?: unknown } };
+        }, requestSignal) as { _embedded?: { events?: unknown }; page?: unknown };
+        const pageMeta = readPageMeta(payload?.page, expectedPageIndex);
         const embedded = payload?._embedded?.events;
         if (Array.isArray(embedded) && embedded.length > 0) {
           const events: EventAvailability[] = [];
@@ -39,13 +49,20 @@ export class TicketmasterEventsBackend implements EventsBackend {
             events.push(event);
             if (events.length >= input.limit) break;
           }
-          return events;
+          if (pageMeta?.totalElements !== undefined && (pageMeta.totalElements === 0 || embedded.length > pageMeta.totalElements)) {
+            throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
+          }
+          const coverage = coverageFrom(pageMeta);
+          return coverage ? { events, coverage } : { events };
         }
         // Discovery omits `_embedded.events`, or serves it empty, on legitimate zero-result
         // responses (page.totalElements: 0). An empty array with a non-zero total is the same
         // zero-event-success trap as a dropped row, so it falls through here too. Anything
         // else is schema drift — a typed error.
-        if (payload?.page?.totalElements === 0) return [];
+        if (pageMeta?.totalElements === 0) {
+          const coverage = coverageFrom(pageMeta);
+          return coverage ? { events: [], coverage } : { events: [] };
+        }
         throw new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster search response was not recognized.');
       } catch (error) { throw mapError(error); }
     });
@@ -80,6 +97,61 @@ function mapError(error: unknown): ProviderError {
     return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster request failed.');
   }
   return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster request failed.');
+}
+
+// Public sort names map one-to-one onto the documented Discovery events `sort` wire values.
+// A Map, not a plain object, so prototype keys can never resolve to a member (#248 precedent).
+const EVENT_SORT = new Map<EventsSearchSort, string>([
+  ['date_asc', 'date,asc'],
+  ['date_desc', 'date,desc'],
+  ['relevance_asc', 'relevance,asc']
+]);
+
+const PAGE_METADATA_DRIFT = 'The Ticketmaster search response carried unrecognized page metadata.';
+
+interface PageMeta {
+  size?: number;
+  totalElements?: number;
+  totalPages?: number;
+  number?: number;
+}
+
+// Discovery echoes a `page` container on paged responses. Each present field must be a safe
+// non-negative integer (`size` at least 1). A fully absent container is tolerated as "no
+// coverage evidence"; a present-but-unreadable container is schema drift — a paging state we
+// cannot read never becomes a success with coverage quietly omitted. An echoed `number` that
+// differs from the requested page (a provider clamp or redirect included) is a conflict:
+// rows served at one page are never reported as another page.
+function readPageMeta(value: unknown, expectedPageIndex: number): PageMeta | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
+  const record = value as Record<string, unknown>;
+  const meta: PageMeta = {};
+  for (const field of ['size', 'totalElements', 'totalPages', 'number'] as const) {
+    const raw = record[field];
+    if (raw === undefined) continue;
+    const valid = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 && (field !== 'size' || raw >= 1);
+    if (!valid) throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
+    meta[field] = raw;
+  }
+  if (meta.number !== undefined && meta.number !== expectedPageIndex) throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
+  if (meta.number !== undefined && meta.totalPages !== undefined && meta.totalPages > 0 && meta.number > meta.totalPages - 1) {
+    throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
+  }
+  return meta;
+}
+
+// Coverage needs the complete documented quartet; a partial container can ground neither
+// `has_more` nor the totals, so coverage stays absent rather than half-claimed.
+function coverageFrom(meta: PageMeta | undefined): EventsSearchCoverage | undefined {
+  if (!meta || meta.size === undefined || meta.totalElements === undefined || meta.totalPages === undefined || meta.number === undefined) return undefined;
+  return {
+    page: meta.number + 1,
+    page_size: meta.size,
+    total_results: meta.totalElements,
+    total_pages: meta.totalPages,
+    has_more: meta.number + 1 < meta.totalPages
+  };
 }
 
 // Trusted Ticketmaster regional host roots. The Discovery API serves the same `url` shape across

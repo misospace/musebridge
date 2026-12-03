@@ -217,7 +217,7 @@ export const TOOLS = [
   },
   {
     name: 'events_search',
-    description: 'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Read-only.',
+    description: 'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Filter by city, country, state or province, and classification; sort by date or relevance; page through results with validated coverage. Read-only.',
     inputSchema: eventsSearchInputSchema,
     outputSchema: eventsSearchOutputSchema,
     definition: { riskClass: 'read', scope: eventsScope }
@@ -622,8 +622,8 @@ export function registerMarketplaceTools(
             : { ok: true, backend: shopping.name, offer };
         } else if (name === 'events_search') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
-          const results = await runOperation((signal) => events.search(parsed.data as z.infer<typeof eventsSearchInputSchema>, signal));
-          output = { ok: true, backend: events.name, events: results };
+          const page = await runOperation((signal) => events.search(parsed.data as z.infer<typeof eventsSearchInputSchema>, signal));
+          output = { ok: true, backend: events.name, events: page.events, ...(page.coverage ? { coverage: page.coverage } : {}) };
         } else if (name === 'events_fetch') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
           const event = await runOperation((signal) => events.fetch(parsed.data as z.infer<typeof eventsFetchInputSchema>, signal));
