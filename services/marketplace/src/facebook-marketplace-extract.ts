@@ -453,8 +453,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       }
       current = current.parentElement;
     }
-    // The row's first sibling text is its value and the second its description; the condition
-    // value is kept verbatim here and normalized only on the Node side (#276).
+    // Assumed row shape, not yet validated against the live DOM (#276): the first sibling text is
+    // the condition value and the second its description; the value stays verbatim here and is
+    // normalized only on the Node side.
     conditionText = siblingTexts[0] ?? null;
     descriptionText = siblingTexts[1] ?? null;
     if (!descriptionText) {

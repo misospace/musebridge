@@ -270,6 +270,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     ['item-condition-for-parts.html', { title: 'Broken synthetic record player', conditionText: 'For parts' }],
     ['item-condition-missing.html', { title: 'Synthetic wool throw blanket', conditionText: null, descriptionText: null }],
     ['item-condition-conflicting.html', { title: 'Synthetic pine side table', conditionText: 'New', descriptionText: 'Heavily used, several scratches and a cracked leg.' }],
+    // #276 review: a value-less Condition label takes the following sibling text as its value and shifts the description slot.
+    ['item-condition-label-no-value.html', { title: 'Synthetic brass desk lamp', conditionText: 'Brass desk lamp with a fabric shade. Pickup near the park.', descriptionText: 'Location is approximate · Portland, OR' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],

@@ -153,6 +153,17 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
     expect(listing !== null && Object.hasOwn(listing, 'condition')).toBe(false);
   });
 
+  it('fetches a value-less condition row as unknown, never absent', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-label-no-value.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // A rendered Condition label is an observed row, so an unrecognized value is 'unknown'; the sibling misread is pinned in the extract test.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
+  });
+
   it('keeps the structural condition row over conflicting seller prose', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
     synthetic.configureItem('item-condition-conflicting.html');
