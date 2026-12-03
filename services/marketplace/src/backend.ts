@@ -16,6 +16,9 @@ import {
   threadsRepliesListInputSchema,
   providerErrorMetadataSchema,
   providerErrorSchema,
+  savedListingsInputSchema,
+  decodeSavedListingsCursor,
+  encodeSavedListingsCursor,
   searchInputSchema,
   type ConsumerSearchCoverage,
   type ConsumerThread,
@@ -31,18 +34,37 @@ import {
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
+  type SavedListingsCoverage,
   type ThreadSendInput,
   type ThreadBackfillInput,
   type ThreadsPost,
   type ThreadsReply
 } from './domain.js';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS } from './fixtures.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS } from './fixtures.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
+
+// Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
+// coverage vocabulary lives in `savedListingsCoverageSchema`; `next_cursor` may be non-null only
+// when a safe provider continuation actually exists, and only `complete` claims exhaustion.
+// A page window covers saved entries; entries that resolve go in `listings`, and entries whose
+// record cannot be read go in `unavailable_ids` — the window never silently swallows a bookmark.
+// `listings.length + unavailable_ids.length` never exceeds the requested limit; dispatch rejects
+// a backend page that breaks the bound rather than slicing it.
+export interface SavedListingsPage {
+  listings: Listing[];
+  unavailable_ids: string[];
+  next_cursor: string | null;
+  coverage: SavedListingsCoverage;
+}
 
 export interface MarketplaceBackend {
   readonly name: string;
   search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> | Listing | null;
+  // Saved-listing read path. Optional on purpose: a backend without a validated saved-listings
+  // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
+  // of advertising a route it cannot serve. Read-only — saving and unsaving are out of scope.
+  listSavedListings?(input: ReturnType<typeof savedListingsInputSchema.parse>, signal: AbortSignal): Promise<SavedListingsPage> | SavedListingsPage;
 }
 
 // Listing coverage (#151). A thread listing is a bounded recent window, so it carries an
@@ -227,6 +249,42 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
 
     const canonicalTarget = canonicalHttpUrl(input.url!);
     return this.listings.find((listing) => canonicalHttpUrl(listing.url) === canonicalTarget) ?? null;
+  }
+
+  // The fixture holds its whole synthetic saved set by construction: deduplicated by listing id
+  // (first occurrence wins), then windowed, so the cursor offset counts saved entries. A saved
+  // entry with no catalog record is reported in `unavailable_ids`, never silently dropped — then
+  // 'complete' stays truthful: every saved entry to the end of the held set was examined and the
+  // unresolvable ones are named. A cursor landing at or past the end — only possible if the set
+  // shrank between pages — returns an empty window with 'unknown' coverage: rows may have left
+  // the set unobserved, so no exhaustion is claimed.
+  listSavedListings(input: ReturnType<typeof savedListingsInputSchema.parse>, _signal: AbortSignal): SavedListingsPage {
+    const savedEntries: string[] = [];
+    const seen = new Set<string>();
+    for (const savedId of FIXTURE_SAVED_LISTINGS) {
+      if (seen.has(savedId)) continue;
+      seen.add(savedId);
+      savedEntries.push(savedId);
+    }
+    const offset = input.cursor === undefined ? 0 : decodeSavedListingsCursor(input.cursor);
+    const window = savedEntries.slice(offset, offset + input.limit);
+    const listings: Listing[] = [];
+    const unavailable_ids: string[] = [];
+    for (const savedId of window) {
+      const listing = this.listings.find(({ id }) => id === savedId);
+      if (listing) listings.push(listing);
+      else unavailable_ids.push(savedId);
+    }
+    if (window.length === 0) {
+      return { listings: [], unavailable_ids: [], next_cursor: null, coverage: offset === 0 ? 'complete' : 'unknown' };
+    }
+    const hasMore = offset + window.length < savedEntries.length;
+    return {
+      listings,
+      unavailable_ids,
+      next_cursor: hasMore ? encodeSavedListingsCursor(offset + window.length) : null,
+      coverage: hasMore ? 'bounded' : 'complete'
+    };
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {
