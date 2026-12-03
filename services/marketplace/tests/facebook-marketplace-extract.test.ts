@@ -298,6 +298,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     { file: 'item-description-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-toggle-discarded-candidate.html', expected: { descriptionTruncated: false, descriptionToggle: null, descriptionText: 'Solid oak chair with a tapered leg. Pickup only.' }, coverage: 'observed_full' },
+    { file: 'item-description-nested-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more', descriptionText: 'Solid oak chair with a carved back rail.' }, coverage: 'truncated' },
+    { file: 'item-description-nested-toggle-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more' }, coverage: 'truncated' },
+    { file: 'item-description-nested-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-absent.html', expected: { descriptionText: null, descriptionTruncated: false, descriptionToggle: null }, coverage: 'unknown' }
   ] as const)('extracts the bounded description from $file with honest coverage', async (testCase) => {
     const html = readFileSync(new URL(`./fixtures/facebook-marketplace/${testCase.file}`, import.meta.url), 'utf8');
@@ -341,6 +344,18 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     if (testCase.file === 'item-description-hidden-toggle.html') {
       // An unrendered toggle is not a provider affordance: no attribution, and its text is not removed.
       expect(extracted.descriptionText).toContain('See more');
+    }
+    if (testCase.file === 'item-description-nested-toggle.html') {
+      // A rendered collapse affordance nested below the immediate children still hides text:
+      // coverage must be truncated and only the toggle's own label is dropped from the text.
+      expect(outcome.listing.description).not.toContain('See more');
+    }
+    if (testCase.file === 'item-description-nested-toggle-blocks.html') {
+      // The subtree rebuilt around a nested toggle keeps its block line boundaries.
+      expect(extracted.descriptionText).toBe('Cooler included.\nPickup only, no shipping.');
+    }
+    if (testCase.file === 'item-description-nested-hidden-toggle.html') {
+      expect(extracted.descriptionText).not.toContain('See more');
     }
     if (testCase.file === 'item-description-absent.html') {
       expect(outcome.listing.description).toBe('');

@@ -457,8 +457,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText = bodyLines.find((line) => locationPattern.test(line))?.slice(0, maxTextLength) ?? null;
   }
 
-  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => {
-    const raw = element.textContent;
+  const togglePhraseText = (raw: string | null): 'see_more' | 'see_less' | null => {
     // Toggle labels are short; a longer element is never one and must not be normalized whole.
     if (raw === null || raw.length > 32) return null;
     const normalized = raw.replace(/\s+/g, ' ').trim();
@@ -466,9 +465,26 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     if (/^see less$/i.test(normalized)) return 'see_less';
     return null;
   };
+  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => togglePhraseText(element.textContent);
   // A block-level child renders on its own line, so its edges are line boundaries; inline children flow.
   const isBlockLevel = (element: Element): boolean => !/^(?:inline|contents|none)/.test(getComputedStyle(element).display);
   interface ObservedDescription { text: string; truncated: boolean; toggle: 'see_more' | 'see_less' | null }
+  // A visible element whose whole text is the toggle phrase is a collapse affordance wherever it
+  // sits. Text nodes prefilter the walk, and the climb stops at the first ancestor too long to be
+  // a toggle, since ancestor text only grows.
+  const nestedVisibleToggle = (root: Element): 'see_more' | 'see_less' | null => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (!/see\s+(?:more|less)/i.test(node.nodeValue ?? '')) continue;
+      for (let current = node.parentElement; current !== null && current !== root; current = current.parentElement) {
+        const raw = current.textContent;
+        if (raw === null || raw.length > 32) break;
+        const candidate = togglePhraseText(raw);
+        if (candidate !== null && isVisiblyRendered(current)) return candidate;
+      }
+    }
+    return null;
+  };
   // The toggle phrase is a provider affordance only as the whole rendered text of its own element;
   // other occurrences survive verbatim, so the text is built per child. Content past the cap is
   // observed but never retained: the cap plus one character is enough to decide truncation.
@@ -491,8 +507,17 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
           toggle = childToggle;
           continue;
         }
-        const innerText = (elementChild as HTMLElement).innerText;
-        raw = typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? '');
+        if (childToggle === null && nestedVisibleToggle(elementChild) !== null) {
+          // A toggle buried below the immediate children still hides text after it, so rebuild
+          // this subtree: its label is dropped, its text and coverage stay this candidate's.
+          const buried = buildDescription(elementChild);
+          if (buried.toggle !== null) toggle = buried.toggle;
+          if (buried.truncated) overflowHasText = true;
+          raw = buried.text;
+        } else {
+          const innerText = (elementChild as HTMLElement).innerText;
+          raw = typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? '');
+        }
         block = isBlockLevel(elementChild);
       } else if (child.nodeType === 3) {
         raw = child.textContent ?? '';
