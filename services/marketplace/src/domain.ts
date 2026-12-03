@@ -811,10 +811,11 @@ export const consumerThreadsSearchOutputSchema = z.union([
 export const MAX_SAVED_LISTINGS_WINDOW = 20;
 export const MAX_SAVED_LISTINGS_CURSOR_LENGTH = 32;
 
-// The continuation token: a Musebridge-issued opaque window offset, base64url without padding.
-// The grammar demands a canonical round-trip (pattern, decoded decimal offset, and re-encode
-// equality), so an edited or foreign token fails fast as malformed arguments instead of reaching
-// a backend, and every accepted cursor decodes to a safe offset.
+// The continuation token: an opaque window offset, base64url without padding. The grammar demands
+// a canonical round-trip (pattern, decoded decimal offset, and re-encode equality), so an edited
+// or foreign token fails fast as malformed arguments instead of reaching a backend, and every
+// accepted cursor decodes to a safe offset. The grammar proves canonical form, not issuance: a
+// caller can build a well-formed token for any offset, which is harmless for offset-based reads.
 const SAVED_LISTINGS_CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
 export function isSavedListingsCursor(value: string): boolean {
@@ -863,6 +864,9 @@ export const savedListingsSuccessSchema = z.object({
   next_cursor: z.string().max(MAX_SAVED_LISTINGS_CURSOR_LENGTH).nullable(),
   coverage: savedListingsCoverageSchema
 }).strict().superRefine((page, ctx) => {
+  if (page.listings.length + page.unavailable_ids.length > MAX_SAVED_LISTINGS_WINDOW) {
+    ctx.addIssue({ code: 'custom', message: 'a page may examine at most 20 saved entries across listings and unavailable_ids combined', path: ['listings'] });
+  }
   if (page.next_cursor !== null && !isSavedListingsCursor(page.next_cursor)) {
     ctx.addIssue({ code: 'custom', message: 'next_cursor must be a canonical opaque continuation token', path: ['next_cursor'] });
   }

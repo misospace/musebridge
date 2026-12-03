@@ -48,6 +48,8 @@ import { searchConsumerThreads } from './consumer-thread-search.js';
 // when a safe provider continuation actually exists, and only `complete` claims exhaustion.
 // A page window covers saved entries; entries that resolve go in `listings`, and entries whose
 // record cannot be read go in `unavailable_ids` — the window never silently swallows a bookmark.
+// `listings.length + unavailable_ids.length` never exceeds the requested limit; dispatch rejects
+// a backend page that breaks the bound rather than slicing it.
 export interface SavedListingsPage {
   listings: Listing[];
   unavailable_ids: string[];

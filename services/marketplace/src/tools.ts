@@ -529,7 +529,14 @@ export function registerMarketplaceTools(
           // this check keeps a directly-invoked dispatch path honest about the same boundary.
           const listSavedListings = backend.listSavedListings;
           if (!listSavedListings) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a saved-listings read path.');
-          const page = await runOperation((signal) => listSavedListings.call(backend, parsed.data as z.infer<typeof savedListingsInputSchema>, signal));
+          const savedInput = parsed.data as z.infer<typeof savedListingsInputSchema>;
+          const page = await runOperation((signal) => listSavedListings.call(backend, savedInput, signal));
+          // The window counts saved entries, so the two arrays together may never exceed the
+          // requested limit. A page breaking that bound is rejected whole — slicing it here would
+          // silently drop bookmarks and desynchronize the cursor against the backend's set.
+          if (page.listings.length + page.unavailable_ids.length > savedInput.limit) {
+            throw new TypeError('The saved-listings page exceeds the requested window bound.');
+          }
           output = { ok: true, backend: backendName, listings: page.listings, unavailable_ids: page.unavailable_ids, next_cursor: page.next_cursor, coverage: page.coverage };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');

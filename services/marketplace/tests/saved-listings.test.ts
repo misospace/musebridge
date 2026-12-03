@@ -7,7 +7,7 @@ import type { Server as McpServer } from '@modelcontextprotocol/sdk/server/index
 import { DenyAllAuthorizer } from '../src/authorization.js';
 import { FixtureBackend, ProviderError, type MarketplaceBackend, type SavedListingsPage } from '../src/backend.js';
 import { FIXTURE_LISTINGS } from '../src/fixtures.js';
-import { encodeSavedListingsCursor, isSavedListingsCursor } from '../src/domain.js';
+import { encodeSavedListingsCursor, isSavedListingsCursor, MAX_SAVED_LISTINGS_WINDOW, savedListingsSuccessSchema } from '../src/domain.js';
 import { registerMarketplaceTools, type MarketplaceToolOptions } from '../src/tools.js';
 
 const TOOL = 'marketplace_saved_listings';
@@ -17,6 +17,8 @@ const OBSERVED_IDS = ['fixture-bike-001', 'fixture-sofa-006', 'fixture-camera-00
 const canonicalUrl = (id: string) => `https://example.com/marketplace/listing/${id}`;
 const bikeListing = FIXTURE_LISTINGS.find(({ id }) => id === 'fixture-bike-001');
 if (!bikeListing) throw new Error('fixture catalog must contain fixture-bike-001');
+const sofaListing = FIXTURE_LISTINGS.find(({ id }) => id === 'fixture-sofa-006');
+if (!sofaListing) throw new Error('fixture catalog must contain fixture-sofa-006');
 
 async function withSession<T>(
   action: (client: Client) => Promise<T>,
@@ -170,6 +172,41 @@ describe('marketplace_saved_listings passthrough and invariants', () => {
     const page: SavedListingsPage = { listings: [], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' };
     const output = await callTool(TOOL, {}, syntheticBackend(() => page));
     expect(output).toEqual({ ok: true, backend: 'synthetic-saved', listings: [], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' });
+  });
+
+  it('refuses a page whose combined entries exceed the requested limit as INTERNAL_ERROR', async () => {
+    // The page contract counts resolved listings and unavailable ids together against the
+    // requested limit. A host-injected backend overshooting it (2 listings + 1 unavailable id
+    // for limit=2) is rejected whole: dispatch never slices the page or keeps its cursor.
+    const page: SavedListingsPage = {
+      listings: [bikeListing, sofaListing],
+      unavailable_ids: ['synth-dead-001'],
+      next_cursor: encodeSavedListingsCursor(2),
+      coverage: 'bounded'
+    };
+    const output = await callTool(TOOL, { limit: 2 }, syntheticBackend(() => page));
+    expect(output.ok).toBe(false);
+    expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
+  });
+
+  it('passes through a valid mixed page whose combined count fits the limit', async () => {
+    // 1 resolved + 1 unavailable = 2 saved entries examined for limit=2: within the bound, so the
+    // mixed page publishes untouched.
+    const page: SavedListingsPage = { listings: [bikeListing], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' };
+    const output = await callTool(TOOL, { limit: 2 }, syntheticBackend(() => page));
+    expect(output).toEqual({ ok: true, backend: 'synthetic-saved', listings: [bikeListing], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' });
+  });
+
+  it('bounds the combined page at the maximum window in the success contract', () => {
+    // savedListingsSuccessSchema superRefine: per-array max(20) alone would admit 40 saved
+    // entries; the combined count is what the window actually bounds.
+    const listings = Array.from({ length: MAX_SAVED_LISTINGS_WINDOW }, (_, index) => {
+      const id = `synth-live-${String(index).padStart(2, '0')}`;
+      return { ...bikeListing, id, url: canonicalUrl(id) };
+    });
+    const overBound = { ok: true, backend: 'synthetic-saved', listings, unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' };
+    expect(savedListingsSuccessSchema.safeParse(overBound).success).toBe(false);
+    expect(savedListingsSuccessSchema.safeParse({ ...overBound, unavailable_ids: [] }).success).toBe(true);
   });
 
   it('refuses a page that omits unavailable_ids as INTERNAL_ERROR', async () => {
