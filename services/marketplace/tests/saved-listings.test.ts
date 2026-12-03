@@ -11,7 +11,8 @@ import { encodeSavedListingsCursor, isSavedListingsCursor } from '../src/domain.
 import { registerMarketplaceTools, type MarketplaceToolOptions } from '../src/tools.js';
 
 const TOOL = 'marketplace_saved_listings';
-// Deduped and skip-missing view of FIXTURE_SAVED_LISTINGS resolved against the fixture catalog.
+// The deduped saved entries of FIXTURE_SAVED_LISTINGS that resolve against the fixture catalog.
+// fixture-gone-404 has no catalog match and must surface in `unavailable_ids`, never silently.
 const OBSERVED_IDS = ['fixture-bike-001', 'fixture-sofa-006', 'fixture-camera-003', 'fixture-lamp-004'];
 const canonicalUrl = (id: string) => `https://example.com/marketplace/listing/${id}`;
 const bikeListing = FIXTURE_LISTINGS.find(({ id }) => id === 'fixture-bike-001');
@@ -75,6 +76,7 @@ describe('marketplace_saved_listings over the fixture backend', () => {
   it('returns the whole deduplicated saved set with complete coverage on a default call', async () => {
     const output = await callTool(TOOL, {});
     expect(output).toMatchObject({ ok: true, backend: 'fixture', coverage: 'complete', next_cursor: null });
+    expect(output.unavailable_ids).toEqual(['fixture-gone-404']);
     const listings = output.listings as Array<{ id: string; url: string }>;
     expect(listings.map(({ id }) => id)).toEqual(OBSERVED_IDS);
     expect(listings.map(({ url }) => url)).toEqual(OBSERVED_IDS.map(canonicalUrl));
@@ -82,22 +84,30 @@ describe('marketplace_saved_listings over the fixture backend', () => {
 
   it('pages the saved set: a bounded first window, then the tail completes the chain', async () => {
     const first = await callTool(TOOL, { limit: 2 });
-    expect(first).toMatchObject({ ok: true, coverage: 'bounded' });
+    expect(first).toMatchObject({ ok: true, coverage: 'bounded', unavailable_ids: [] });
     const firstIds = (first.listings as Array<{ id: string }>).map(({ id }) => id);
     // bike once (dedup) and sofa next, in saved order.
     expect(firstIds).toEqual(['fixture-bike-001', 'fixture-sofa-006']);
     expect(typeof first.next_cursor).toBe('string');
     expect(isSavedListingsCursor(first.next_cursor as string)).toBe(true);
 
+    // The window counts saved entries, so the second window holds fixture-gone-404 and reports
+    // it as unavailable instead of dropping it, and the set is not yet exhausted.
     const second = await callTool(TOOL, { limit: 2, cursor: first.next_cursor as string });
-    expect(second).toMatchObject({ ok: true, coverage: 'complete', next_cursor: null });
-    // camera after sofa proves order; fixture-gone-404 never appears because it has no match.
-    expect((second.listings as Array<{ id: string }>).map(({ id }) => id)).toEqual(['fixture-camera-003', 'fixture-lamp-004']);
+    expect(second).toMatchObject({ ok: true, coverage: 'bounded', unavailable_ids: ['fixture-gone-404'] });
+    expect((second.listings as Array<{ id: string }>).map(({ id }) => id)).toEqual(['fixture-camera-003']);
+
+    const third = await callTool(TOOL, { limit: 2, cursor: second.next_cursor as string });
+    expect(third).toMatchObject({ ok: true, coverage: 'complete', next_cursor: null, unavailable_ids: [] });
+    // lamp after camera proves order; every saved entry was examined exactly once across pages.
+    expect((third.listings as Array<{ id: string }>).map(({ id }) => id)).toEqual(['fixture-lamp-004']);
   });
 
   it('accepts an encoded offset as a cursor input (round-trip)', async () => {
+    // Offset 2 lands on the third saved entry; the default window then covers gone, camera, lamp,
+    // so the unresolvable one is named and the chain completes in this single page.
     const output = await callTool(TOOL, { cursor: encodeSavedListingsCursor(2) });
-    expect(output).toMatchObject({ ok: true, coverage: 'complete', next_cursor: null });
+    expect(output).toMatchObject({ ok: true, coverage: 'complete', next_cursor: null, unavailable_ids: ['fixture-gone-404'] });
     expect((output.listings as Array<{ id: string }>).map(({ id }) => id)).toEqual(['fixture-camera-003', 'fixture-lamp-004']);
   });
 
@@ -119,14 +129,22 @@ describe('marketplace_saved_listings over the fixture backend', () => {
 
   it('reports an empty window past the end as unknown coverage, never a false completion', async () => {
     const output = await callTool(TOOL, { cursor: encodeSavedListingsCursor(9) });
-    expect(output).toEqual({ ok: true, backend: 'fixture', listings: [], next_cursor: null, coverage: 'unknown' });
+    expect(output).toEqual({ ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: null, coverage: 'unknown' });
   });
 
-  it('reports a verified-empty saved set as a complete empty page', async () => {
-    // An empty catalog resolves every saved id to nothing: the fixture still holds the whole
-    // (empty) set by construction, so this is a verified empty, not an error or a guess.
+  it('names every unresolvable saved id when the catalog cannot serve one, claiming a full scan', async () => {
+    // An empty catalog resolves no saved id: the page is empty but not silently so — every saved
+    // bookmark is named as unavailable, and holding the whole set by construction still proves
+    // the scan reached its end, so 'complete' here means "saved set exhausted, nothing renderable".
     const output = await callTool(TOOL, {}, new FixtureBackend([]));
-    expect(output).toEqual({ ok: true, backend: 'fixture', listings: [], next_cursor: null, coverage: 'complete' });
+    expect(output).toEqual({
+      ok: true,
+      backend: 'fixture',
+      listings: [],
+      unavailable_ids: ['fixture-bike-001', 'fixture-sofa-006', 'fixture-gone-404', 'fixture-camera-003', 'fixture-lamp-004'],
+      next_cursor: null,
+      coverage: 'complete'
+    });
   });
 
   it('is withheld when the primary backend lacks a saved-listings read path', async () => {
@@ -142,9 +160,25 @@ describe('marketplace_saved_listings over the fixture backend', () => {
 
 describe('marketplace_saved_listings passthrough and invariants', () => {
   it('passes through an unknown-coverage page with a null cursor', async () => {
-    const page: SavedListingsPage = { listings: [bikeListing], next_cursor: null, coverage: 'unknown' };
+    const page: SavedListingsPage = { listings: [bikeListing], unavailable_ids: [], next_cursor: null, coverage: 'unknown' };
     const output = await callTool(TOOL, {}, syntheticBackend(() => page));
-    expect(output).toEqual({ ok: true, backend: 'synthetic-saved', listings: [bikeListing], next_cursor: null, coverage: 'unknown' });
+    expect(output).toEqual({ ok: true, backend: 'synthetic-saved', listings: [bikeListing], unavailable_ids: [], next_cursor: null, coverage: 'unknown' });
+  });
+
+  it('passes through a backend-reported unavailable window untouched', async () => {
+    // The disclosure belongs to the backend; dispatch must neither filter it nor invent one.
+    const page: SavedListingsPage = { listings: [], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' };
+    const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+    expect(output).toEqual({ ok: true, backend: 'synthetic-saved', listings: [], unavailable_ids: ['synth-dead-001'], next_cursor: null, coverage: 'complete' });
+  });
+
+  it('refuses a page that omits unavailable_ids as INTERNAL_ERROR', async () => {
+    // savedListingsSuccessSchema requires the field: silently omitting the disclosure is a
+    // backend contract break, surfaced as the typed internal failure, never passed through.
+    const page = { listings: [], next_cursor: null, coverage: 'unknown' } as unknown as SavedListingsPage;
+    const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+    expect(output.ok).toBe(false);
+    expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
   });
 
   it('maps a thrown ProviderError to the typed failure envelope', async () => {
@@ -166,6 +200,7 @@ describe('marketplace_saved_listings passthrough and invariants', () => {
     // contradiction; the handler turns the output-validation failure into the INTERNAL_ERROR payload.
     const page: SavedListingsPage = {
       listings: [bikeListing],
+      unavailable_ids: [],
       next_cursor: encodeSavedListingsCursor(1),
       coverage: 'complete'
     };

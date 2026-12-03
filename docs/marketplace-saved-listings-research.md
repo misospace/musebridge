@@ -4,9 +4,10 @@ Issue: [misospace/musebridge#279](https://github.com/misospace/musebridge/issues
 
 ## 1. What shipped
 
-`marketplace_saved_listings` is a `(facebook, default, marketplace)`-scoped, read-class tool. Input `{ limit?, cursor? }` returns one bounded page `{ ok, backend, listings, next_cursor, coverage }`:
+`marketplace_saved_listings` is a `(facebook, default, marketplace)`-scoped, read-class tool. Input `{ limit?, cursor? }` returns one bounded page `{ ok, backend, listings, unavailable_ids, next_cursor, coverage }`. The page window counts saved entries, so a bookmark is never consumed-and-lost between the saved set and the output:
 
 - `listings` are the canonical `Listing` records — same ids, URLs, and field contract as search and fetch. No second listing shape.
+- `unavailable_ids` names the saved entries the page examined whose record could not be read, for example a bookmark whose listing was since removed. This is what lets a caller tell "not saved" from "saved but unavailable"; a live backend must report the ids its own saved cards carried and must never synthesize one.
 - `coverage` is `bounded`, `complete`, or `unknown`. `complete` means the provider set behind the page was proven exhausted and is the only coverage that may accompany a final empty remainder. `bounded` means more items (or more unknown) sit behind the window. `unknown` means the backend cannot tell.
 - `next_cursor` is an opaque, canonical continuation token issued by Musebridge. It appears only when the backend can offer a continuation that is safe to follow. A complete page never carries one.
 - An empty page is a verified-empty result only when `coverage` is `complete`. A cursor that lands at or past the end of a set that shrank mid-pagination yields an empty window with `unknown` coverage, never a false exhaustion claim.

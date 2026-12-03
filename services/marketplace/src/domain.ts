@@ -806,6 +806,8 @@ export const consumerThreadsSearchOutputSchema = z.union([
 // A page is bounded with truthful coverage: `next_cursor` carries an opaque continuation only when
 // the backend can offer one that is safe to follow; an empty listing array with a null cursor is
 // only a verified-empty result when coverage says the provider set behind it was exhausted.
+// A saved bookmark whose record the backend cannot read is reported in `unavailable_ids` instead
+// of vanishing, so a caller can tell "not saved" from "saved but unavailable".
 export const MAX_SAVED_LISTINGS_WINDOW = 20;
 export const MAX_SAVED_LISTINGS_CURSOR_LENGTH = 32;
 
@@ -855,6 +857,9 @@ export const savedListingsSuccessSchema = z.object({
   ok: z.literal(true),
   backend: backendNameSchema,
   listings: z.array(listingSchema).max(MAX_SAVED_LISTINGS_WINDOW),
+  // Saved ids the window examined but could not resolve to a Listing. The window is at most
+  // MAX_SAVED_LISTINGS_WINDOW saved entries, so this bound is provable without dropping any.
+  unavailable_ids: z.array(listingIdSchema).max(MAX_SAVED_LISTINGS_WINDOW),
   next_cursor: z.string().max(MAX_SAVED_LISTINGS_CURSOR_LENGTH).nullable(),
   coverage: savedListingsCoverageSchema
 }).strict().superRefine((page, ctx) => {

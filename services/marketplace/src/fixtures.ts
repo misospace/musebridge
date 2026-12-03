@@ -280,8 +280,9 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
 
 // Saved-listing discovery (#279). Synthetic save order for the caller's own bookmarks: listing ids
 // referring to FIXTURE_LISTINGS (canonical ids reused, never re-derived), one deliberate repeat to
-// exercise deduplication, and an id with no match in the catalog to exercise the skip path. The
-// fixture holds this whole set by construction, which is the proof behind its 'complete' coverage.
+// exercise deduplication, and an id with no match in the catalog — a saved-but-unavailable bookmark
+// the reference implementation must report in `unavailable_ids`. The fixture holds this whole set
+// by construction, which is the proof behind its 'complete' coverage.
 export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
   'fixture-bike-001',
   'fixture-sofa-006',

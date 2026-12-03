@@ -218,7 +218,7 @@ export const TOOLS = [
   },
   {
     name: 'marketplace_saved_listings',
-    description: 'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, and coverage says whether the provider set was exhausted. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
+    description: 'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, coverage says whether the provider set was exhausted, and a saved bookmark whose record cannot be read is named in unavailable_ids instead of vanishing. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
     inputSchema: savedListingsInputSchema,
     outputSchema: savedListingsOutputSchema,
     requires: { marketplaceMethod: 'listSavedListings' },
@@ -530,7 +530,7 @@ export function registerMarketplaceTools(
           const listSavedListings = backend.listSavedListings;
           if (!listSavedListings) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a saved-listings read path.');
           const page = await runOperation((signal) => listSavedListings.call(backend, parsed.data as z.infer<typeof savedListingsInputSchema>, signal));
-          output = { ok: true, backend: backendName, listings: page.listings, next_cursor: page.next_cursor, coverage: page.coverage };
+          output = { ok: true, backend: backendName, listings: page.listings, unavailable_ids: page.unavailable_ids, next_cursor: page.next_cursor, coverage: page.coverage };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
