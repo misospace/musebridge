@@ -1,5 +1,5 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
-import type { EventsBackend, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
+import type { EventsBackend, EventsSearchPage, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
 export const FIXTURE_CONVERSATIONS: readonly {
@@ -163,25 +163,58 @@ export const FIXTURE_EVENTS: readonly EventAvailability[] = [
   }
 ].map((event) => eventAvailabilitySchema.parse(event));
 
+// Synthetic search-filter metadata for events whose public location string may be null.
+// City matching stays on the public location string; this table carries only the region codes.
+const FIXTURE_EVENT_REGIONS = new Map<string, { state?: string; country?: string }>([
+  ['synth-event-001', { state: 'OR', country: 'US' }],
+  ['synth-event-002', { state: 'WA', country: 'US' }],
+  ['synth-event-003', { state: 'NJ', country: 'US' }],
+  ['synth-event-004', { state: 'OR', country: 'US' }],
+  ['synth-event-005', { state: 'IL', country: 'US' }],
+  ['synth-event-006', { country: 'GB' }]
+]);
+
+// Undated (TBD/TBA) rows sort last in either direction; starts_at is schema-validated ISO with an offset.
+// Compare parsed instants, not the ISO strings, so rows with unequal offsets still order correctly.
+function sortFixtureEvents(events: EventAvailability[], sort: EventsSearchSort | undefined): EventAvailability[] {
+  if (sort !== 'date_asc' && sort !== 'date_desc') return events;
+  const direction = sort === 'date_asc' ? 1 : -1;
+  return [...events].sort((a, b) => {
+    if (a.starts_at === null || b.starts_at === null) return a.starts_at === b.starts_at ? 0 : a.starts_at === null ? 1 : -1;
+    return (Date.parse(a.starts_at) - Date.parse(b.starts_at)) * direction;
+  });
+}
+
 export class FixtureEventsBackend implements EventsBackend {
   readonly name = 'fixture';
 
-  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, _signal: AbortSignal): EventAvailability[] {
+  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, _signal: AbortSignal): EventsSearchPage {
     const query = input.query.toLowerCase();
     const city = input.city?.toLowerCase();
-    return FIXTURE_EVENTS.filter((event) => {
+    const classification = input.classification?.toLowerCase();
+    const matching = FIXTURE_EVENTS.filter((event) => {
       const matchesText = event.name.toLowerCase().includes(query);
       const matchesCity = city === undefined || (event.location !== null && event.location.toLowerCase().includes(city));
-      // The slice(0, 10) lexicographic compare is safe because starts_at is schema-validated as ISO
-      // 8601 with an offset and the date inputs are regex-validated YYYY-MM-DD, so string comparison
-      // orders instants correctly. Events with starts_at: null (TBD/TBA) are intentionally excluded
-      // from any bounded search (start_date and/or end_date supplied) per the documented contract;
-      // they remain visible in unbounded searches and via events_fetch.
+      // String compare orders instants because starts_at is schema-validated ISO with an
+      // offset and the date inputs are regex-validated YYYY-MM-DD. Undated (TBD/TBA) events
+      // are excluded from any date-bounded search; they stay visible unbounded and via events_fetch.
       const startsOn = event.starts_at === null ? null : event.starts_at.slice(0, 10);
       const matchesStart = input.start_date === undefined || (startsOn !== null && startsOn >= input.start_date);
       const matchesEnd = input.end_date === undefined || (startsOn !== null && startsOn <= input.end_date);
-      return matchesText && matchesCity && matchesStart && matchesEnd;
-    }).slice(0, input.limit);
+      const region = FIXTURE_EVENT_REGIONS.get(event.id);
+      const matchesCountry = input.country_code === undefined || region?.country === input.country_code;
+      const matchesState = input.state_code === undefined || region?.state === input.state_code;
+      const matchesClassification = classification === undefined || event.classifications.some((name) => name.toLowerCase() === classification);
+      return matchesText && matchesCity && matchesStart && matchesEnd && matchesCountry && matchesState && matchesClassification;
+    });
+    const page = input.page ?? 0;
+    const totalResults = matching.length;
+    const totalPages = Math.ceil(totalResults / input.limit);
+    // The fixture holds the exhaustive synthetic set, so it can always ground a coverage claim.
+    return {
+      events: sortFixtureEvents(matching, input.sort).slice(page * input.limit, page * input.limit + input.limit),
+      coverage: { page, page_size: input.limit, total_results: totalResults, total_pages: totalPages, has_more: page + 1 < totalPages }
+    };
   }
 
   fetch(input: ReturnType<typeof eventsFetchInputSchema.parse>, _signal: AbortSignal): EventAvailability | null {

@@ -49,6 +49,82 @@ describe('TicketmasterClient', () => {
     expect(onlyEnd.searchParams.get('localEndDateTime')).toBe('2025-06-30T23:59:59');
   });
 
+  it('maps the region, classification, and sort options to the documented Discovery parameter names', async () => {
+    let seenUrl = '';
+    const client = new TicketmasterClient({ ...options, fetchImpl: async (input) => {
+      seenUrl = String(input);
+      return ok({ _embedded: { events: [] } });
+    } });
+    await client.searchEvents('calgary stampede', {
+      city: 'Calgary', countryCode: 'CA', stateCode: 'AB', classificationName: 'Sports', sort: 'date,asc', limit: 10
+    });
+    const url = new URL(seenUrl);
+    expect([...url.searchParams.entries()].sort()).toEqual([
+      ['apikey', 'synthetic-api-key'],
+      ['city', 'Calgary'],
+      ['classificationName', 'Sports'],
+      ['countryCode', 'CA'],
+      ['keyword', 'calgary stampede'],
+      ['size', '10'],
+      ['sort', 'date,asc'],
+      ['stateCode', 'AB']
+    ].sort());
+    expect(url.searchParams.has('page')).toBe(false);
+    expect(url.searchParams.has('localStartDateTime')).toBe(false);
+    expect(url.searchParams.has('localEndDateTime')).toBe(false);
+  });
+
+  it('keeps same-named city searches distinguishable and omits region fields when unset', async () => {
+    const seenUrls: string[] = [];
+    const client = new TicketmasterClient({ ...options, fetchImpl: async (input) => {
+      seenUrls.push(String(input));
+      return ok({ _embedded: { events: [] } });
+    } });
+    await client.searchEvents('calgary stampede', {
+      city: 'Calgary', countryCode: 'CA', stateCode: 'AB', classificationName: 'Sports', sort: 'date,asc', limit: 10
+    });
+    await client.searchEvents('calgary stampede', { city: 'Calgary', limit: 10 });
+    const regionScoped = new URL(seenUrls[0]!);
+    const plain = new URL(seenUrls[1]!);
+    expect([...plain.searchParams.entries()].sort()).toEqual([
+      ['apikey', 'synthetic-api-key'],
+      ['city', 'Calgary'],
+      ['keyword', 'calgary stampede'],
+      ['size', '10']
+    ].sort());
+    expect(regionScoped.searchParams.get('countryCode')).toBe('CA');
+    expect(regionScoped.searchParams.get('stateCode')).toBe('AB');
+    expect(plain.searchParams.has('countryCode')).toBe(false);
+    expect(plain.searchParams.has('stateCode')).toBe(false);
+  });
+
+  it('forwards the 0-based page index including zero', async () => {
+    const seenUrls: string[] = [];
+    const client = new TicketmasterClient({ ...options, fetchImpl: async (input) => {
+      seenUrls.push(String(input));
+      return ok({ _embedded: { events: [] } });
+    } });
+    await client.searchEvents('synthetic', { limit: 5, pageIndex: 2 });
+    expect(new URL(seenUrls[0]!).searchParams.get('page')).toBe('2');
+    await client.searchEvents('synthetic', { limit: 5, pageIndex: 0 });
+    const zeroPage = new URL(seenUrls[1]!);
+    expect(zeroPage.searchParams.has('page')).toBe(true);
+    expect(zeroPage.searchParams.get('page')).toBe('0');
+  });
+
+  it('omits the new Discovery parameters when none of the new options are set', async () => {
+    let seenUrl = '';
+    const client = new TicketmasterClient({ ...options, fetchImpl: async (input) => {
+      seenUrl = String(input);
+      return ok({ _embedded: { events: [] } });
+    } });
+    await client.searchEvents('synthetic', { city: 'Portland', limit: 5 });
+    const url = new URL(seenUrl);
+    for (const param of ['countryCode', 'stateCode', 'classificationName', 'sort', 'page']) {
+      expect(url.searchParams.has(param)).toBe(false);
+    }
+  });
+
   it('fetches an event by URL-encoded id with the api key', async () => {
     let seenUrl = '';
     const client = new TicketmasterClient({ ...options, fetchImpl: async (input) => { seenUrl = String(input); return ok({ id: 'synthetic' }); } });

@@ -9,8 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
-import type { ConversationBackend, MarketplaceBackend } from '../src/backend.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_EVENTS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
+import type { ConversationBackend, EventsBackend, MarketplaceBackend } from '../src/backend.js';
 import { BrowserSessionManager } from '../src/browser.js';
 import { FACEBOOK_MESSENGER_INBOX_PATH } from '../src/facebook.js';
 import { ProviderError } from '../src/index.js';
@@ -333,7 +333,7 @@ describe('fixture MCP service', () => {
       'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
       'Search one configured shopping source for products with prices, availability, and provenance. Read-only.',
       'Fetch one product offer by canonical ID or URL from the configured shopping source. Read-only.',
-      'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Read-only.',
+      'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Filter by city, country, state or province, and classification; sort by date or relevance; page through results with validated coverage. Read-only.',
       "Fetch one event's read-only availability by canonical ID or URL from the configured events source. Read-only.",
       'List recent seller conversation threads from the Facebook Marketplace inbox. Read-only.',
       'Read the messages of one marketplace conversation thread by ID. Read-only, but opening the thread marks it "Seen" for the other participant.',
@@ -911,10 +911,67 @@ describe('fixture MCP service', () => {
     }
     const filtered = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra', city: 'portland' } }));
     expect(filtered.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
+    // The fixture holds its whole list, so it always grounds coverage (#281).
+    expect(search.coverage).toEqual({ page: 0, page_size: 10, total_results: 6, total_pages: 1, has_more: false });
     const fetched = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-001' } }));
     expect(fetched.event.name).toBe('SYNTHETIC Evening Orchestra');
     const missing = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-missing' } }));
     expect(missing).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No event matched the supplied identifier.' } });
+  });
+
+  it('filters, sorts, and pages event search with grounded coverage on the fixture backend', async () => {
+    const client = await connectClient();
+    const regional = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', state_code: 'OR' } }));
+    expect(regional.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-004']);
+    // `page` is 0-based, matching the Muse caller and the provider (#281): page 0 is served, not rejected.
+    const pageOne = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 0 } }));
+    expect(pageOne.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-002']);
+    expect(pageOne.coverage).toEqual({ page: 0, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    const pageTwo = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 1 } }));
+    expect(pageTwo.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-003', 'synth-event-004']);
+    expect(pageTwo.coverage).toEqual({ page: 1, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    const sorted = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'date_asc', start_date: '2000-01-01' } }));
+    expect(sorted.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-006', 'synth-event-001', 'synth-event-003', 'synth-event-005']);
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'price_asc' } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'usa' } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', limit: 20, page: 51 } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+  });
+
+  it('tolerates a host-injected events backend that predates the page contract', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    const legacyEvent = FIXTURE_EVENTS.find(({ id }) => id === 'synth-event-001');
+    if (legacyEvent === undefined) throw new Error('missing fixture event');
+    const legacy: EventsBackend = {
+      name: 'legacy-events',
+      search: () => [legacyEvent],
+      fetch: () => null
+    };
+    service = createMarketplaceService({
+      host: '127.0.0.1',
+      port: 0,
+      adminPort: 0,
+      backend: { name: 'fixture', search: () => [], fetch: () => null },
+      events: legacy,
+      logger: { error: vi.fn() }
+    });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const client = await connectClient();
+    const search = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra' } }));
+    expect(search.ok).toBe(true);
+    expect(search.backend).toBe('legacy-events');
+    expect(search.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
+    // A bare array reports no coverage: the result omits `coverage`, never a fabricated page claim.
+    expect(search).not.toHaveProperty('coverage');
   });
 
   it('excludes null starts_at events from date-bounded searches while keeping them in unbounded results', async () => {
@@ -965,7 +1022,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.12.0',
+      schema_version: '1.13.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1101,7 +1158,7 @@ describe('fixture MCP service', () => {
     expect(customSearch.backend).toBe('consumer-test');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.12.0');
+    expect(customStatus.schema_version).toBe('1.13.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1355,7 +1412,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.12.0');
+    expect(structured(third).schema_version).toBe('1.13.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {
