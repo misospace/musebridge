@@ -95,7 +95,7 @@ productOffer = {
 
 Design points:
 
-- **`productOffer` is a superset-shaped sibling of the existing `listing` schema**, not a replacement: `listing` stays exactly as deployed for Facebook tools. Anything `listing` already carries keeps its field name in `productOffer` so a later unified comparison layer can union the two without remapping.
+- **`productOffer` is a superset-shaped sibling of the existing `listing` schema**, not a replacement: `listing` stays exactly as deployed for Facebook tools. Anything `listing` already carries keeps its field name in `productOffer` so a later unified comparison layer can union the two without remapping. (#276 addendum: `condition` is the exception — `listing.condition` now carries `used_like_new`, `used_good`, and `used_fair`, which `productOffer.condition` does not, so that one field needs a documented fold into `used`. See `docs/provider-architecture.md`.)
 - **Provenance is structural**: `provider` + canonical `url` on every offer, so Miso can always click through to the source and can attribute any price claim to a specific surface.
 - **Availability is a snapshot, not a promise**: `availability` + `updated_at` carry the timestamp semantics; consumers treat stock as stale-by-default.
 - **Condition enters the contract explicitly** — the Facebook `listing` shape implies used-goods context; a cross-retailer contract cannot.

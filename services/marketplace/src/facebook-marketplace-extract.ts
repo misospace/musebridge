@@ -442,8 +442,14 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   let descriptionText: string | null = null;
   let conditionText: string | null = null;
   let conditionObserved = false;
-  const conditionLabel = Array.from(document.querySelectorAll('span'))
-    .find((span) => (span.textContent ?? '').trim() === 'Condition');
+  // The label is not span-stable on the live page, so every element kind is a candidate. The first
+  // match in document order is the label's first occurrence, and matches nested inside it narrow it
+  // to the innermost node: the node whose own siblings hold the row's value.
+  let conditionLabel: Element | null = null;
+  for (const element of document.querySelectorAll('*')) {
+    if ((element.textContent ?? '').trim() !== 'Condition') continue;
+    if (!conditionLabel || conditionLabel.contains(element)) conditionLabel = element;
+  }
   if (conditionLabel) {
     conditionObserved = true;
     const rowTexts: string[] = [];
@@ -461,8 +467,12 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     conditionText = rowTexts[0] ?? null;
     descriptionText = rowTexts[1] ?? null;
     if (!descriptionText) {
+      // Below the row, position is the only discriminator: text in a sibling of the label's own
+      // container reads identically whether it is a misplaced value or prose, and neither is
+      // reclaimable as a condition value (#276). The climb stays within a few levels of the row so
+      // a distant page block cannot become the description; deeper shapes stay unverified.
       let ancestor: Element | null = conditionLabel.parentElement;
-      for (let level = 0; level < 16 && ancestor && !descriptionText; level += 1) {
+      for (let level = 0; level < 4 && ancestor && !descriptionText; level += 1) {
         let sibling = ancestor.nextElementSibling;
         while (sibling && !descriptionText) {
           descriptionText = text(sibling);

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { MARKETPLACE_ITEM_PATH } from '../src/facebook-marketplace-url.js';
 import { extractMarketplaceItem, extractMarketplacePage, MARKETPLACE_EXTRACT_LIMITS, MARKETPLACE_ITEM_EXTRACT_LIMITS } from '../src/facebook-marketplace-extract.js';
-import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
+import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, normalizeListingCondition, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
 const fixtureCases = [
@@ -309,6 +309,32 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     expect(extracted.conditionText).toBeNull();
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.descriptionText).toBe('New');
+  });
+
+  it.each([
+    ['a div row', '<li><div>Condition</div><div>Used - Good</div></li>'],
+    ['a definition list', '<dt>Condition</dt><dd>Refurbished</dd>'],
+    ['a span inside a wrapper div', '<li><div><span>Condition</span><span>Used - Good</span></div></li>']
+  ])('detects a Condition label rendered as %s, not only as a bare span (#276)', async (_label, row) => {
+    await page.setContent(`<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul>${row}</ul></main></body></html>`, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).not.toBeNull();
+    expect(normalizeListingCondition(extracted.conditionText)).not.toBe('unknown');
+  });
+
+  it('keeps the description fallback near the condition row instead of reaching a distant block (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><section><h1>Synthetic listing</h1><div>US$5</div><div><div><div><ul><li><span>Condition</span></li></ul></div></div></div><p>Unrelated page block</p></section></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBeNull();
+    expect(extracted.descriptionText).toBeNull();
   });
 
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
