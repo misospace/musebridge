@@ -378,8 +378,10 @@ export interface ExtractedMarketplaceItem {
   priceText: string | null;
   locationText: string | null;
   descriptionText: string | null;
-  /** Verbatim text beside the "Condition" label; never inferred from title/description prose (#276). */
+  /** Verbatim text beside the "Condition" label inside the label's own row; never inferred from prose (#276). */
   conditionText: string | null;
+  /** True when the page rendered a "Condition" label, even if no value sat beside it (#276). */
+  conditionObserved: boolean;
   stateText: string | null;
   bodyText: string;
   imageUrls: string[];
@@ -439,30 +441,32 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
 
   let descriptionText: string | null = null;
   let conditionText: string | null = null;
+  let conditionObserved = false;
   const conditionLabel = Array.from(document.querySelectorAll('span'))
     .find((span) => (span.textContent ?? '').trim() === 'Condition');
   if (conditionLabel) {
-    const siblingTexts: string[] = [];
-    let current: Element | null = conditionLabel;
-    for (let level = 0; level < 16 && current && siblingTexts.length < 2; level += 1) {
-      let sibling = current.nextElementSibling;
-      while (sibling && siblingTexts.length < 2) {
-        const siblingText = text(sibling);
-        if (siblingText) siblingTexts.push(siblingText);
-        sibling = sibling.nextElementSibling;
-      }
-      current = current.parentElement;
+    conditionObserved = true;
+    const rowTexts: string[] = [];
+    let rowSibling = conditionLabel.nextElementSibling;
+    while (rowSibling && rowTexts.length < 2) {
+      const rowSiblingText = text(rowSibling);
+      if (rowSiblingText) rowTexts.push(rowSiblingText);
+      rowSibling = rowSibling.nextElementSibling;
     }
-    // Assumed row shape, not yet validated against the live DOM (#276): the first sibling text is
-    // the condition value and the second its description; the value stays verbatim here and is
-    // normalized only on the Node side.
-    conditionText = siblingTexts[0] ?? null;
-    descriptionText = siblingTexts[1] ?? null;
+    // Assumed row shape, not yet validated against the live DOM (#276): the condition value is text
+    // beside the label inside the label's own row, kept verbatim here and normalized only on the
+    // Node side. Text reachable only by climbing out of the row is outside it and never becomes a
+    // condition value, so a value-less label reports no text (the mapper turns the observation into
+    // 'unknown') instead of letting arbitrary prose normalize as a condition.
+    conditionText = rowTexts[0] ?? null;
+    descriptionText = rowTexts[1] ?? null;
     if (!descriptionText) {
-      let ancestor: Element | null = conditionLabel;
+      let ancestor: Element | null = conditionLabel.parentElement;
       for (let level = 0; level < 16 && ancestor && !descriptionText; level += 1) {
-        if (ancestor.tagName.toLowerCase() === 'ul' && ancestor.nextElementSibling) {
-          descriptionText = text(ancestor.nextElementSibling);
+        let sibling = ancestor.nextElementSibling;
+        while (sibling && !descriptionText) {
+          descriptionText = text(sibling);
+          sibling = sibling.nextElementSibling;
         }
         ancestor = ancestor.parentElement;
       }
@@ -587,6 +591,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText,
     descriptionText,
     conditionText,
+    conditionObserved,
     stateText,
     bodyText,
     imageUrls,

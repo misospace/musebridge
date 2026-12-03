@@ -584,7 +584,9 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
   if (!location) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item location could not be parsed.' };
 
   const state = extractItemState(page.stateText ?? '');
-  const condition = normalizeListingCondition(page.conditionText);
+  // A rendered-but-value-less condition row is an observation without a recognizable value, so it
+  // maps to 'unknown' here; absence of the row stays absence (#276).
+  const condition = normalizeListingCondition(page.conditionText) ?? (page.conditionObserved ? 'unknown' : undefined);
   const candidate = {
     id: input.id,
     url: input.url,

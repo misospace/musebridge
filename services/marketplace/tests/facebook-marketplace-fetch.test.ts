@@ -160,8 +160,19 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
 
     const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
 
-    // A rendered Condition label is an observed row, so an unrecognized value is 'unknown'; the sibling misread is pinned in the extract test.
+    // A rendered Condition label is an observed row with no readable value, so the listing reports 'unknown', never absence.
     expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
+  });
+
+  it('never normalizes recognized-label prose below a value-less condition row into a condition', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-label-no-value-recognized-prose.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The description happens to read exactly like a recognized label, but it sits outside the row, so the row stays 'unknown'.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown', description: 'New' });
   });
 
   it('keeps the structural condition row over conflicting seller prose', async () => {

@@ -262,16 +262,17 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   });
 
   it.each([
-    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', conditionText: 'Used - Good', sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', conditionText: 'Used - Good', conditionObserved: true, sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
     // #276: the condition row's value is extracted verbatim; unrecognized labels stay raw for the mapper.
     ['item-condition-new.html', { title: 'Sealed synthetic wireless earbuds', conditionText: 'New' }],
     ['item-condition-like-new.html', { title: 'Synthetic ceramic dinner set', conditionText: 'Used \u2013 like new' }],
     ['item-condition-refurbished.html', { title: 'Refurbished synthetic vacuum cleaner', conditionText: 'Refurbished' }],
     ['item-condition-for-parts.html', { title: 'Broken synthetic record player', conditionText: 'For parts' }],
-    ['item-condition-missing.html', { title: 'Synthetic wool throw blanket', conditionText: null, descriptionText: null }],
-    ['item-condition-conflicting.html', { title: 'Synthetic pine side table', conditionText: 'New', descriptionText: 'Heavily used, several scratches and a cracked leg.' }],
-    // #276 review: a value-less Condition label takes the following sibling text as its value and shifts the description slot.
-    ['item-condition-label-no-value.html', { title: 'Synthetic brass desk lamp', conditionText: 'Brass desk lamp with a fabric shade. Pickup near the park.', descriptionText: 'Location is approximate · Portland, OR' }],
+    ['item-condition-missing.html', { title: 'Synthetic wool throw blanket', conditionText: null, conditionObserved: false, descriptionText: null }],
+    ['item-condition-conflicting.html', { title: 'Synthetic pine side table', conditionText: 'New', conditionObserved: true, descriptionText: 'Heavily used, several scratches and a cracked leg.' }],
+    // #276 review: a value-less Condition label yields no condition text (the mapper reports 'unknown'
+    // from the observation); text outside the row never becomes the value, so the description keeps its own slot.
+    ['item-condition-label-no-value.html', { title: 'Synthetic brass desk lamp', conditionText: null, conditionObserved: true, descriptionText: 'Brass desk lamp with a fabric shade. Pickup near the park.' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],
@@ -295,6 +296,19 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     if (file === 'item-sold.html') expect(extracted.stateText).toContain('Sold');
     if (file === 'item-missing-price.html') expect(extracted.priceText).toBeNull();
     if (file === 'item-flex.html') expect(extracted.sellerName).toBe('Another Sample Seller');
+  });
+
+  it('never reads recognized-label prose below a value-less Condition label as the condition value (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span></li><li>New</li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    // The "New" li sits outside the label's row, so it stays out of the condition slot even though
+    // the wording is a recognized label; only the row's own text can normalize to a condition.
+    expect(extracted.conditionText).toBeNull();
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.descriptionText).toBe('New');
   });
 
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
@@ -345,6 +359,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       locationText: null,
       descriptionText: null,
       conditionText: null,
+      conditionObserved: false,
       stateText: null,
       sellerHref: null,
       sellerName: null,

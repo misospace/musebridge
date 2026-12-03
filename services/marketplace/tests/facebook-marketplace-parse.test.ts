@@ -368,6 +368,7 @@ function itemPage(overrides: Partial<ExtractedMarketplaceItem> = {}): ExtractedM
     locationText: 'Brooklyn, NY',
     descriptionText: 'Great condition',
     conditionText: null,
+    conditionObserved: false,
     stateText: '',
     bodyText: '',
     imageUrls: [],
@@ -592,6 +593,12 @@ describe('listing condition (#276)', () => {
     const outcome = interpretMarketplaceItem(itemInput(itemPage({ conditionText: 'For parts' })));
     expect(outcome).toMatchObject({ kind: 'listing', listing: { condition: 'unknown' } });
   });
+
+  it('maps an observed condition row with no readable value to unknown, never absence', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({ conditionText: null, conditionObserved: true })));
+    expect(outcome).toMatchObject({ kind: 'listing', listing: { condition: 'unknown' } });
+  });
+
 
   it('never reads a prose-shaped row value as a guessed condition', () => {
     // An unrecognized row stays 'unknown' even when its wording resembles seller usage prose.
