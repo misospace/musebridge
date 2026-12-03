@@ -234,8 +234,7 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Mechanical film camera; message for details. Synthetic fixture listing.',
     images: [],
     seller: null,
-    state: 'unknown',
-    condition: 'unknown'
+    state: 'unknown'
   },
   {
     id: 'fixture-lamp-004',

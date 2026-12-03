@@ -172,7 +172,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
 
     const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
 
-    expect(listingSchema.parse(listing).state).toBe('sold');
+    expect(listingSchema.parse(listing)).toMatchObject({ state: 'sold', condition: 'used_good' });
   });
 
   it('returns null for an unavailable shell that cannot satisfy the listing schema', async () => {
@@ -196,7 +196,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
       price: 180,
       currency: 'USD',
       location: 'Portland, OR',
-      state: 'removed'
+      state: 'removed',
+      condition: 'used_good'
     });
     expect(listingSchema.parse(listing)).toEqual(listing);
   });
