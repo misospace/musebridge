@@ -164,6 +164,17 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
     expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
   });
 
+  it('fetches a condition row whose only value is hidden as unknown, never the hidden label', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-value-hidden.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The value sits in display:none markup that was never rendered, so it is not observed evidence; the row stays 'unknown'.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
+  });
+
   it('never normalizes recognized-label prose below a value-less condition row into a condition', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
     synthetic.configureItem('item-condition-label-no-value-recognized-prose.html');

@@ -378,9 +378,9 @@ export interface ExtractedMarketplaceItem {
   priceText: string | null;
   locationText: string | null;
   descriptionText: string | null;
-  /** Verbatim text beside the "Condition" label inside the label's own row; never inferred from prose (#276). */
+  /** Verbatim visible text beside the "Condition" label inside the label's own row; never inferred from prose (#276). */
   conditionText: string | null;
-  /** True when the page rendered a "Condition" label, even if no value sat beside it (#276). */
+  /** True when the page visibly rendered a "Condition" label, even if no visible value sat beside it (#276). */
   conditionObserved: boolean;
   stateText: string | null;
   bodyText: string;
@@ -476,13 +476,15 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     const rowTexts: string[] = [];
     let rowSibling = conditionLabel.nextElementSibling;
     while (rowSibling && rowTexts.length < 2) {
-      const rowSiblingText = text(rowSibling);
+      // The value must be visibly rendered like the label: text() falls back to textContent, which
+      // would read dormant hidden markup that was never on screen beside the label (#276).
+      const rowSiblingText = isVisiblyRendered(rowSibling) ? text(rowSibling) : null;
       if (rowSiblingText) rowTexts.push(rowSiblingText);
       rowSibling = rowSibling.nextElementSibling;
     }
-    // Assumed row shape, not yet validated against the live DOM (#276): the condition value is text
-    // beside the label inside the label's own row, kept verbatim here and normalized only on the
-    // Node side. Text reachable only by climbing out of the row is outside it and never becomes a
+    // Assumed row shape, not yet validated against the live DOM (#276): the condition value is visibly
+    // rendered text beside the label inside the label's own row, kept verbatim here and normalized only
+    // on the Node side. Text reachable only by climbing out of the row is outside it and never becomes a
     // condition value, so a value-less label reports no text (the mapper turns the observation into
     // 'unknown') instead of letting arbitrary prose normalize as a condition.
     conditionText = rowTexts[0] ?? null;

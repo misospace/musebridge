@@ -273,6 +273,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     // #276 review: a value-less Condition label yields no condition text (the mapper reports 'unknown'
     // from the observation); text outside the row never becomes the value, so the description keeps its own slot.
     ['item-condition-label-no-value.html', { title: 'Synthetic brass desk lamp', conditionText: null, conditionObserved: true, descriptionText: 'Brass desk lamp with a fabric shade. Pickup near the park.' }],
+    // #276 review: a value hidden beside a visible label was never rendered, so the row has no readable value.
+    ['item-condition-value-hidden.html', { title: 'Synthetic brass desk lamp', conditionText: null, conditionObserved: true, descriptionText: 'Brass desk lamp with a fabric shade. Pickup near the park.' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],
@@ -359,6 +361,27 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('takes the visible Condition row when a hidden matching option comes first in document order (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><div style="display:none"><span>Condition</span><span>New</span></div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
+  it('reports no condition value when only hidden markup sits beside a visible Condition label (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    // textContent would still read the hidden "New", but it was never rendered, so the row has no value.
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('takes the visible condition value when a hidden sibling comes first in the row (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
       itemPath: MARKETPLACE_ITEM_PATH,
       limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
