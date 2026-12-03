@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.12.0';
+export const SCHEMA_VERSION = '1.13.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -441,7 +441,7 @@ export type EventsSearchInput = z.infer<typeof eventsSearchInputSchema>;
 export type EventsSearchCoverage = z.infer<typeof eventsSearchCoverageSchema>;
 export type EventsFetchInput = z.infer<typeof eventsFetchInputSchema>;
 
-// `coverage` is additive (schema 1.12.0): present only when the backend can ground it in
+// `coverage` is additive (schema 1.13.0): present only when the backend can ground it in
 // validated page metadata, absent when the provider response carried no readable page
 // container. It is never a fabricated cursor or inventory claim.
 export const eventsSearchSuccessSchema = z.object({ ok: z.literal(true), backend: backendNameSchema, events: z.array(eventAvailabilitySchema).max(20), coverage: eventsSearchCoverageSchema.optional() }).strict();
