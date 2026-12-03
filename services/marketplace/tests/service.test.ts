@@ -9,8 +9,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
-import type { ConversationBackend, MarketplaceBackend } from '../src/backend.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_EVENTS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
+import type { ConversationBackend, EventsBackend, MarketplaceBackend } from '../src/backend.js';
 import { BrowserSessionManager } from '../src/browser.js';
 import { FACEBOOK_MESSENGER_INBOX_PATH } from '../src/facebook.js';
 import { ProviderError } from '../src/index.js';
@@ -941,6 +941,37 @@ describe('fixture MCP service', () => {
     await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', limit: 20, page: 51 } })).rejects.toMatchObject({
       code: ErrorCode.InvalidParams
     });
+  });
+
+  it('tolerates a host-injected events backend that predates the page contract', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    const legacyEvent = FIXTURE_EVENTS.find(({ id }) => id === 'synth-event-001');
+    if (legacyEvent === undefined) throw new Error('missing fixture event');
+    const legacy: EventsBackend = {
+      name: 'legacy-events',
+      search: () => [legacyEvent],
+      fetch: () => null
+    };
+    service = createMarketplaceService({
+      host: '127.0.0.1',
+      port: 0,
+      adminPort: 0,
+      backend: { name: 'fixture', search: () => [], fetch: () => null },
+      events: legacy,
+      logger: { error: vi.fn() }
+    });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const client = await connectClient();
+    const search = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra' } }));
+    expect(search.ok).toBe(true);
+    expect(search.backend).toBe('legacy-events');
+    expect(search.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
+    // A bare array reports no coverage: the result omits `coverage`, never a fabricated page claim.
+    expect(search).not.toHaveProperty('coverage');
   });
 
   it('excludes null starts_at events from date-bounded searches while keeping them in unbounded results', async () => {

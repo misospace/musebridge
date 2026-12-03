@@ -667,7 +667,11 @@ export function registerMarketplaceTools(
         } else if (name === 'events_search') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
           const page = await runOperation((signal) => events.search(parsed.data as z.infer<typeof eventsSearchInputSchema>, signal));
-          output = { ok: true, backend: events.name, events: page.events, ...(page.coverage ? { coverage: page.coverage } : {}) };
+          // A host-injected backend that predates the #281 page contract returns a bare array;
+          // its result omits `coverage` rather than inheriting a claim the backend never made.
+          output = Array.isArray(page)
+            ? { ok: true, backend: events.name, events: page }
+            : { ok: true, backend: events.name, events: page.events, ...(page.coverage ? { coverage: page.coverage } : {}) };
         } else if (name === 'events_fetch') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
           const event = await runOperation((signal) => events.fetch(parsed.data as z.infer<typeof eventsFetchInputSchema>, signal));

@@ -175,12 +175,13 @@ const FIXTURE_EVENT_REGIONS = new Map<string, { state?: string; country?: string
 ]);
 
 // Undated (TBD/TBA) rows sort last in either direction; starts_at is schema-validated ISO with an offset.
+// Compare parsed instants, not the ISO strings, so rows with unequal offsets still order correctly.
 function sortFixtureEvents(events: EventAvailability[], sort: EventsSearchSort | undefined): EventAvailability[] {
   if (sort !== 'date_asc' && sort !== 'date_desc') return events;
   const direction = sort === 'date_asc' ? 1 : -1;
   return [...events].sort((a, b) => {
     if (a.starts_at === null || b.starts_at === null) return a.starts_at === b.starts_at ? 0 : a.starts_at === null ? 1 : -1;
-    return a.starts_at === b.starts_at ? 0 : (a.starts_at < b.starts_at ? -1 : 1) * direction;
+    return (Date.parse(a.starts_at) - Date.parse(b.starts_at)) * direction;
   });
 }
 
