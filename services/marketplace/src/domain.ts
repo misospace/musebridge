@@ -3,7 +3,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.12.0';
+export const SCHEMA_VERSION = '1.13.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -92,6 +92,16 @@ export const MAX_LISTING_DESCRIPTION_LENGTH = 2000;
 export const LISTING_DESCRIPTION_COVERAGE = ['preview', 'observed_full', 'truncated', 'unknown'] as const;
 export type ListingDescriptionCoverage = typeof LISTING_DESCRIPTION_COVERAGE[number];
 
+// Listing condition (#276), additive in schema 1.12.0. Three states, never conflated:
+// the field is absent when no condition was structurally observed (search cards, backends
+// predating the field, pages without a condition row — absence is never 'new'); 'unknown'
+// when a condition row was observed but its value could not be attributed or recognized;
+// a normalized value only when a known condition label is structurally attributable to the
+// row. Seller prose in title/description is never a condition source.
+export const LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fair', 'used', 'refurbished', 'unknown'] as const;
+export const listingConditionSchema = z.enum(LISTING_CONDITIONS);
+export type ListingCondition = typeof LISTING_CONDITIONS[number];
+
 const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
@@ -105,7 +115,8 @@ const listingShape = {
   description_coverage: z.enum(LISTING_DESCRIPTION_COVERAGE).optional(),
   images: z.array(httpUrlSchema).max(6),
   seller: sellerSchema.nullable(),
-  state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown'])
+  state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown']),
+  condition: listingConditionSchema.optional()
 };
 
 export const listingSchema = z.object(listingShape).strict().refine(

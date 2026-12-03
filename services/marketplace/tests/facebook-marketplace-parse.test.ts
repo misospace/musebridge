@@ -368,6 +368,8 @@ function itemPage(overrides: Partial<ExtractedMarketplaceItem> = {}): ExtractedM
     descriptionText: 'Great condition',
     descriptionTruncated: false,
     descriptionToggle: null,
+    conditionText: null,
+    conditionObserved: false,
     stateText: '',
     bodyText: '',
     imageUrls: [],

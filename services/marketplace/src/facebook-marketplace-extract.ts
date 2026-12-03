@@ -386,6 +386,10 @@ export interface ExtractedMarketplaceItem {
   descriptionTruncated: boolean;
   /** A collapse affordance observed structurally: a rendered element whose entire text is the toggle phrase. */
   descriptionToggle: 'see_more' | 'see_less' | null;
+  /** Verbatim visible text beside the "Condition" label inside the label's own row; never inferred from prose (#276). */
+  conditionText: string | null;
+  /** True when the page visibly rendered a "Condition" label, even if no visible value sat beside it (#276). */
+  conditionObserved: boolean;
   stateText: string | null;
   bodyText: string;
   imageUrls: string[];
@@ -546,26 +550,56 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     return observed.text ? observed : null;
   };
   let observedDescription: ObservedDescription | null = null;
-  const conditionLabel = Array.from(document.querySelectorAll('span'))
-    .find((span) => (span.textContent ?? '').trim() === 'Condition');
+  let conditionText: string | null = null;
+  let conditionObserved = false;
+  // The label is not span-stable on the live page, so every element kind is a candidate, but only
+  // inside the item region (the same `main` root the image scan uses) so unrelated page chrome, like
+  // a filter caption reading exactly "Condition", cannot fake an observed row where absence is true.
+  // A match must also be visibly rendered: a dormant filter option collapsed out of view beside the
+  // item is page chrome too, and rendering it hidden means the page did not show a condition row.
+  // Only matches nested inside the first match can narrow it (to the innermost node whose own
+  // siblings hold the row's value), so the scan stops at the end of that subtree instead of reading
+  // textContent across the whole document.
+  const conditionRoot = document.querySelector('main') ?? document;
+  let conditionLabel: Element | null = null;
+  for (const element of conditionRoot.querySelectorAll('*')) {
+    if (conditionLabel && !conditionLabel.contains(element)) break;
+    if ((element.textContent ?? '').trim() !== 'Condition') continue;
+    if (!isVisiblyRendered(element)) continue;
+    conditionLabel = element;
+  }
   if (conditionLabel) {
-    const siblingDescriptions: ObservedDescription[] = [];
-    let current: Element | null = conditionLabel;
-    for (let level = 0; level < 16 && current && siblingDescriptions.length < 2; level += 1) {
-      let sibling = current.nextElementSibling;
-      while (sibling && siblingDescriptions.length < 2) {
-        const siblingDescription = descriptionCandidate(sibling);
-        if (siblingDescription) siblingDescriptions.push(siblingDescription);
-        sibling = sibling.nextElementSibling;
-      }
-      current = current.parentElement;
+    conditionObserved = true;
+    // The value is the visibly rendered text beside the label inside the label's own row, kept
+    // verbatim here and normalized only on the Node side. Text reachable only by climbing out of
+    // the row is outside it and never becomes a condition value, so a value-less label reports no
+    // text (the mapper turns the observation into 'unknown') instead of letting arbitrary prose
+    // normalize as a condition.
+    const rowSiblings: { element: Element; text: string }[] = [];
+    let rowSibling = conditionLabel.nextElementSibling;
+    while (rowSibling && rowSiblings.length < 2) {
+      // The value must be visibly rendered like the label: text() falls back to textContent, which
+      // would read dormant hidden markup that was never on screen beside the label (#276).
+      const rowSiblingText = isVisiblyRendered(rowSibling) ? text(rowSibling) : null;
+      if (rowSiblingText) rowSiblings.push({ element: rowSibling, text: rowSiblingText });
+      rowSibling = rowSibling.nextElementSibling;
     }
-    observedDescription = siblingDescriptions[1] ?? null;
+    conditionText = rowSiblings[0]?.text ?? null;
+    // The description is the row's second text slot, or the first text-bearing sibling found by a
+    // short climb out of the label's own row. Both slots are read as structured candidates (#284),
+    // so meaningful newlines survive and a collapse affordance inside the description belongs to it.
+    observedDescription = rowSiblings[1] ? descriptionCandidate(rowSiblings[1].element) : null;
     if (!observedDescription) {
-      let ancestor: Element | null = conditionLabel;
-      for (let level = 0; level < 16 && ancestor && !observedDescription; level += 1) {
-        if (ancestor.tagName.toLowerCase() === 'ul' && ancestor.nextElementSibling) {
-          observedDescription = descriptionCandidate(ancestor.nextElementSibling);
+      // Below the row, position is the only discriminator: text in a sibling of the label's own
+      // container reads identically whether it is a misplaced value or prose, and neither is
+      // reclaimable as a condition value (#276). The climb stays within a few levels of the row so
+      // a distant page block cannot become the description; deeper shapes stay unverified.
+      let ancestor: Element | null = conditionLabel.parentElement;
+      for (let level = 0; level < 4 && ancestor && !observedDescription; level += 1) {
+        let sibling = ancestor.nextElementSibling;
+        while (sibling && !observedDescription) {
+          observedDescription = descriptionCandidate(sibling);
+          sibling = sibling.nextElementSibling;
         }
         ancestor = ancestor.parentElement;
       }
@@ -684,6 +718,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     descriptionTruncated,
     // Only the selected description's own toggle is an affordance for the returned text.
     descriptionToggle: observedDescription?.toggle ?? null,
+    conditionText,
+    conditionObserved,
     stateText,
     bodyText,
     imageUrls,

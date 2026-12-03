@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { MARKETPLACE_ITEM_PATH } from '../src/facebook-marketplace-url.js';
 import { extractMarketplaceItem, extractMarketplacePage, MARKETPLACE_EXTRACT_LIMITS, MARKETPLACE_ITEM_EXTRACT_LIMITS } from '../src/facebook-marketplace-extract.js';
-import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
+import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, normalizeListingCondition, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
 const fixtureCases = [
@@ -262,7 +262,19 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   });
 
   it.each([
-    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', descriptionTruncated: false, descriptionToggle: null, sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', descriptionTruncated: false, descriptionToggle: null, conditionText: 'Used - Good', conditionObserved: true, sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    // #276: the condition row's value is extracted verbatim; unrecognized labels stay raw for the mapper.
+    ['item-condition-new.html', { title: 'Sealed synthetic wireless earbuds', conditionText: 'New' }],
+    ['item-condition-like-new.html', { title: 'Synthetic ceramic dinner set', conditionText: 'Used – like new' }],
+    ['item-condition-refurbished.html', { title: 'Refurbished synthetic vacuum cleaner', conditionText: 'Refurbished' }],
+    ['item-condition-for-parts.html', { title: 'Broken synthetic record player', conditionText: 'For parts' }],
+    ['item-condition-missing.html', { title: 'Synthetic wool throw blanket', conditionText: null, conditionObserved: false, descriptionText: null }],
+    ['item-condition-conflicting.html', { title: 'Synthetic pine side table', conditionText: 'New', conditionObserved: true, descriptionText: 'Heavily used, several scratches and a cracked leg.' }],
+    // #276 review: a value-less Condition label yields no condition text (the mapper reports 'unknown'
+    // from the observation); text outside the row never becomes the value, so the description keeps its own slot.
+    ['item-condition-label-no-value.html', { title: 'Synthetic brass desk lamp', conditionText: null, conditionObserved: true, descriptionText: 'Brass desk lamp with a fabric shade. Pickup near the park.' }],
+    // #276 review: a value hidden beside a visible label was never rendered, so the row has no readable value.
+    ['item-condition-value-hidden.html', { title: 'Synthetic brass desk lamp', conditionText: null, conditionObserved: true, descriptionText: 'Brass desk lamp with a fabric shade. Pickup near the park.' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],
@@ -362,6 +374,106 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     }
   });
 
+  it('never reads recognized-label prose below a value-less Condition label as the condition value (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span></li><li>New</li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    // The "New" li sits outside the label's row, so it stays out of the condition slot even though
+    // the wording is a recognized label; only the row's own text can normalize to a condition.
+    expect(extracted.conditionText).toBeNull();
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.descriptionText).toBe('New');
+  });
+
+  it.each([
+    ['a div row', '<li><div>Condition</div><div>Used - Good</div></li>'],
+    ['a definition list', '<dt>Condition</dt><dd>Refurbished</dd>'],
+    ['a span inside a wrapper div', '<li><div><span>Condition</span><span>Used - Good</span></div></li>']
+  ])('detects a Condition label rendered as %s, not only as a bare span (#276)', async (_label, row) => {
+    await page.setContent(`<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul>${row}</ul></main></body></html>`, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).not.toBeNull();
+    expect(normalizeListingCondition(extracted.conditionText)).not.toBe('unknown');
+  });
+
+  it('keeps the description fallback near the condition row instead of reaching a distant block (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><section><h1>Synthetic listing</h1><div>US$5</div><div><div><div><ul><li><span>Condition</span></li></ul></div></div></div><p>Unrelated page block</p></section></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBeNull();
+    expect(extracted.descriptionText).toBeNull();
+  });
+
+  it('ignores a Condition label outside the item main region so absence stays truthful (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><aside><span>Condition</span></aside><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('ignores a hidden Condition label inside main so absence stays truthful (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p><div style="display:none"><span>Condition</span><span>New</span></div></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('takes the visible Condition row when a hidden matching option comes first in document order (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><div style="display:none"><span>Condition</span><span>New</span></div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
+  it('reports no condition value when only hidden markup sits beside a visible Condition label (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    // textContent would still read the hidden "New", but it was never rendered, so the row has no value.
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('takes the visible condition value when a hidden sibling comes first in the row (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
+  it('still detects a Condition label when the page renders no main element (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-captcha-dormant.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
@@ -411,6 +523,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       descriptionText: null,
       descriptionTruncated: false,
       descriptionToggle: null,
+      conditionText: null,
+      conditionObserved: false,
       stateText: null,
       sellerHref: null,
       sellerName: null,

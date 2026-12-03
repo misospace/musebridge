@@ -124,8 +124,81 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
         'https://scontent.example.invalid/items/desk-front.jpg',
         'https://scontent.example.invalid/items/desk-side.jpg'
       ],
-      state: 'active'
+      state: 'active',
+      condition: 'used_good'
     });
+  });
+
+  it.each([
+    ['item-condition-new.html', 'new'],
+    ['item-condition-like-new.html', 'used_like_new'],
+    ['item-condition-refurbished.html', 'refurbished'],
+    ['item-condition-for-parts.html', 'unknown']
+  ] as const)('fetches %s with condition %s', async (fixture, condition) => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem(fixture);
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, condition });
+  });
+
+  it('fetches a page without a condition row and carries no condition key', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-missing.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    expect(listing).not.toBeNull();
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', description: '' });
+    expect(listing !== null && Object.hasOwn(listing, 'condition')).toBe(false);
+  });
+
+  it('fetches a value-less condition row as unknown, never absent', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-label-no-value.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // A rendered Condition label is an observed row with no readable value, so the listing reports 'unknown', never absence.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
+  });
+
+  it('fetches a condition row whose only value is hidden as unknown, never the hidden label', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-value-hidden.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The value sits in display:none markup that was never rendered, so it is not observed evidence; the row stays 'unknown'.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown' });
+  });
+
+  it('never normalizes recognized-label prose below a value-less condition row into a condition', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-label-no-value-recognized-prose.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The description happens to read exactly like a recognized label, but it sits outside the row, so the row stays 'unknown'.
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', condition: 'unknown', description: 'New' });
+  });
+
+  it('keeps the structural condition row over conflicting seller prose', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-conflicting.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The row label maps to 'new' while the contradictory prose is returned untouched.
+    expect(listing).toMatchObject({ condition: 'new', description: 'Heavily used, several scratches and a cracked leg.' });
+    expect(listingSchema.parse(listing)).toEqual(listing);
   });
 
   it('preserves the sold state from the item page', async () => {
@@ -135,7 +208,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
 
     const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
 
-    expect(listingSchema.parse(listing).state).toBe('sold');
+    expect(listingSchema.parse(listing)).toMatchObject({ state: 'sold', condition: 'used_good' });
   });
 
   it('returns null for an unavailable shell that cannot satisfy the listing schema', async () => {
@@ -159,7 +232,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
       price: 180,
       currency: 'USD',
       location: 'Portland, OR',
-      state: 'removed'
+      state: 'removed',
+      condition: 'used_good'
     });
     expect(listingSchema.parse(listing)).toEqual(listing);
   });
