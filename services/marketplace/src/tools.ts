@@ -34,6 +34,8 @@ import {
   type SurfaceSessionStatus,
   providerErrorSchema,
   runtimeFailureSchema,
+  savedListingsInputSchema,
+  savedListingsOutputSchema,
   type RuntimeFailure,
   type ThreadSendInput,
   type ConversationThreadMessages,
@@ -88,22 +90,42 @@ type MautrixMetaBackendMethod = {
 }[keyof MautrixMetaBackend];
 
 /**
+ * The primary marketplace backend methods a tool may require. Same mapped-type rule as the
+ * other requirement types: naming a method that does not exist on `MarketplaceBackend` is a
+ * compile error instead of a tool that silently never registers. Saved-listing discovery (#279)
+ * is the first method gated this way — the capability belongs to the marketplace backend itself,
+ * not to a side surface.
+ */
+type MarketplaceBackendMethod = {
+  [K in keyof MarketplaceBackend]: NonNullable<MarketplaceBackend[K]> extends (...args: never[]) => unknown ? K : never;
+}[keyof MarketplaceBackend];
+
+/**
  * A backend capability a tool needs before it may be registered. The requirement rides on the
  * tool entry itself, so a gated tool cannot be forgotten by a separate gate list. Today the
- * capability is a conversation backend method or a `mautrix-meta` boundary method — the only
- * surfaces that are gated per method — so a requirement naming another surface's method is a
- * compile error rather than a tool that silently never registers.
+ * capability is a conversation backend method, a `mautrix-meta` boundary method, or a primary
+ * marketplace backend method (#279) — the only surfaces that are gated per method — so a
+ * requirement naming another surface's method is a compile error rather than a tool that
+ * silently never registers.
  */
 type ToolRequirement =
   | {
     /** The conversation backend method that must exist for the tool to be usable. */
     readonly method: ConversationBackendMethod;
     readonly metaMethod?: never;
+    readonly marketplaceMethod?: never;
   }
   | {
     /** The `mautrix-meta` boundary method that must exist for the tool to be usable (#195). */
     readonly metaMethod: MautrixMetaBackendMethod;
     readonly method?: never;
+    readonly marketplaceMethod?: never;
+  }
+  | {
+    /** The primary marketplace backend method that must exist for the tool to be usable (#279). */
+    readonly marketplaceMethod: MarketplaceBackendMethod;
+    readonly method?: never;
+    readonly metaMethod?: never;
   };
 
 /** The shape every TOOLS entry declares. */
@@ -192,6 +214,14 @@ export const TOOLS = [
     description: 'Fetch one marketplace listing by ID or canonical URL. Does not fetch remote URLs.',
     inputSchema: fetchInputSchema,
     outputSchema: fetchOutputSchema,
+    definition: { riskClass: 'read', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_saved_listings',
+    description: 'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, and coverage says whether the provider set was exhausted. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
+    inputSchema: savedListingsInputSchema,
+    outputSchema: savedListingsOutputSchema,
+    requires: { marketplaceMethod: 'listSavedListings' },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -406,7 +436,7 @@ export function registerMarketplaceTools(
   // instead of the InvalidParams unknown-tool refusal. The requirement rides on the tool entry
   // itself (messenger_prepare needs prepareDraft, messenger_send needs sendThread), so the gate
   // cannot fall out of step with the registry the way a separate tool-name list could.
-  const activeTools = TOOLS.filter((tool) => hasRequiredCapability(tool, options));
+  const activeTools = TOOLS.filter((tool) => hasRequiredCapability(tool, options, backend));
   // The registration map is name-keyed. The import-time guard above covers the literal table;
   // this runtime check also protects the derived active set if its construction changes later.
   assertUniqueToolNames(activeTools);
@@ -494,6 +524,13 @@ export function registerMarketplaceTools(
           output = listing === null
             ? runtimeFailure('NOT_FOUND', 'No listing matched the supplied identifier.')
             : { ok: true, backend: backendName, listing };
+        } else if (name === 'marketplace_saved_listings') {
+          // The registration gate already withheld this tool when the backend lacks the method;
+          // this check keeps a directly-invoked dispatch path honest about the same boundary.
+          const listSavedListings = backend.listSavedListings;
+          if (!listSavedListings) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a saved-listings read path.');
+          const page = await runOperation((signal) => listSavedListings.call(backend, parsed.data as z.infer<typeof savedListingsInputSchema>, signal));
+          output = { ok: true, backend: backendName, listings: page.listings, next_cursor: page.next_cursor, coverage: page.coverage };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
@@ -702,14 +739,15 @@ export function registerMarketplaceTools(
  * A tool is available when the wired backend provides the capability its entry declares. An entry
  * without a requirement is always available; an entry with one is registered only while the named
  * method exists on the boundary its requirement names — the conversation backend for `method`,
- * the `mautrix-meta` boundary for `metaMethod` — so a read-only backend is never advertised as
- * able to draft or send, and the experimental tools appear only while a `mautrix-meta` backend is
- * actually wired.
+ * the `mautrix-meta` boundary for `metaMethod`, the primary marketplace backend for
+ * `marketplaceMethod` — so a read-only backend is never advertised as able to draft or send, and
+ * the experimental tools appear only while a `mautrix-meta` backend is actually wired.
  */
-function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions): boolean {
+function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions, backend: MarketplaceBackend): boolean {
   if (!('requires' in tool)) return true;
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
+  if ('marketplaceMethod' in requires) return typeof backend[requires.marketplaceMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
 }
 

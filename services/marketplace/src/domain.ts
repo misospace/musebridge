@@ -1,9 +1,10 @@
+import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.11.0';
+export const SCHEMA_VERSION = '1.12.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -800,6 +801,73 @@ export const consumerThreadsSearchOutputSchema = z.union([
   }).strict(),
   runtimeFailureSchema
 ]);
+// Saved-listing discovery (#279). The caller's own saved Marketplace bookmarks, read back as
+// canonical `Listing` records — never a second listing shape, and never a save/unsave write.
+// A page is bounded with truthful coverage: `next_cursor` carries an opaque continuation only when
+// the backend can offer one that is safe to follow; an empty listing array with a null cursor is
+// only a verified-empty result when coverage says the provider set behind it was exhausted.
+export const MAX_SAVED_LISTINGS_WINDOW = 20;
+export const MAX_SAVED_LISTINGS_CURSOR_LENGTH = 32;
+
+// The continuation token: a Musebridge-issued opaque window offset, base64url without padding.
+// The grammar demands a canonical round-trip (pattern, decoded decimal offset, and re-encode
+// equality), so an edited or foreign token fails fast as malformed arguments instead of reaching
+// a backend, and every accepted cursor decodes to a safe offset.
+const SAVED_LISTINGS_CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+export function isSavedListingsCursor(value: string): boolean {
+  if (!SAVED_LISTINGS_CURSOR_PATTERN.test(value)) return false;
+  const decoded = Buffer.from(value, 'base64url').toString('utf8');
+  if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false;
+  return Buffer.from(decoded, 'utf8').toString('base64url') === value;
+}
+
+export function encodeSavedListingsCursor(offset: number): string {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new TypeError('Saved-listings cursor offset must be a non-negative safe integer');
+  }
+  return Buffer.from(String(offset), 'utf8').toString('base64url');
+}
+
+export function decodeSavedListingsCursor(value: string): number {
+  // Input validation admits only canonical cursors, so a failure here is a backend or dispatch bug,
+  // not caller input.
+  if (!isSavedListingsCursor(value)) throw new TypeError('Unrecognized saved-listings cursor');
+  return Number(Buffer.from(value, 'base64url').toString('utf8'));
+}
+
+export const savedListingsInputSchema = z.object({
+  limit: z.number().int().min(1).max(MAX_SAVED_LISTINGS_WINDOW).default(10),
+  cursor: z.string().max(MAX_SAVED_LISTINGS_CURSOR_LENGTH)
+    .refine(isSavedListingsCursor, 'cursor must be an opaque continuation token from a previous marketplace_saved_listings result')
+    .optional()
+}).strict();
+
+export type SavedListingsInput = z.infer<typeof savedListingsInputSchema>;
+
+// `complete` means the provider set behind this page was proven exhausted; `bounded` means the
+// page is a window with more items (or more unknown) behind it; `unknown` means the backend cannot
+// tell whether anything remains. A complete page never carries a continuation.
+export const savedListingsCoverageSchema = z.enum(['bounded', 'complete', 'unknown']);
+export type SavedListingsCoverage = z.infer<typeof savedListingsCoverageSchema>;
+
+export const savedListingsSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  listings: z.array(listingSchema).max(MAX_SAVED_LISTINGS_WINDOW),
+  next_cursor: z.string().max(MAX_SAVED_LISTINGS_CURSOR_LENGTH).nullable(),
+  coverage: savedListingsCoverageSchema
+}).strict().superRefine((page, ctx) => {
+  if (page.next_cursor !== null && !isSavedListingsCursor(page.next_cursor)) {
+    ctx.addIssue({ code: 'custom', message: 'next_cursor must be a canonical opaque continuation token', path: ['next_cursor'] });
+  }
+  if (page.coverage === 'complete' && page.next_cursor !== null) {
+    ctx.addIssue({ code: 'custom', message: 'a complete page cannot carry a continuation cursor', path: ['next_cursor'] });
+  }
+});
+
+export const savedListingsOutputSchema = z.union([savedListingsSuccessSchema, runtimeFailureSchema]);
+
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];
 export type ProviderErrorMetadata = z.infer<typeof providerErrorMetadataSchema>;

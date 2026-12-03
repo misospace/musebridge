@@ -324,11 +324,12 @@ describe('fixture MCP service', () => {
     expect(client.getServerVersion()).toEqual({ name: 'marketplace', version: SERVICE_VERSION });
     const tools = await client.listTools();
     expect(tools.tools.map(({ name }) => name)).toEqual([
-      'marketplace_search', 'marketplace_fetch', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
+      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
       'Search marketplace listings.',
       'Fetch one marketplace listing by ID or canonical URL. Does not fetch remote URLs.',
+      'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, and coverage says whether the provider set was exhausted. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
       'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
       'Search one configured shopping source for products with prices, availability, and provenance. Read-only.',
       'Fetch one product offer by canonical ID or URL from the configured shopping source. Read-only.',
@@ -427,6 +428,7 @@ describe('fixture MCP service', () => {
     const minimalArguments: ReadonlyArray<{ name: string; arguments: Record<string, unknown> }> = [
       { name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } },
       { name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } },
+      { name: 'marketplace_saved_listings', arguments: {} },
       { name: 'marketplace_status', arguments: {} },
       { name: 'shopping_search', arguments: { query: 'solar' } },
       { name: 'shopping_fetch', arguments: { id: 'synth-meter-003' } },
@@ -963,7 +965,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.11.0',
+      schema_version: '1.12.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1099,7 +1101,7 @@ describe('fixture MCP service', () => {
     expect(customSearch.backend).toBe('consumer-test');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.11.0');
+    expect(customStatus.schema_version).toBe('1.12.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1342,7 +1344,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.11.0');
+    expect(structured(third).schema_version).toBe('1.12.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {

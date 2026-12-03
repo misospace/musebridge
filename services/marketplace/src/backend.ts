@@ -16,6 +16,9 @@ import {
   threadsRepliesListInputSchema,
   providerErrorMetadataSchema,
   providerErrorSchema,
+  savedListingsInputSchema,
+  decodeSavedListingsCursor,
+  encodeSavedListingsCursor,
   searchInputSchema,
   type ConsumerSearchCoverage,
   type ConsumerThread,
@@ -31,18 +34,32 @@ import {
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
+  type SavedListingsCoverage,
   type ThreadSendInput,
   type ThreadBackfillInput,
   type ThreadsPost,
   type ThreadsReply
 } from './domain.js';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS } from './fixtures.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS } from './fixtures.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
+
+// Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
+// coverage vocabulary lives in `savedListingsCoverageSchema`; `next_cursor` may be non-null only
+// when a safe provider continuation actually exists, and only `complete` claims exhaustion.
+export interface SavedListingsPage {
+  listings: Listing[];
+  next_cursor: string | null;
+  coverage: SavedListingsCoverage;
+}
 
 export interface MarketplaceBackend {
   readonly name: string;
   search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> | Listing | null;
+  // Saved-listing read path. Optional on purpose: a backend without a validated saved-listings
+  // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
+  // of advertising a route it cannot serve. Read-only — saving and unsaving are out of scope.
+  listSavedListings?(input: ReturnType<typeof savedListingsInputSchema.parse>, signal: AbortSignal): Promise<SavedListingsPage> | SavedListingsPage;
 }
 
 // Listing coverage (#151). A thread listing is a bounded recent window, so it carries an
@@ -227,6 +244,34 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
 
     const canonicalTarget = canonicalHttpUrl(input.url!);
     return this.listings.find((listing) => canonicalHttpUrl(listing.url) === canonicalTarget) ?? null;
+  }
+
+  // The fixture holds its whole synthetic saved set by construction (deduplicated by listing id,
+  // first occurrence wins), so a page reaching the end of the set is exhausted ('complete') and a
+  // page stopped by the limit is 'bounded' with a real continuation. A cursor landing at or past
+  // the end — only possible if the set shrank between pages — returns an empty window with
+  // 'unknown' coverage: rows may have left the set unobserved, so no exhaustion is claimed.
+  listSavedListings(input: ReturnType<typeof savedListingsInputSchema.parse>, _signal: AbortSignal): SavedListingsPage {
+    const observed: Listing[] = [];
+    const seen = new Set<string>();
+    for (const savedId of FIXTURE_SAVED_LISTINGS) {
+      if (seen.has(savedId)) continue;
+      const listing = this.listings.find(({ id }) => id === savedId);
+      if (!listing) continue;
+      seen.add(savedId);
+      observed.push(listing);
+    }
+    const offset = input.cursor === undefined ? 0 : decodeSavedListingsCursor(input.cursor);
+    const window = observed.slice(offset, offset + input.limit);
+    if (window.length === 0) {
+      return { listings: [], next_cursor: null, coverage: offset === 0 ? 'complete' : 'unknown' };
+    }
+    const hasMore = offset + window.length < observed.length;
+    return {
+      listings: window,
+      next_cursor: hasMore ? encodeSavedListingsCursor(offset + window.length) : null,
+      coverage: hasMore ? 'bounded' : 'complete'
+    };
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {
