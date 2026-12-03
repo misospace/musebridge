@@ -100,7 +100,7 @@ describe('TicketmasterEventsBackend', () => {
       classifications: ['Music', 'Classical', 'Symphony']
     });
     expect(page.events[0]?.images).toEqual(['https://s1.ticketm.net/dam/a/synthetic-1.jpg', 'https://s1.ticketm.net/dam/a/synthetic-2.jpg']);
-    expect(page.coverage).toEqual({ page: 1, page_size: 1, total_results: 1, total_pages: 1, has_more: false });
+    expect(page.coverage).toEqual({ page: 0, page_size: 1, total_results: 1, total_pages: 1, has_more: false });
   });
 
   it('maps Discovery status codes case-insensitively and keeps unrecognized codes unknown', async () => {
@@ -134,7 +134,7 @@ describe('TicketmasterEventsBackend', () => {
   it('returns an empty list when events are absent with a zero total', async () => {
     mode = 'empty';
     await expect(backend().search(searchInput, signal())).resolves.toEqual({
-      events: [], coverage: { page: 1, page_size: 20, total_results: 0, total_pages: 0, has_more: false }
+      events: [], coverage: { page: 0, page_size: 20, total_results: 0, total_pages: 0, has_more: false }
     });
   });
 
@@ -329,12 +329,12 @@ describe('TicketmasterEventsBackend wire forwarding of the new filters (#281)', 
     expect(params.get('stateCode')).toBe('AB');
     expect(params.get('classificationName')).toBe('Sports');
     expect(params.get('sort')).toBe('date,asc');
-    expect(params.get('page')).toBe('2');
+    expect(params.get('page')).toBe('3');
   });
 
   it.each([
     ['date_desc', 'date,desc'],
-    ['relevance_asc', 'relevance,asc']
+    ['relevance_desc', 'relevance,desc']
   ])('maps sort %s to the wire value %s', async (sort, wire) => {
     const input = eventsSearchInputSchema.parse({ query: 'synthetic', sort });
     const { urls, backend } = capturingStub(searchPayload([VALID_ROW]));
@@ -347,7 +347,7 @@ describe('TicketmasterEventsBackend wire forwarding of the new filters (#281)', 
     const page = await backend.search(searchInput, signal());
     expect(new URL(urls[0]!).searchParams.has('page')).toBe(false);
     expect(page.events.map((event) => event.id)).toEqual(['ok1']);
-    expect(page.coverage).toEqual({ page: 1, page_size: 10, total_results: 1, total_pages: 1, has_more: false });
+    expect(page.coverage).toEqual({ page: 0, page_size: 10, total_results: 1, total_pages: 1, has_more: false });
   });
 });
 
@@ -362,22 +362,24 @@ describe('eventsSearchInputSchema validation of the new fields (#281)', () => {
     ['an empty classification', { classification: '' }],
     ['a blank classification', { classification: '   ' }],
     ['an undocumented sort', { sort: 'price_asc' }],
-    ['page 0', { page: 0 }],
+    ['a relevance_asc sort (the contract exposes relevance_desc)', { sort: 'relevance_asc' }],
+    ['a negative page', { page: -1 }],
     ['a fractional page', { page: 1.5 }]
   ])('rejects %s before any provider call', (_label, extra) => {
     expect(() => eventsSearchInputSchema.parse({ query: 'synthetic', ...extra })).toThrow();
   });
 
   it.each([
-    [51, 20],
-    [101, 10]
-  ])('rejects page %i with limit %i at the deep-paging bound', (page, limit) => {
+    [50, 20],
+    [100, 10]
+  ])('rejects page %i with limit %i at the 0-based deep-paging bound', (page, limit) => {
     expect(() => eventsSearchInputSchema.parse({ query: 'synthetic', page, limit })).toThrow();
   });
 
   it.each([
-    [50, 20],
-    [100, 10]
+    [0, 10],
+    [49, 20],
+    [99, 10]
   ])('accepts page %i with limit %i just inside the deep-paging bound', (page, limit) => {
     expect(() => eventsSearchInputSchema.parse({ query: 'synthetic', page, limit })).not.toThrow();
   });
@@ -414,20 +416,20 @@ describe('TicketmasterEventsBackend page metadata (#281)', () => {
 
   it('resolves a verified empty page from a zero total alone', async () => {
     await expect(stubBackend({ page: { size: 10, totalElements: 0, totalPages: 0, number: 0 } }).search(searchInput, signal()))
-      .resolves.toEqual({ events: [], coverage: { page: 1, page_size: 10, total_results: 0, total_pages: 0, has_more: false } });
+      .resolves.toEqual({ events: [], coverage: { page: 0, page_size: 10, total_results: 0, total_pages: 0, has_more: false } });
   });
 
   it('reports the final page with has_more false', async () => {
-    const input = eventsSearchInputSchema.parse({ query: 'synthetic', limit: 10, page: 2 });
+    const input = eventsSearchInputSchema.parse({ query: 'synthetic', limit: 10, page: 1 });
     const payload = { _embedded: { events: [VALID_ROW] }, page: { size: 10, totalElements: 15, totalPages: 2, number: 1 } };
     const page = await stubBackend(payload).search(input, signal());
     expect(page.events).toHaveLength(1);
-    expect(page.coverage).toEqual({ page: 2, page_size: 10, total_results: 15, total_pages: 2, has_more: false });
+    expect(page.coverage).toEqual({ page: 1, page_size: 10, total_results: 15, total_pages: 2, has_more: false });
   });
 
   it('reports has_more true for a middle page', async () => {
     const page = await stubBackend(paged([VALID_ROW], { size: 10, totalElements: 25, totalPages: 3, number: 0 })).search(searchInput, signal());
-    expect(page.coverage).toMatchObject({ page: 1, has_more: true });
+    expect(page.coverage).toMatchObject({ page: 0, has_more: true });
   });
 
   it('caps the returned rows at the limit while reporting the full total', async () => {

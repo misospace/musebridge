@@ -910,7 +910,7 @@ describe('fixture MCP service', () => {
     const filtered = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra', city: 'portland' } }));
     expect(filtered.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
     // The fixture holds its whole list, so it always grounds coverage (#281).
-    expect(search.coverage).toEqual({ page: 1, page_size: 10, total_results: 6, total_pages: 1, has_more: false });
+    expect(search.coverage).toEqual({ page: 0, page_size: 10, total_results: 6, total_pages: 1, has_more: false });
     const fetched = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-001' } }));
     expect(fetched.event.name).toBe('SYNTHETIC Evening Orchestra');
     const missing = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-missing' } }));
@@ -921,9 +921,13 @@ describe('fixture MCP service', () => {
     const client = await connectClient();
     const regional = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', state_code: 'OR' } }));
     expect(regional.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-004']);
-    const pageTwo = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 2 } }));
+    // `page` is 0-based, matching the Muse caller and the provider (#281): page 0 is served, not rejected.
+    const pageOne = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 0 } }));
+    expect(pageOne.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-002']);
+    expect(pageOne.coverage).toEqual({ page: 0, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    const pageTwo = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 1 } }));
     expect(pageTwo.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-003', 'synth-event-004']);
-    expect(pageTwo.coverage).toEqual({ page: 2, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    expect(pageTwo.coverage).toEqual({ page: 1, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
     const sorted = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'date_asc', start_date: '2000-01-01' } }));
     expect(sorted.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-006', 'synth-event-001', 'synth-event-003', 'synth-event-005']);
     await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'price_asc' } })).rejects.toMatchObject({

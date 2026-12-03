@@ -384,18 +384,21 @@ const MAX_CLASSIFICATION_LENGTH = 64;
 
 // The documented `sort` values for events search are wire strings like `date,asc`. The
 // public contract keeps friendly snake_case names; the provider maps them one-to-one.
-export const eventsSearchSortSchema = z.enum(['date_asc', 'date_desc', 'relevance_asc']);
+// `relevance_desc` is Discovery's own default direction (best match first, per the issue
+// proposal); ascending relevance is never exposed.
+export const eventsSearchSortSchema = z.enum(['date_asc', 'date_desc', 'relevance_desc']);
 export type EventsSearchSort = z.infer<typeof eventsSearchSortSchema>;
 
-// Discovery's documented deep-paging bound: `size * page < 1000` (`page` is the 0-based
-// upstream page). The public `page` is 1-based, so the upstream index is `page - 1`.
+// Discovery's documented deep-paging bound: `size * page < 1000` on the 0-based upstream
+// `page`. The public `page` keeps that same 0 base (the Muse caller paginates 0-based),
+// so `page * limit` is directly the upstream record offset.
 const MAX_EVENTS_SEARCH_DEPTH = 1000;
 
 // Typed pagination/coverage read from the provider's own `page` container (or the fixture's
 // exhaustive in-memory set). Never a fabricated cursor: only a validated, echoed page number
 // is reported. `total_results`/`total_pages` never claim inventory or seat availability.
 export const eventsSearchCoverageSchema = z.object({
-  page: z.number().int().min(1),
+  page: z.number().int().min(0),
   page_size: z.number().int().min(1),
   total_results: z.number().int().nonnegative(),
   total_pages: z.number().int().nonnegative(),
@@ -412,10 +415,10 @@ export const eventsSearchInputSchema = z.object({
   state_code: z.string().trim().regex(/^[A-Z]{2,3}$/, 'Must be a 2-3 letter uppercase state or province code').optional(),
   classification: z.string().trim().min(1).max(MAX_CLASSIFICATION_LENGTH).regex(/\S/).optional(),
   sort: eventsSearchSortSchema.optional(),
-  page: z.number().int().min(1).optional()
+  page: z.number().int().min(0).optional()
 }).strict()
   .refine((input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date, { message: 'start_date must be on or before end_date', path: ['end_date'] })
-  .refine((input) => input.page === undefined || (input.page - 1) * input.limit < MAX_EVENTS_SEARCH_DEPTH, { message: 'Requested page is beyond the provider deep-paging limit: (page - 1) x limit must stay below 1000', path: ['page'] });
+  .refine((input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH, { message: 'Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000', path: ['page'] });
 
 export const eventsFetchInputSchema = z.object({
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),

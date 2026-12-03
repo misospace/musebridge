@@ -206,13 +206,13 @@ export class FixtureEventsBackend implements EventsBackend {
       const matchesClassification = classification === undefined || event.classifications.some((name) => name.toLowerCase() === classification);
       return matchesText && matchesCity && matchesStart && matchesEnd && matchesCountry && matchesState && matchesClassification;
     });
-    const page = input.page ?? 1;
+    const page = input.page ?? 0;
     const totalResults = matching.length;
     const totalPages = Math.ceil(totalResults / input.limit);
     // The fixture holds the exhaustive synthetic set, so it can always ground a coverage claim.
     return {
-      events: sortFixtureEvents(matching, input.sort).slice((page - 1) * input.limit, (page - 1) * input.limit + input.limit),
-      coverage: { page, page_size: input.limit, total_results: totalResults, total_pages: totalPages, has_more: page < totalPages }
+      events: sortFixtureEvents(matching, input.sort).slice(page * input.limit, page * input.limit + input.limit),
+      coverage: { page, page_size: input.limit, total_results: totalResults, total_pages: totalPages, has_more: page + 1 < totalPages }
     };
   }
 

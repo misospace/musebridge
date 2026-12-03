@@ -20,10 +20,10 @@ export class TicketmasterEventsBackend implements EventsBackend {
   async search(input: Parameters<EventsBackend['search']>[0], signal: AbortSignal): Promise<EventsSearchPage> {
     return runWithDeadline(signal, this.requestTimeoutMs, 'Ticketmaster', async (requestSignal) => {
       try {
-        // The public `page` is 1-based; Discovery's `page` parameter is 0-based. When the
-        // caller omits it, the provider serves its default page 0, so the expected echoed
-        // page number is 0 either way and the conflict check below always holds.
-        const expectedPageIndex = input.page === undefined ? 0 : input.page - 1;
+        // The public `page` shares Discovery's 0-based page index. When the caller omits
+        // it, the provider serves its default page 0, so the expected echoed page number
+        // is 0 either way and the conflict check below always holds.
+        const expectedPageIndex = input.page ?? 0;
         const payload = await this.client.searchEvents(input.query, {
           ...(input.city !== undefined ? { city: input.city } : {}),
           ...(input.start_date !== undefined ? { startDate: input.start_date } : {}),
@@ -32,7 +32,7 @@ export class TicketmasterEventsBackend implements EventsBackend {
           ...(input.state_code !== undefined ? { stateCode: input.state_code } : {}),
           ...(input.classification !== undefined ? { classificationName: input.classification } : {}),
           ...(input.sort !== undefined ? { sort: EVENT_SORT.get(input.sort)! } : {}),
-          ...(input.page !== undefined ? { pageIndex: expectedPageIndex } : {}),
+          ...(input.page !== undefined ? { pageIndex: input.page } : {}),
           limit: input.limit
         }, requestSignal) as { _embedded?: { events?: unknown }; page?: unknown };
         const pageMeta = readPageMeta(payload?.page, expectedPageIndex);
@@ -104,7 +104,7 @@ function mapError(error: unknown): ProviderError {
 const EVENT_SORT = new Map<EventsSearchSort, string>([
   ['date_asc', 'date,asc'],
   ['date_desc', 'date,desc'],
-  ['relevance_asc', 'relevance,asc']
+  ['relevance_desc', 'relevance,desc']
 ]);
 
 const PAGE_METADATA_DRIFT = 'The Ticketmaster search response carried unrecognized page metadata.';
@@ -146,7 +146,7 @@ function readPageMeta(value: unknown, expectedPageIndex: number): PageMeta | und
 function coverageFrom(meta: PageMeta | undefined): EventsSearchCoverage | undefined {
   if (!meta || meta.size === undefined || meta.totalElements === undefined || meta.totalPages === undefined || meta.number === undefined) return undefined;
   return {
-    page: meta.number + 1,
+    page: meta.number,
     page_size: meta.size,
     total_results: meta.totalElements,
     total_pages: meta.totalPages,
