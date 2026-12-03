@@ -297,7 +297,11 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
         stream += '\u0000';
         continue;
       }
-      const value = node.textContent ?? '';
+      const chunk = node as CharacterData;
+      // The scan reads the first 20000 characters of the page text, so a text node is read within
+      // that budget and never materializes whole.
+      const room = 20000 - stream.length;
+      const value = chunk.substringData(0, Math.min(chunk.length, room));
       if (!value) continue;
       if (stream.length >= 20000) break;
       parts.push({ start: stream.length, end: stream.length + value.length, element: parent });
@@ -461,31 +465,101 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText = bodyLines.find((line) => locationPattern.test(line))?.slice(0, maxTextLength) ?? null;
   }
 
+  // Toggle labels are short: an element whose text exceeds this budget can never be one.
+  const TOGGLE_TEXT_BUDGET = 32;
+  // The marker that separates rendered lines before the description text is assembled.
+  const LINE_BOUNDARY = '\u0001';
+  // The whole text of a subtree, read with a hard character budget so an oversized provider
+  // description never materializes whole; overflow says the subtree held more text.
+  const rawTextWithin = (element: Element, budget: number): { text: string; overflow: boolean } => {
+    let text = '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const chunk = node as CharacterData;
+      const room = budget - text.length;
+      if (chunk.length > room) {
+        text += chunk.substringData(0, Math.max(room, 0));
+        return { text, overflow: true };
+      }
+      text += chunk.substringData(0, chunk.length);
+    }
+    return { text, overflow: false };
+  };
+  // The text of a subtree that fits the budget, or null when it does not.
+  const boundedText = (element: Element, budget: number): string | null => {
+    const read = rawTextWithin(element, budget);
+    return read.overflow ? null : read.text;
+  };
   const togglePhraseText = (raw: string | null): 'see_more' | 'see_less' | null => {
-    // Toggle labels are short; a longer element is never one and must not be normalized whole.
-    if (raw === null || raw.length > 32) return null;
+    if (raw === null) return null;
     const normalized = raw.replace(/\s+/g, ' ').trim();
     if (/^see more$/i.test(normalized)) return 'see_more';
     if (/^see less$/i.test(normalized)) return 'see_less';
     return null;
   };
-  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => togglePhraseText(element.textContent);
+  // The phrase counts only as the whole text of its own element, so the element's own text decides:
+  // a label split across child elements ("See" + "more") is matched on the element's whole text.
+  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => togglePhraseText(boundedText(element, TOGGLE_TEXT_BUDGET));
   // A block-level child renders on its own line, so its edges are line boundaries; inline children flow.
   const isBlockLevel = (element: Element): boolean => !/^(?:inline|contents|none)/.test(getComputedStyle(element).display);
+  // Whether an element takes part in layout: an element that is not rendered contributes no
+  // rendered text, the way innerText drops it, so dormant markup never leaks into the description.
+  const isRendered = (element: Element): boolean => {
+    for (let current: Element | null = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    }
+    return true;
+  };
+  // The rendered text of a subtree, read with a hard character budget. Whitespace runs collapse the
+  // way a rendered line does, and a block box is a line boundary.
+  const renderedText = (element: Element, budget: number): { text: string; overflow: boolean } => {
+    let text = '';
+    let overflow = false;
+    const append = (chunk: string): void => {
+      if (overflow) return;
+      const room = budget - text.length;
+      if (chunk.length > room) {
+        text += chunk.slice(0, Math.max(room, 0));
+        overflow = true;
+        return;
+      }
+      text += chunk;
+    };
+    if (!isRendered(element)) {
+      // An element that is not rendered has no layout of its own, so its text is its raw text.
+      return rawTextWithin(element, budget);
+    }
+    const walk = (node: Node): void => {
+      if (overflow) return;
+      if (node.nodeType === 3) {
+        const chunk = node as CharacterData;
+        append(chunk.substringData(0, Math.min(chunk.length, budget)).replace(/\s+/g, ' '));
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const child = node as Element;
+      if (!isRendered(child)) return;
+      if (child.tagName.toLowerCase() === 'br') {
+        append(LINE_BOUNDARY);
+        return;
+      }
+      const block = isBlockLevel(child);
+      if (block) append(LINE_BOUNDARY);
+      for (const grandchild of Array.from(child.childNodes)) walk(grandchild);
+      if (block) append(LINE_BOUNDARY);
+    };
+    for (const child of Array.from(element.childNodes)) walk(child);
+    return { text: text.replace(/ {2,}/g, ' '), overflow };
+  };
   interface ObservedDescription { text: string; truncated: boolean; toggle: 'see_more' | 'see_less' | null }
   // A visible element whose whole text is the toggle phrase is a collapse affordance wherever it
-  // sits. Text nodes prefilter the walk, and the climb stops at the first ancestor too long to be
-  // a toggle, since ancestor text only grows.
+  // sits. Every candidate element is read with the toggle budget, so a split label is matched on
+  // the element's whole text and an oversized subtree is never read whole.
   const nestedVisibleToggle = (root: Element): 'see_more' | 'see_less' | null => {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (!/see\s+(?:more|less)/i.test(node.nodeValue ?? '')) continue;
-      for (let current = node.parentElement; current !== null && current !== root; current = current.parentElement) {
-        const raw = current.textContent;
-        if (raw === null || raw.length > 32) break;
-        const candidate = togglePhraseText(raw);
-        if (candidate !== null && isVisiblyRendered(current)) return candidate;
-      }
+    for (const element of Array.from(root.querySelectorAll('*'))) {
+      const candidate = togglePhrase(element);
+      if (candidate !== null && isVisiblyRendered(element)) return candidate;
     }
     return null;
   };
@@ -495,7 +569,6 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   // The toggle belongs to the observation it was found in, so a candidate that is later discarded
   // can never mislabel the coverage of the candidate that was chosen.
   const buildDescription = (element: Element): ObservedDescription => {
-    const boundary = '\u0001';
     const budget = maxDescriptionLength + 1;
     const parts: string[] = [];
     let kept = 0;
@@ -504,6 +577,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     for (const child of Array.from(element.childNodes)) {
       let raw = '';
       let block = false;
+      let overflow = false;
       if (child.nodeType === 1) {
         const elementChild = child as Element;
         const childToggle = togglePhrase(elementChild);
@@ -518,13 +592,23 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
           if (buried.toggle !== null) toggle = buried.toggle;
           if (buried.truncated) overflowHasText = true;
           raw = buried.text;
+          overflow = buried.truncated;
         } else {
-          const innerText = (elementChild as HTMLElement).innerText;
-          raw = typeof innerText === 'string' && innerText.length > 0 ? innerText : (elementChild.textContent ?? '');
+          // The rendered text is read with the remaining budget, so an oversized child never
+          // materializes whole; what did not fit is observed but never retained.
+          const room = Math.max(budget - kept, 0);
+          const rendered = renderedText(elementChild, room);
+          raw = rendered.text;
+          overflow = rendered.overflow;
         }
         block = isBlockLevel(elementChild);
       } else if (child.nodeType === 3) {
-        raw = child.textContent ?? '';
+        // A text child keeps its own line breaks, so a description written as separate lines
+        // stays readable; only the prefix that fits the budget is read.
+        const chunk = child as CharacterData;
+        const room = Math.max(budget - kept, 0);
+        raw = chunk.substringData(0, Math.min(chunk.length, room));
+        overflow = chunk.length > raw.length;
       }
       if (raw.length === 0) continue;
       const room = budget - kept;
@@ -532,11 +616,12 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
         if (/\S/.test(raw)) overflowHasText = true;
         continue;
       }
-      if (block) parts.push(boundary);
+      if (block) parts.push(LINE_BOUNDARY);
       parts.push(raw.slice(0, room));
       kept += Math.min(raw.length, room);
       if (raw.length > room && /\S/.test(raw.slice(room))) overflowHasText = true;
-      if (block) parts.push(boundary);
+      if (overflow) overflowHasText = true;
+      if (block) parts.push(LINE_BOUNDARY);
     }
     const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
     return { text, truncated: text.length > maxDescriptionLength || overflowHasText, toggle };
@@ -564,7 +649,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   let conditionLabel: Element | null = null;
   for (const element of conditionRoot.querySelectorAll('*')) {
     if (conditionLabel && !conditionLabel.contains(element)) break;
-    if ((element.textContent ?? '').trim() !== 'Condition') continue;
+    // The label text is short, so a bounded read excludes an oversized subtree without reading it
+    // whole; a longer element is never the label.
+    if (boundedText(element, TOGGLE_TEXT_BUDGET)?.trim() !== 'Condition') continue;
     if (!isVisiblyRendered(element)) continue;
     conditionLabel = element;
   }
@@ -659,7 +746,11 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
         stream += '\u0000';
         continue;
       }
-      const value = node.textContent ?? '';
+      const chunk = node as CharacterData;
+      // The scan reads the first 20000 characters of the page text, so a text node is read within
+      // that budget: an oversized node never materializes whole.
+      const room = 20000 - stream.length;
+      const value = chunk.substringData(0, Math.min(chunk.length, room));
       if (!value) continue;
       if (stream.length >= 20000) break;
       parts.push({ start: stream.length, end: stream.length + value.length, element: parent });

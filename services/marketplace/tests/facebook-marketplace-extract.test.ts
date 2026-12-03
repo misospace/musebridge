@@ -4,6 +4,7 @@ import { chromium, type Browser, type Page } from 'playwright';
 import { MARKETPLACE_ITEM_PATH } from '../src/facebook-marketplace-url.js';
 import { extractMarketplaceItem, extractMarketplacePage, MARKETPLACE_EXTRACT_LIMITS, MARKETPLACE_ITEM_EXTRACT_LIMITS } from '../src/facebook-marketplace-extract.js';
 import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, normalizeListingCondition, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
+import { MAX_LISTING_DESCRIPTION_LENGTH } from '../src/domain.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
 const fixtureCases = [
@@ -311,6 +312,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     { file: 'item-description-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-toggle-discarded-candidate.html', expected: { descriptionTruncated: false, descriptionToggle: null, descriptionText: 'Solid oak chair with a tapered leg. Pickup only.' }, coverage: 'observed_full' },
     { file: 'item-description-nested-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more', descriptionText: 'Solid oak chair with a carved back rail.' }, coverage: 'truncated' },
+    // The toggle label is split across two elements, so only the whole element text names it.
+    { file: 'item-description-nested-toggle-split-label.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more', descriptionText: 'Seller prefix' }, coverage: 'truncated' },
     { file: 'item-description-nested-toggle-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more' }, coverage: 'truncated' },
     { file: 'item-description-nested-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-absent.html', expected: { descriptionText: null, descriptionTruncated: false, descriptionToggle: null }, coverage: 'unknown' }
@@ -361,6 +364,12 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       // A rendered collapse affordance nested below the immediate children still hides text:
       // coverage must be truncated and only the toggle's own label is dropped from the text.
       expect(outcome.listing.description).not.toContain('See more');
+    }
+    if (testCase.file === 'item-description-nested-toggle-split-label.html') {
+      // The label is split across two elements, so the affordance is still attributed to the
+      // description it sits in and only its own label is dropped.
+      expect(outcome.listing.description).not.toContain('See');
+      expect(outcome.listing.description).toBe('Seller prefix');
     }
     if (testCase.file === 'item-description-nested-toggle-blocks.html') {
       // The subtree rebuilt around a nested toggle keeps its block line boundaries.
@@ -472,6 +481,48 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).toBe('Used - Good');
+  });
+
+  it('reads an oversized description through a bounded DOM budget instead of materializing it whole (#284)', async () => {
+    const oversized = 'Solid oak construction with original hardware. '.repeat(4000);
+    await page.setContent(`<!doctype html><html><body><main><section><h1>Vintage oak writing desk</h1><div>US$180</div><ul><li><span>Condition</span><span>Good</span></li><li><div>${oversized}</div></li></ul><div><span>Location is approximate</span> · Portland, OR</div></section></main></body></html>`, { waitUntil: 'domcontentloaded' });
+    // Count every character the extractor reads out of the description region, through whatever
+    // accessor it uses, so a whole-text read of the provider description fails this bound.
+    await page.evaluate(() => {
+      const counter = { characters: 0 };
+      (globalThis as { descriptionRead?: { characters: number } }).descriptionRead = counter;
+      const region = document.querySelector('ul > li:nth-of-type(2)');
+      const inside = (node: unknown): boolean => region !== null && node instanceof Node && region.contains(node);
+      const track = (prototype: object, property: string): void => {
+        const descriptor = Object.getOwnPropertyDescriptor(prototype, property);
+        if (!descriptor?.get) return;
+        Object.defineProperty(prototype, property, {
+          configurable: true,
+          get(this: unknown) {
+            const value = descriptor.get!.call(this) as unknown;
+            if (typeof value === 'string' && inside(this)) counter.characters += value.length;
+            return value;
+          }
+        });
+      };
+      track(Node.prototype, 'textContent');
+      track(HTMLElement.prototype, 'innerText');
+      const substringData = CharacterData.prototype.substringData;
+      CharacterData.prototype.substringData = function (offset: number, count: number) {
+        if (inside(this)) counter.characters += count;
+        return substringData.call(this, offset, count);
+      };
+    });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    const read = await page.evaluate(() => (globalThis as { descriptionRead?: { characters: number } }).descriptionRead?.characters ?? 0);
+    expect(extracted.descriptionText).toHaveLength(MAX_LISTING_DESCRIPTION_LENGTH);
+    expect(extracted.descriptionTruncated).toBe(true);
+    // The region is read within the page-text budget and a few description caps; reading the
+    // provider description whole would blow this bound.
+    expect(read).toBeLessThan(20000 + 4 * MAX_LISTING_DESCRIPTION_LENGTH);
   });
 
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
