@@ -262,7 +262,14 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   });
 
   it.each([
-    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    ['item-normal.html', { title: 'Vintage oak writing desk', priceText: 'US$180', locationText: 'Portland, OR', descriptionText: 'Solid wood desk with a smooth finish. Pickup near the park.', conditionText: 'Used - Good', sellerName: 'Sample Seller', timeDateTime: '2026-09-14T10:30:00-07:00' }],
+    // #276: the condition row's value is extracted verbatim; unrecognized labels stay raw for the mapper.
+    ['item-condition-new.html', { title: 'Sealed synthetic wireless earbuds', conditionText: 'New' }],
+    ['item-condition-like-new.html', { title: 'Synthetic ceramic dinner set', conditionText: 'Used \u2013 like new' }],
+    ['item-condition-refurbished.html', { title: 'Refurbished synthetic vacuum cleaner', conditionText: 'Refurbished' }],
+    ['item-condition-for-parts.html', { title: 'Broken synthetic record player', conditionText: 'For parts' }],
+    ['item-condition-missing.html', { title: 'Synthetic wool throw blanket', conditionText: null, descriptionText: null }],
+    ['item-condition-conflicting.html', { title: 'Synthetic pine side table', conditionText: 'New', descriptionText: 'Heavily used, several scratches and a cracked leg.' }],
     ['item-sold.html', { title: 'Vintage oak writing desk' }],
     ['item-unavailable.html', { hasUnavailableNotice: true, title: null }],
     ['item-login.html', { signals: { hasLoginForm: true } }],
@@ -335,6 +342,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       priceText: null,
       locationText: null,
       descriptionText: null,
+      conditionText: null,
       stateText: null,
       sellerHref: null,
       sellerName: null,

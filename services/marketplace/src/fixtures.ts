@@ -204,7 +204,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Steel frame road bike, tuned and ready to ride. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-bike-001.jpg'],
     seller: { id: 'fixture-seller-01', name: 'Fixture Seller' },
-    state: 'active'
+    state: 'active',
+    condition: 'used_good'
   },
   {
     id: 'fixture-chair-002',
@@ -218,7 +219,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Two solid oak chairs with a few marks from use. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-chair-002.jpg'],
     seller: null,
-    state: 'pending'
+    state: 'pending',
+    condition: 'used_fair'
   },
   {
     id: 'fixture-camera-003',
@@ -232,7 +234,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Mechanical film camera; message for details. Synthetic fixture listing.',
     images: [],
     seller: null,
-    state: 'unknown'
+    state: 'unknown',
+    condition: 'unknown'
   },
   {
     id: 'fixture-lamp-004',
@@ -246,7 +249,8 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     seller: null,
     description: 'Small brass desk lamp in working condition. Synthetic fixture listing.',
     images: ['https://example.com/images/fixture-lamp-004.jpg'],
-    state: 'sold'
+    state: 'sold',
+    condition: 'refurbished'
   },
   {
     id: 'fixture-shelf-005',

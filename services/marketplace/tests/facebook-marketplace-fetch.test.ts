@@ -121,8 +121,48 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
         'https://scontent.example.invalid/items/desk-front.jpg',
         'https://scontent.example.invalid/items/desk-side.jpg'
       ],
-      state: 'active'
+      state: 'active',
+      condition: 'used_good'
     });
+  });
+
+  it.each([
+    ['item-condition-new.html', 'new'],
+    ['item-condition-like-new.html', 'used_like_new'],
+    ['item-condition-refurbished.html', 'refurbished'],
+    ['item-condition-for-parts.html', 'unknown']
+  ] as const)('fetches %s with condition %s', async (fixture, condition) => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem(fixture);
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, condition });
+  });
+
+  it('fetches a page without a condition row and carries no condition key', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-missing.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    expect(listing).not.toBeNull();
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, state: 'active', description: '' });
+    expect(listing !== null && Object.hasOwn(listing, 'condition')).toBe(false);
+  });
+
+  it('keeps the structural condition row over conflicting seller prose', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-condition-conflicting.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    // The row label maps to 'new' while the contradictory prose is returned untouched.
+    expect(listing).toMatchObject({ condition: 'new', description: 'Heavily used, several scratches and a cracked leg.' });
+    expect(listingSchema.parse(listing)).toEqual(listing);
   });
 
   it('preserves the sold state from the item page', async () => {

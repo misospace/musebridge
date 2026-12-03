@@ -4,6 +4,7 @@ import {
   classifyMarketplacePage,
   interpretMarketplaceItem,
   interpretMarketplacePage,
+  normalizeListingCondition,
   parseMarketplaceCardPrice,
   parseMarketplacePage,
   parseMarketplacePrice,
@@ -366,6 +367,7 @@ function itemPage(overrides: Partial<ExtractedMarketplaceItem> = {}): ExtractedM
     priceText: '$450',
     locationText: 'Brooklyn, NY',
     descriptionText: 'Great condition',
+    conditionText: null,
     stateText: '',
     bodyText: '',
     imageUrls: [],
@@ -544,6 +546,66 @@ describe('Marketplace item parsing', () => {
   it('rejects invalid listing fields as a typed upstream error', () => {
     expect(interpretMarketplaceItem(itemInput(itemPage({ imageUrls: ['javascript:alert(1)'] }))))
       .toMatchObject({ kind: 'error', code: 'UPSTREAM_ERROR' });
+  });
+});
+
+describe('listing condition (#276)', () => {
+  it.each([
+    ['New', 'new'],
+    ['new', 'new'],
+    ['Used', 'used'],
+    ['Used - Good', 'used_good'],
+    ['used-good', 'used_good'],
+    ['USED \u2013 FAIR', 'used_fair'],
+    ['Used \u2014 Like New', 'used_like_new'],
+    ['like new', 'used_like_new'],
+    ['Refurbished', 'refurbished'],
+    ['Certified Refurbished', 'refurbished'],
+    ['Seller refurbished', 'refurbished']
+  ] as const)('normalizes the recognized row label %s', (value, expected) => {
+    expect(normalizeListingCondition(value)).toBe(expected);
+  });
+
+  it.each(['For parts', 'good', 'fair', 'excellent', 'as is'])('maps the unfamiliar row label %s to unknown', (value) => {
+    expect(normalizeListingCondition(value)).toBe('unknown');
+  });
+
+  it.each([null, '', '   '])('treats %j as no structural observation', (value) => {
+    expect(normalizeListingCondition(value)).toBeUndefined();
+  });
+
+  it('maps a recognized condition row onto the listing and keeps the full shape valid', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({ conditionText: 'Used - Good' })));
+    expect(outcome).toMatchObject({ kind: 'listing', listing: { condition: 'used_good' } });
+    if (outcome.kind !== 'listing') return;
+    expect(listingSchema.parse(outcome.listing)).toEqual(outcome.listing);
+  });
+
+  it('omits the condition key when no condition row was observed', () => {
+    const outcome = interpretMarketplaceItem(itemInput());
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(Object.hasOwn(outcome.listing, 'condition')).toBe(false);
+  });
+
+  it('maps an unfamiliar condition row value to unknown', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({ conditionText: 'For parts' })));
+    expect(outcome).toMatchObject({ kind: 'listing', listing: { condition: 'unknown' } });
+  });
+
+  it('never reads a prose-shaped row value as a guessed condition', () => {
+    // An unrecognized row stays 'unknown' even when its wording resembles seller usage prose.
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      conditionText: 'Heavily used, several scratches',
+      descriptionText: 'Heavily used, several scratches and a cracked leg.'
+    })));
+    expect(outcome).toMatchObject({ kind: 'listing', listing: { condition: 'unknown' } });
+  });
+
+  it('never sets a condition on search result listings', () => {
+    const listing = parseMarketplacePage(input([card()])).listings[0];
+    expect(listing).toBeDefined();
+    expect(listing && Object.hasOwn(listing, 'condition')).toBe(false);
   });
 });
 

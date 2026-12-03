@@ -378,6 +378,8 @@ export interface ExtractedMarketplaceItem {
   priceText: string | null;
   locationText: string | null;
   descriptionText: string | null;
+  /** Verbatim text beside the "Condition" label; never inferred from title/description prose (#276). */
+  conditionText: string | null;
   stateText: string | null;
   bodyText: string;
   imageUrls: string[];
@@ -436,6 +438,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   }
 
   let descriptionText: string | null = null;
+  let conditionText: string | null = null;
   const conditionLabel = Array.from(document.querySelectorAll('span'))
     .find((span) => (span.textContent ?? '').trim() === 'Condition');
   if (conditionLabel) {
@@ -450,6 +453,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       }
       current = current.parentElement;
     }
+    // The row's first sibling text is its value and the second its description; the condition
+    // value is kept verbatim here and normalized only on the Node side (#276).
+    conditionText = siblingTexts[0] ?? null;
     descriptionText = siblingTexts[1] ?? null;
     if (!descriptionText) {
       let ancestor: Element | null = conditionLabel;
@@ -579,6 +585,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     priceText,
     locationText,
     descriptionText,
+    conditionText,
     stateText,
     bodyText,
     imageUrls,
