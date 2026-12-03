@@ -20,6 +20,8 @@ import {
   decodeSavedListingsCursor,
   encodeSavedListingsCursor,
   searchInputSchema,
+  MAX_LISTING_DESCRIPTION_LENGTH,
+  MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
   type ConsumerSearchCoverage,
   type ConsumerThread,
   type ConsumerThreadMatch,
@@ -233,22 +235,34 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
+    // Filtering stays over the full stored text; a search listing is a contract preview (#284),
+    // so the returned description is clipped to the preview bound and marked as such.
     return this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
       const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
       const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
       return matchesText && matchesLocation && matchesMin && matchesMax;
-    }).slice(0, input.limit);
+    }).slice(0, input.limit).map((listing) => ({
+      ...listing,
+      description: listing.description.slice(0, MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH),
+      description_coverage: 'preview' as const
+    }));
   }
 
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, _signal: AbortSignal): Listing | null {
-    if (input.id !== undefined) {
-      return this.listings.find((listing) => listing.id === input.id) ?? null;
-    }
-
-    const canonicalTarget = canonicalHttpUrl(input.url!);
-    return this.listings.find((listing) => canonicalHttpUrl(listing.url) === canonicalTarget) ?? null;
+    const canonicalTarget = input.id === undefined ? canonicalHttpUrl(input.url!) : undefined;
+    const found = this.listings.find((listing) => canonicalTarget === undefined
+      ? listing.id === input.id
+      : canonicalHttpUrl(listing.url) === canonicalTarget) ?? null;
+    if (!found) return null;
+    // The fixture holds its whole synthetic listing by construction, so a description under the
+    // cap is complete detail, not a window — the same proof behind the fixture read coverage (#284).
+    return {
+      ...found,
+      description: found.description.slice(0, MAX_LISTING_DESCRIPTION_LENGTH),
+      description_coverage: found.description.length > MAX_LISTING_DESCRIPTION_LENGTH ? 'truncated' as const : 'observed_full' as const
+    };
   }
 
   // The fixture holds its whole synthetic saved set by construction: deduplicated by listing id

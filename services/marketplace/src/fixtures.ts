@@ -1,4 +1,4 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_LISTING_DESCRIPTION_LENGTH, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
 import type { EventsBackend, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
@@ -191,6 +191,13 @@ export class FixtureEventsBackend implements EventsBackend {
   }
 }
 
+// Repeated synthetic sentence trimmed to exactly the documented fetch bound (#284):
+// an at-cap description must exercise the "exactly at the cap is not truncated" boundary.
+const exactCapSentence = 'Synthetic fixture filler sentence toward the documented fetch bound. ';
+const exactCapDescription = exactCapSentence
+  .repeat(Math.ceil(MAX_LISTING_DESCRIPTION_LENGTH / exactCapSentence.length))
+  .slice(0, MAX_LISTING_DESCRIPTION_LENGTH);
+
 export const FIXTURE_LISTINGS: readonly Listing[] = [
   {
     id: 'fixture-bike-001',
@@ -278,6 +285,51 @@ export const FIXTURE_LISTINGS: readonly Listing[] = [
     description: 'Compact blue fabric sofa, smoke-free home. Synthetic fixture listing.',
     images: [],
     state: 'removed'
+  },
+  {
+    id: 'fixture-desk-007',
+    url: 'https://example.com/marketplace/listing/fixture-desk-007',
+    title: 'SYNTHETIC drafting desk',
+    price: 145,
+    currency: 'USD',
+    location: 'Bend, OR',
+    posted_at: '2025-04-02T10:00:00.000Z',
+    updated_at: null,
+    description: `SYNTHETIC fixture listing: a solid-wood drafting desk with three drawers, a tilt top, and a steel crank mechanism tested through its full synthetic range of motion.
+The laminate work surface was refinished in a licensed demo shop and shows even wear consistent with staged display use, with a matching tone across every panel and edge.
+Drawers slide smoothly on their original metal runners, each one seats flush when closed, and the frame is square with tight joints and intact leveling feet.
+Seller note: there is a hairline crack near the back left corner of the top panel; it is sealed, stable, and reflected in the asking price.`,
+    images: ['https://example.com/images/fixture-desk-007.jpg'],
+    seller: { name: 'Example Seller' },
+    state: 'active'
+  },
+  {
+    id: 'fixture-frame-008',
+    url: 'https://example.com/marketplace/listing/fixture-frame-008',
+    title: 'SYNTHETIC oversized picture frame',
+    price: 18,
+    currency: 'USD',
+    location: 'Salem, OR',
+    posted_at: '2025-04-05T09:30:00.000Z',
+    updated_at: null,
+    description: exactCapDescription,
+    images: [],
+    seller: null,
+    state: 'active'
+  },
+  {
+    id: 'fixture-stool-009',
+    url: 'https://example.com/marketplace/listing/fixture-stool-009',
+    title: 'SYNTHETIC bar stool',
+    price: 22,
+    currency: 'USD',
+    location: 'Spokane, WA',
+    posted_at: '2025-04-07T15:45:00.000Z',
+    updated_at: null,
+    description: '',
+    images: [],
+    seller: null,
+    state: 'unknown'
   }
 ];
 

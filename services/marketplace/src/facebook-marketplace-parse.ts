@@ -1,4 +1,12 @@
-import { listingSchema, type Listing, type ListingCondition, type ProviderErrorCode } from './domain.js';
+import {
+  listingSchema,
+  MAX_LISTING_DESCRIPTION_LENGTH,
+  MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
+  type Listing,
+  type ListingCondition,
+  type ListingDescriptionCoverage,
+  type ProviderErrorCode
+} from './domain.js';
 import type {
   ExtractedListingCard,
   ExtractedMarketplaceItem,
@@ -420,7 +428,7 @@ export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceP
       && !titleLineIndexes.has(index)
       && !isNoiseLine(line))
       .join(' · ').trim();
-    const cleanDescription = !description || description.toLowerCase() === title.toLowerCase() ? '' : description.slice(0, 280);
+    const cleanDescription = !description || description.toLowerCase() === title.toLowerCase() ? '' : description.slice(0, MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH);
     const images: string[] = [];
     const seenImages = new Set<string>();
     for (const value of card.imageUrls) {
@@ -448,6 +456,8 @@ export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceP
       // Search cards do not distinguish an updated timestamp.
       updated_at: null,
       description: cleanDescription,
+      // A search card only ever carries a bounded preview, never a claim about the full description.
+      description_coverage: 'preview' as const,
       images,
       seller: sellerUrl ? { url: sellerUrl } : null,
       state: extractState(card.text)
@@ -584,6 +594,21 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
   if (!location) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item location could not be parsed.' };
 
   const state = extractItemState(page.stateText ?? '');
+  let description: string;
+  let descriptionCoverage: ListingDescriptionCoverage;
+  if (page.descriptionText === null) {
+    // The description region was never observed, so no completeness claim is possible.
+    description = '';
+    descriptionCoverage = 'unknown';
+  } else {
+    const observed = page.descriptionText;
+    // Defensive re-clip only; the extractor normally already bounds the observation at this cap.
+    const clipped = observed.length > MAX_LISTING_DESCRIPTION_LENGTH;
+    description = clipped ? observed.slice(0, MAX_LISTING_DESCRIPTION_LENGTH) : observed;
+    // A visible 'See more' discloses hidden text we never click, so the observed text is honestly
+    // truncated; 'see_less' means the region is expanded, so what we observed is all there is.
+    descriptionCoverage = clipped || page.descriptionTruncated || page.descriptionToggle === 'see_more' ? 'truncated' : 'observed_full';
+  }
   // A rendered-but-value-less condition row is an observation without a recognizable value, so it
   // maps to 'unknown' here; absence of the row stays absence (#276).
   const condition = normalizeListingCondition(page.conditionText) ?? (page.conditionObserved ? 'unknown' : undefined);
@@ -596,7 +621,8 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
     location: location.slice(0, 256),
     posted_at: parsePostedAt(page.timeDateTime),
     updated_at: null,
-    description: (page.descriptionText ?? '').replace(/\bSee\s+(?:more|less)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 280),
+    description,
+    description_coverage: descriptionCoverage,
     images: page.imageUrls.slice(0, 6),
     seller,
     state,
