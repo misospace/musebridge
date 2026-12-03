@@ -442,13 +442,18 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   let descriptionText: string | null = null;
   let conditionText: string | null = null;
   let conditionObserved = false;
-  // The label is not span-stable on the live page, so every element kind is a candidate. The first
-  // match in document order is the label's first occurrence, and matches nested inside it narrow it
-  // to the innermost node: the node whose own siblings hold the row's value.
+  // The label is not span-stable on the live page, so every element kind is a candidate, but only
+  // inside the item region (the same `main` root the image scan uses) so unrelated page chrome, like
+  // a filter caption reading exactly "Condition", cannot fake an observed row where absence is true.
+  // Only matches nested inside the first match can narrow it (to the innermost node whose own
+  // siblings hold the row's value), so the scan stops at the end of that subtree instead of reading
+  // textContent across the whole document.
+  const conditionRoot = document.querySelector('main') ?? document;
   let conditionLabel: Element | null = null;
-  for (const element of document.querySelectorAll('*')) {
+  for (const element of conditionRoot.querySelectorAll('*')) {
+    if (conditionLabel && !conditionLabel.contains(element)) break;
     if ((element.textContent ?? '').trim() !== 'Condition') continue;
-    if (!conditionLabel || conditionLabel.contains(element)) conditionLabel = element;
+    conditionLabel = element;
   }
   if (conditionLabel) {
     conditionObserved = true;

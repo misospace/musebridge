@@ -337,6 +337,26 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     expect(extracted.descriptionText).toBeNull();
   });
 
+  it('ignores a Condition label outside the item main region so absence stays truthful (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><aside><span>Condition</span></aside><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('still detects a Condition label when the page renders no main element (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-captcha-dormant.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
