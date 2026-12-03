@@ -347,6 +347,26 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     expect(extracted.conditionText).toBeNull();
   });
 
+  it('ignores a hidden Condition label inside main so absence stays truthful (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p><div style="display:none"><span>Condition</span><span>New</span></div></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.conditionText).toBeNull();
+  });
+
+  it('takes the visible Condition row when a hidden matching option comes first in document order (#276)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><div style="display:none"><span>Condition</span><span>New</span></div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.conditionObserved).toBe(true);
+    expect(extracted.conditionText).toBe('Used - Good');
+  });
+
   it('still detects a Condition label when the page renders no main element (#276)', async () => {
     await page.setContent('<!doctype html><html><body><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {

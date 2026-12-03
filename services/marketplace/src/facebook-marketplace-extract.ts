@@ -407,6 +407,19 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     const normalized = raw.replace(/\s+/g, ' ').trim().slice(0, maximum);
     return normalized || null;
   };
+  // This visibility check is the same one the captcha gate (#168) below restates from
+  // extractMarketplacePage: Playwright's visible check requires a non-empty bounding box, and
+  // hidden ancestors hide the subtree. Shared here so the condition-label scan (#276) treats a
+  // dormant "Condition" caption exactly the way the captcha gate treats dormant markup.
+  const isVisiblyRendered = (element: Element): boolean => {
+    const rect = element.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return false;
+    for (let current: Element | null = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
+    }
+    return true;
+  };
   const lastH1s = document.querySelectorAll('h1');
   const heading = lastH1s.length > 0 ? lastH1s[lastH1s.length - 1] ?? null : null;
   let priceElement = heading?.nextElementSibling ?? null;
@@ -445,6 +458,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   // The label is not span-stable on the live page, so every element kind is a candidate, but only
   // inside the item region (the same `main` root the image scan uses) so unrelated page chrome, like
   // a filter caption reading exactly "Condition", cannot fake an observed row where absence is true.
+  // A match must also be visibly rendered: a dormant filter option collapsed out of view beside the
+  // item is page chrome too, and rendering it hidden means the page did not show a condition row.
   // Only matches nested inside the first match can narrow it (to the innermost node whose own
   // siblings hold the row's value), so the scan stops at the end of that subtree instead of reading
   // textContent across the whole document.
@@ -453,6 +468,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   for (const element of conditionRoot.querySelectorAll('*')) {
     if (conditionLabel && !conditionLabel.contains(element)) break;
     if ((element.textContent ?? '').trim() !== 'Condition') continue;
+    if (!isVisiblyRendered(element)) continue;
     conditionLabel = element;
   }
   if (conditionLabel) {
@@ -514,17 +530,6 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   // Keep these selectors aligned with the search/session probe; this page function cannot use module scope.
   // The captcha visibility gate (#168) is restated here exactly as in extractMarketplacePage:
   // dormant markup or arbitrary page text mentioning captcha is never a visible challenge.
-  const isVisiblyRendered = (element: Element): boolean => {
-    // Playwright's visible check requires a non-empty bounding box, so a zero-sized captcha
-    // placeholder is never a rendered challenge, exactly as locator visible:true sees it.
-    const rect = element.getBoundingClientRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    for (let current: Element | null = element; current; current = current.parentElement) {
-      const style = getComputedStyle(current);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
-    }
-    return true;
-  };
   const captchaEvidenceVisible = (): boolean => {
     for (const element of document.querySelectorAll('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]')) {
       if (isVisiblyRendered(element)) return true;
