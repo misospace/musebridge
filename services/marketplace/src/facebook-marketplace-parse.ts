@@ -1,4 +1,4 @@
-import { listingSchema, type Listing, type ProviderErrorCode } from './domain.js';
+import { listingSchema, type Listing, type ListingCondition, type ProviderErrorCode } from './domain.js';
 import type {
   ExtractedListingCard,
   ExtractedMarketplaceItem,
@@ -527,6 +527,32 @@ export interface ParseMarketplaceItemInput {
   fallbackCurrency?: string;
 }
 
+// Maps a structurally observed condition-row label to the contract vocabulary (#276). Only the
+// provider's own condition wording maps: Facebook's dash-separated forms fold into the underscored
+// values ("Used - like new" → used_like_new), anything unrecognized stays 'unknown', and no
+// observation (null/blank) yields undefined — absence is never 'new' and never a prose guess.
+const LISTING_CONDITION_LABELS: ReadonlyMap<string, ListingCondition> = new Map([
+  ['new', 'new'],
+  ['like new', 'used_like_new'],
+  ['used like new', 'used_like_new'],
+  ['used good', 'used_good'],
+  ['used fair', 'used_fair'],
+  ['used', 'used'],
+  ['refurbished', 'refurbished'],
+  ['certified refurbished', 'refurbished'],
+  ['seller refurbished', 'refurbished']
+]);
+
+export function normalizeListingCondition(value: string | null): ListingCondition | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  // Fold case, dash variants (hyphen through horizontal bar), and punctuation/whitespace to single
+  // spaces, so "Used – Fair." and "used-FAIR" map alike while "for parts" simply finds no entry.
+  const canonical = trimmed.toLowerCase().replace(/[‐-―−]/g, '-').split(/[^a-z0-9]+/).filter(Boolean).join(' ');
+  if (!canonical) return undefined;
+  return LISTING_CONDITION_LABELS.get(canonical) ?? 'unknown';
+}
+
 export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): MarketplaceItemOutcome {
   const kind = classifyMarketplaceItem(input.page);
   if (kind === 'captcha') return { kind: 'error', code: 'CAPTCHA_REQUIRED', message: 'Facebook Marketplace requires a captcha challenge.' };
@@ -558,6 +584,9 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
   if (!location) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item location could not be parsed.' };
 
   const state = extractItemState(page.stateText ?? '');
+  // A rendered-but-value-less condition row is an observation without a recognizable value, so it
+  // maps to 'unknown' here; absence of the row stays absence (#276).
+  const condition = normalizeListingCondition(page.conditionText) ?? (page.conditionObserved ? 'unknown' : undefined);
   const candidate = {
     id: input.id,
     url: input.url,
@@ -570,7 +599,8 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
     description: (page.descriptionText ?? '').replace(/\bSee\s+(?:more|less)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 280),
     images: page.imageUrls.slice(0, 6),
     seller,
-    state
+    state,
+    ...(condition !== undefined ? { condition } : {})
   };
   const parsed = listingSchema.safeParse(candidate);
   if (!parsed.success) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item could not be parsed.' };

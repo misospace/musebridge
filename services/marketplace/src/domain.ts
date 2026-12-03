@@ -70,6 +70,16 @@ export const sellerSchema = z.object({
   url: httpUrlSchema.optional()
 }).strict();
 
+// Listing condition (#276), additive in schema 1.12.0. Three states, never conflated:
+// the field is absent when no condition was structurally observed (search cards, backends
+// predating the field, pages without a condition row — absence is never 'new'); 'unknown'
+// when a condition row was observed but its value could not be attributed or recognized;
+// a normalized value only when a known condition label is structurally attributable to the
+// row. Seller prose in title/description is never a condition source.
+export const LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fair', 'used', 'refurbished', 'unknown'] as const;
+export const listingConditionSchema = z.enum(LISTING_CONDITIONS);
+export type ListingCondition = typeof LISTING_CONDITIONS[number];
+
 export const listingSchema = z.object({
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
@@ -82,7 +92,8 @@ export const listingSchema = z.object({
   description: z.string().max(280),
   images: z.array(httpUrlSchema).max(6),
   seller: sellerSchema.nullable(),
-  state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown'])
+  state: z.enum(['active', 'sold', 'pending', 'removed', 'unknown']),
+  condition: listingConditionSchema.optional()
 }).strict();
 
 export type Listing = z.infer<typeof listingSchema>;
