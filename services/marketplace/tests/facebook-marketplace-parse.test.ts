@@ -274,6 +274,12 @@ describe('Marketplace result parsing', () => {
     expect(() => parseMarketplacePage(input([], { minPrice: -1 }))).toThrow(RangeError);
     expect(() => parseMarketplacePage(input([], { maxPrice: Infinity }))).toThrow(RangeError);
   });
+
+  it('never carries condition on a search card even when the card text reads like a condition row (#276)', () => {
+    const listing = parseMarketplacePage(input([card({ text: 'Vintage bicycle\n$450\nBrooklyn, NY\nCondition: Used - Good' })])).listings[0];
+    expect(listing).toBeDefined();
+    expect(Object.hasOwn(listing!, 'condition')).toBe(false);
+  });
 });
 
 describe('Marketplace card price disambiguation (#182)', () => {
