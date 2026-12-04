@@ -20,6 +20,9 @@ import {
   decodeSavedListingsCursor,
   encodeSavedListingsCursor,
   searchInputSchema,
+  sellerInfoInputSchema,
+  type Seller,
+  type SellerReputation,
   type ConsumerSearchCoverage,
   type ConsumerThread,
   type ConsumerThreadMatch,
@@ -41,7 +44,7 @@ import {
   type ThreadsPost,
   type ThreadsReply
 } from './domain.js';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS } from './fixtures.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
 
 // Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
@@ -58,6 +61,17 @@ export interface SavedListingsPage {
   coverage: SavedListingsCoverage;
 }
 
+// One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
+// block was attributed to, and the listing it was read from. The reference lookup ties an
+// observation to the listing's current seller and refuses contradiction rather than serving it.
+export interface SellerReputationObservation {
+  readonly listing_id: string;
+  readonly seller: Seller;
+  readonly rating: number | null;
+  readonly rating_count: number | null;
+  readonly feedback: ReadonlyArray<{ readonly label: string; readonly count: number | null }>;
+}
+
 export interface MarketplaceBackend {
   readonly name: string;
   search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
@@ -66,6 +80,29 @@ export interface MarketplaceBackend {
   // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
   // of advertising a route it cannot serve. Read-only — saving and unsaving are out of scope.
   listSavedListings?(input: ReturnType<typeof savedListingsInputSchema.parse>, signal: AbortSignal): Promise<SavedListingsPage> | SavedListingsPage;
+  // Seller-reputation read path (#278). Optional on purpose: a backend without validated
+  // seller-page observations keeps the tool unregistered instead of advertising an unbacked
+  // lookup. A returned record names the requested listing and attributes every field to that
+  // listing's own seller; an unresolvable input (absent listing, no attributable seller, nothing
+  // observed) is null — never a fabricated zero — and a contradiction inside the observation is a
+  // typed ProviderError. Read-only and data-minimized: the result carries no profile identifier.
+  getSellerReputation?(input: ReturnType<typeof sellerInfoInputSchema.parse>, signal: AbortSignal): Promise<SellerReputation | null> | SellerReputation | null;
+}
+
+// The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
+// kind present on one side demands the same kind on the other. A display name present on both must
+// agree, so a reputation block labeled for a different name is never read as the same seller.
+function sameSellerIdentity(a: Seller, b: Seller): boolean {
+  if (a.name !== undefined && b.name !== undefined && a.name !== b.name) return false;
+  if (a.id !== undefined || b.id !== undefined) return a.id !== undefined && a.id === b.id;
+  if (a.url !== undefined || b.url !== undefined) return a.url !== undefined && b.url !== undefined && canonicalHttpUrl(a.url) === canonicalHttpUrl(b.url);
+  return a.name !== undefined && a.name === b.name;
+}
+
+function observationsAgree(a: SellerReputationObservation, b: SellerReputationObservation): boolean {
+  return a.rating === b.rating
+    && a.rating_count === b.rating_count
+    && JSON.stringify(a.feedback) === JSON.stringify(b.feedback);
 }
 
 // Listing coverage (#151). A thread listing is a bounded recent window, so it carries an
@@ -238,7 +275,10 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
 
-  constructor(private readonly listings: readonly Listing[] = FIXTURE_LISTINGS) {}
+  constructor(
+    private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
+    private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS
+  ) {}
 
   search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): Listing[] {
     const query = input.query.toLowerCase();
@@ -295,6 +335,52 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       unavailable_ids,
       next_cursor: hasMore ? encodeSavedListingsCursor(offset + window.length) : null,
       coverage: hasMore ? 'bounded' : 'complete'
+    };
+  }
+
+  // The reference seller-reputation lookup (#278): resolve the listing locally, attribute the
+  // stored observations to the listing's own current seller, and publish only facts an
+  // observation carries. No listing, no attributable seller, and nothing observed are null
+  // (NOT_FOUND); contradictions within the observations — a seller mismatch, ambiguous ratings,
+  // an unverified zero, an out-of-scale rating — are typed upstream errors, never averaged,
+  // defaulted, or served for another seller.
+  getSellerReputation(input: ReturnType<typeof sellerInfoInputSchema.parse>, _signal: AbortSignal): SellerReputation | null {
+    const listing = input.id !== undefined
+      ? this.listings.find(({ id }) => id === input.id)
+      : this.listings.find(({ url }) => canonicalHttpUrl(url) === canonicalHttpUrl(input.url!));
+    if (!listing || listing.seller === null) return null;
+    const observations = this.sellerReputations.filter((observation) => observation.listing_id === listing.id);
+    if (observations.length === 0) return null;
+    for (const observation of observations) {
+      if (!sameSellerIdentity(listing.seller, observation.seller)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The seller-reputation observation is attributed to a different seller than the listing.');
+      }
+    }
+    const first = observations[0]!;
+    for (const other of observations.slice(1)) {
+      if (!observationsAgree(first, other)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The seller-reputation observations for this listing contradict each other.');
+      }
+    }
+    // A zero publishes only when the empty state itself was verified: a rating without a
+    // positive count, or attributes beside a zero count, is an unverified zero.
+    if (first.rating !== null && (first.rating_count === null || first.rating_count === 0)) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The seller rating has no verified positive rating count behind it.');
+    }
+    if (first.rating_count === 0 && first.feedback.length > 0) {
+      throw new ProviderError('UPSTREAM_ERROR', 'Feedback attributes contradict the verified zero rating count.');
+    }
+    // The contract pins the scale to 0–5; an out-of-scale observation carries units this contract
+    // never reinterprets, so it fails closed as drift.
+    if (first.rating !== null && (first.rating < 0 || first.rating > 5)) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The seller rating falls outside the pinned 0 to 5 scale.');
+    }
+    return {
+      listing_id: listing.id,
+      seller_name: listing.seller.name ?? first.seller.name ?? null,
+      rating: first.rating,
+      rating_count: first.rating_count,
+      feedback: first.feedback.map(({ label, count }) => ({ label, count }))
     };
   }
 
