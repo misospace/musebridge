@@ -155,9 +155,10 @@ export class FacebookSessionProbe {
       snapshot = await this.browser.runExclusive(signal, (page) => this.loadSnapshot(page, signal));
     } catch (error) {
       if (error instanceof BrowserUnavailableError || signal.aborted) throw error;
-      // A verdict already typed by the navigation (for example a 429 rate limit) is a
-      // classification, not a load failure, so it passes through unmapped.
-      if (error instanceof ProviderError) throw error;
+      // Only the navigation's own rate-limit verdict is a classification rather than a load
+      // failure, so exactly that code passes through unmapped; any other ProviderError from the
+      // load path keeps the typed probe-failure mapping below.
+      if (error instanceof ProviderError && error.code === 'RATE_LIMITED') throw error;
       const surfaceName = this.surface === 'messenger' ? 'Messenger' : 'Marketplace';
       this.logger.error(
         `Facebook session probe failed to load the ${surfaceName} page:`,

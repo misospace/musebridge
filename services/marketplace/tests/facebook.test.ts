@@ -283,6 +283,22 @@ describe('Facebook session probe navigation rate limit', () => {
     await expect(createProbe(manager, { surface: 'messenger' }).probeSession(new AbortController().signal))
       .resolves.toMatchObject({ status: 'session_unknown' });
   });
+
+  it('maps a stray non-rate-limit ProviderError from the load path to the probe failure (#312 review)', async () => {
+    const manager = createManager();
+    const page = {
+      goto: async () => {
+        throw new ProviderError('SESSION_INVALID', 'not a navigation verdict');
+      }
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    // Only the navigation's own RATE_LIMITED verdict passes through unmapped; any other
+    // ProviderError from the load path stays typed as a probe load failure.
+    await expect(createProbe(manager).probeSession(new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'UPSTREAM_ERROR'
+    });
+  });
 });
 
 describe('Facebook session classification', () => {
