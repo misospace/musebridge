@@ -36,6 +36,8 @@ import {
   runtimeFailureSchema,
   savedListingsInputSchema,
   savedListingsOutputSchema,
+  sellerInfoInputSchema,
+  sellerInfoOutputSchema,
   type RuntimeFailure,
   type ThreadSendInput,
   type ConversationThreadMessages,
@@ -222,6 +224,14 @@ export const TOOLS = [
     inputSchema: savedListingsInputSchema,
     outputSchema: savedListingsOutputSchema,
     requires: { marketplaceMethod: 'listSavedListings' },
+    definition: { riskClass: 'read', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_seller_info',
+    description: 'Look up bounded seller reputation for one marketplace listing by ID or canonical URL: rating on a pinned 0-5 scale, rating count, and feedback attributes, all attributed to that listing\'s own seller. Read-only and data-minimized: nulls distinguish unobserved from verified-empty, and there is no profile URL, contact field, people search, or inferred trust score. Registered only when the configured backend implements a validated seller-reputation read path; a caller-supplied URL is resolved to its item id and never fetched from the supplied origin.',
+    inputSchema: sellerInfoInputSchema,
+    outputSchema: sellerInfoOutputSchema,
+    requires: { marketplaceMethod: 'getSellerReputation' },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -543,6 +553,24 @@ export function registerMarketplaceTools(
             throw new TypeError('The saved-listings page exceeds the requested window bound.');
           }
           output = { ok: true, backend: backendName, listings: page.listings, unavailable_ids: page.unavailable_ids, next_cursor: page.next_cursor, coverage: page.coverage };
+        } else if (name === 'marketplace_seller_info') {
+          // The registration gate already withheld this tool when the backend lacks the method;
+          // this check keeps a directly-invoked dispatch path honest about the same boundary.
+          const getSellerReputation = backend.getSellerReputation;
+          if (!getSellerReputation) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a seller-reputation read path.');
+          const sellerInput = parsed.data as z.infer<typeof sellerInfoInputSchema>;
+          const reputation = await runOperation((signal) => getSellerReputation.call(backend, sellerInput, signal));
+          if (reputation === null) {
+            output = runtimeFailure('NOT_FOUND', 'No seller reputation observation matched the supplied listing.');
+          } else {
+            // The result must answer the listing that was asked about. With a URL input the
+            // backend owns canonicalization; with an id the echo is checkable right here, and a
+            // backend answering for another listing is rejected rather than passed through.
+            if (sellerInput.id !== undefined && reputation.listing_id !== sellerInput.id) {
+              throw new TypeError('The seller-reputation result names a different listing than the request.');
+            }
+            output = { ok: true, backend: backendName, reputation };
+          }
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));

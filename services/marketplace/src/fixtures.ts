@@ -1,5 +1,5 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
-import type { EventsBackend, EventsSearchPage, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, sellerSchema, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
+import type { EventsBackend, EventsSearchPage, SellerReputationObservation, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
 export const FIXTURE_CONVERSATIONS: readonly {
@@ -327,6 +327,31 @@ export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
   'fixture-camera-003',
   'fixture-lamp-004'
 ];
+
+// Seller reputation observations (#278). Synthetic sanitized seller-page readings whose seller
+// identities reuse the FIXTURE_LISTINGS sellers, so the lookup's source-to-seller identity check
+// is exercised end to end: a full observation for the bike's seller (rating attributes bounded
+// by the verified count) and a verified-empty one for the shelf's seller — the observed "no
+// ratings yet" state, rating null with a verified zero count and no attributes, never a guessed
+// zero average. The seller shape is schema-parsed so a fixture cannot drift from the listing
+// contract. Contradictory readings (mismatched seller, ambiguous rating, unverified zero) are
+// constructed in tests, not stored here.
+export const FIXTURE_SELLER_REPUTATION_OBSERVATIONS: readonly SellerReputationObservation[] = [
+  {
+    listing_id: 'fixture-bike-001',
+    seller: { id: 'fixture-seller-01', name: 'Fixture Seller' },
+    rating: 4.8,
+    rating_count: 26,
+    feedback: [{ label: 'Positive', count: 25 }, { label: 'Negative', count: 1 }]
+  },
+  {
+    listing_id: 'fixture-shelf-005',
+    seller: { name: 'Example Seller', url: 'https://example.com/sellers/fixture-seller-05' },
+    rating: null,
+    rating_count: 0,
+    feedback: []
+  }
+].map((observation) => ({ ...observation, seller: sellerSchema.parse(observation.seller) }));
 
 // Threads (Meta) social surface (#84). Read-only fixture data — synthetic identifiers,
 // synthetic timestamps, no real Threads content. The shape mirrors the live contract

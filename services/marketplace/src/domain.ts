@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.14.0';
+export const SCHEMA_VERSION = '1.15.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -69,6 +69,8 @@ export const sellerSchema = z.object({
   name: z.string().min(1).max(128).optional(),
   url: httpUrlSchema.optional()
 }).strict();
+
+export type Seller = z.infer<typeof sellerSchema>;
 
 // Listing condition (#276), additive in schema 1.12.0. Three states, never conflated:
 // the field is absent when no condition was structurally observed (search cards, backends
@@ -952,6 +954,66 @@ export const savedListingsSuccessSchema = z.object({
 });
 
 export const savedListingsOutputSchema = z.union([savedListingsSuccessSchema, runtimeFailureSchema]);
+
+// Bounded seller reputation lookup (#278). A caller names one listing — canonical id or a URL
+// carrying exactly the item identifier the existing fetch path resolves — and receives only the
+// reputation attributes a supported observation attributes to that listing's own seller. The
+// shape follows the Muse archive's seller-info contract (rating, number of ratings, feedback
+// attributes) minus every profile identifier: no seller id, no seller URL, no contact field, no
+// follower graph, and never an inferred trust score or people search.
+export const MAX_SELLER_FEEDBACK_LABELS = 8;
+
+// `rating` is pinned to a 0-to-5 star scale so a published number always means the same unit:
+// an observation whose scale cannot be proven to be this one stays `null`, and a live scale is
+// confirmed by the proof gate in docs/marketplace-seller-reputation-research.md — never
+// reinterpreted to fit here. Field nullness is the unknown/verified-empty distinction: a null
+// `rating_count` was never observed; a `rating_count` of 0 is a structurally observed empty
+// state, and `feedback` lists only attribute rows the observation carried.
+const sellerFeedbackAttributeSchema = z.object({
+  label: z.string().min(1).max(64),
+  count: z.number().int().nonnegative().nullable()
+}).strict();
+
+export const sellerReputationSchema = z.object({
+  listing_id: listingIdSchema,
+  seller_name: z.string().min(1).max(128).nullable(),
+  rating: z.number().finite().min(0).max(5).nullable(),
+  rating_count: z.number().int().nonnegative().nullable(),
+  feedback: z.array(sellerFeedbackAttributeSchema).max(MAX_SELLER_FEEDBACK_LABELS)
+}).strict()
+  // An average exists only over a known positive number of ratings: a rating beside a missing
+  // or zero rating count is an unverified zero and never publishes. A rating count of 0 is a
+  // structurally observed empty state, so non-empty feedback beside it is a contradiction. This
+  // mirrors FixtureBackend.getSellerReputation, which rejects the same observation as
+  // "verified empty reputation contradicts non-empty feedback", so an injected backend cannot
+  // publish what the reference path refuses.
+  .superRefine((value, ctx) => {
+    if (value.rating !== null && (value.rating_count === null || value.rating_count === 0)) {
+      ctx.addIssue({ code: 'custom', message: 'a rating requires a verified positive rating_count', path: ['rating'] });
+    }
+    if (value.rating_count === 0 && value.feedback.length > 0) {
+      ctx.addIssue({ code: 'custom', message: 'a verified-empty rating count contradicts non-empty feedback', path: ['feedback'] });
+    }
+  });
+
+export type SellerReputation = z.infer<typeof sellerReputationSchema>;
+
+export const sellerInfoInputSchema = z.object({
+  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
+  url: httpUrlSchema.optional()
+}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
+  message: 'Provide exactly one of id or url'
+});
+
+export type SellerInfoInput = z.infer<typeof sellerInfoInputSchema>;
+
+export const sellerInfoSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  reputation: sellerReputationSchema
+}).strict();
+
+export const sellerInfoOutputSchema = z.union([sellerInfoSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];
