@@ -30,7 +30,7 @@ import {
   resolveMarketplaceItemInput,
   type FacebookMarket
 } from './facebook-marketplace-url.js';
-import { assertFacebookOrigin, FacebookSessionProbe } from './facebook.js';
+import { assertFacebookOrigin, assertNavigationNotRateLimited, FacebookSessionProbe } from './facebook.js';
 import { FacebookCredentialLogin } from './facebook-login.js';
 import { FacebookLoginCircuitBreaker, type FacebookLoginScope } from './facebook-login-circuit-breaker.js';
 import { FacebookCredentialRecovery } from './facebook-credential-recovery.js';
@@ -42,6 +42,12 @@ import { validateTimeout } from './timeout.js';
  * penalty; the Messenger scope keeps its own.
  */
 const LOGIN_SCOPE: FacebookLoginScope = 'marketplace';
+
+// Rate-limit wording kept identical to the DOM classification in `facebook-marketplace-parse.ts`,
+// so a caller sees the same failure whether the limit is observed on the navigation response or on
+// a rendered interstitial.
+const RATE_LIMITED_SEARCH_MESSAGE = 'Facebook Marketplace temporarily limited this search.';
+const RATE_LIMITED_FETCH_MESSAGE = 'Facebook Marketplace temporarily limited this request.';
 
 export interface FacebookMarketplaceBackendOptions {
   browser: BrowserSessionManager;
@@ -149,11 +155,12 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     try {
       extracted = await this.browser.runExclusive(signal, async (page, taskSignal) => {
         const startedAt = Date.now();
-        await page.goto(searchUrl, {
+        const navigation = await page.goto(searchUrl, {
           waitUntil: 'domcontentloaded',
           timeout: this.navigationTimeoutMs,
           signal: taskSignal
         });
+        await assertNavigationNotRateLimited(navigation, RATE_LIMITED_SEARCH_MESSAGE);
 
         const navigationMs = Date.now() - startedAt;
         const extractOptions = {
@@ -224,11 +231,12 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     let extracted: ExtractedMarketplaceItem;
     try {
       extracted = await this.browser.runExclusive(signal, async (page, taskSignal) => {
-        await page.goto(resolved.url, {
+        const navigation = await page.goto(resolved.url, {
           waitUntil: 'domcontentloaded',
           timeout: this.navigationTimeoutMs,
           signal: taskSignal
         });
+        await assertNavigationNotRateLimited(navigation, RATE_LIMITED_FETCH_MESSAGE);
 
         const extractOptions = {
           limits: MARKETPLACE_ITEM_EXTRACT_LIMITS

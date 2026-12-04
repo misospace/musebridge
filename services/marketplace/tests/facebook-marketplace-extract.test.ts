@@ -436,6 +436,93 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     })).toMatchObject({ kind: 'error', code: 'CAPTCHA_REQUIRED' });
   });
 
+  it('classifies an item rate-limit interstitial shell as a provider block (#285)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-limited.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+    expect(interpretMarketplaceItem({ page: extracted, id: '100000000000001', url: 'https://www.facebook.com/marketplace/item/100000000000001/', fallbackCurrency: 'USD' }))
+      .toMatchObject({ kind: 'error', code: 'RATE_LIMITED' });
+  });
+
+  it('never turns a live listing whose description mentions a rate-limit phrase into a block (#285)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-description-rate-phrase.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // The phrase sits inside the seller's listing region, so it is prose, not a provider interstitial.
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('item');
+    const outcome = interpretMarketplaceItem({ page: extracted, id: '100000000000001', url: 'https://www.facebook.com/marketplace/item/100000000000001/', fallbackCurrency: 'USD' });
+    expect(outcome.kind).toBe('listing');
+    expect(outcome.kind === 'listing' ? outcome.listing.description : '').toContain('try again later');
+  });
+
+  it('still excludes seller prose when no listing facet parses (#312 review)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-phrase-no-facets.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // Location, condition, and description all fail to parse, but the currency marker beside the
+    // title marks listing evidence, so the title landmark still marks the seller region and the
+    // rendered phrase is prose, not a provider interstitial.
+    expect(extracted.locationText).toBeNull();
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.descriptionText).toBeNull();
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('item');
+  });
+
+  it('classifies a 200 interstitial whose heading renders the provider rate-limit wording as a block (#312 review)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>You\'re temporarily blocked</h1><p>Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // The h1 is provider interstitial wording, not a listing title, so the main landmark is never
+    // carved out as seller content and the visible block text stays in scope.
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+  });
+
+  it('keeps a visible provider alert inside the listing landmark as block evidence (#312 review)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Vintage oak writing desk</h1><p>$120</p><div role="alert">You\'re temporarily blocked. Please try again later.</div></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+  });
+
+  it('fails closed when the only heading is hidden and the visible body renders rate-limit wording (#312 review)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1 style="display:none">Vintage oak writing desk</h1><p>You\'re temporarily blocked. Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // An invisible heading cannot mark a seller region, so the ambiguous layout keeps its visible
+    // block evidence and never resolves to a doomed item parse.
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+  });
+
+  it('keeps a live listing whose title and copy both render rate-limit wording out of the block scan (#312 review)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Try Again Later Modern Console</h1><p>$120</p><div>Portland, OR</div><p>Too many requests this week — message me and I will reply.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // The page renders listing evidence (price marker and location), so the rendered title marks
+    // the seller region even though the title itself contains the provider wording.
+    expect(extracted.title).toBe('Try Again Later Modern Console');
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('item');
+  });
+
+  it('classifies a no-evidence block page whose heading lacks the rate-limit wording as a block (#312 review)', async () => {
+    await page.setContent('<!doctype html><html><body><main><h1>Hold on a moment</h1><p>You\'re temporarily blocked. Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // No price marker, location, condition, or description parsed, so the heading marks no seller
+    // region and the block wording in a plain paragraph stays provider evidence even without role.
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+  });
+
+  it('ignores a hidden rate-limit phrase in an item page shell (#285)', async () => {
+    await page.setContent('<!doctype html><html><body><main><div role="alert" style="display:none">You are temporarily blocked. Please try again later.</div><p>Unrelated interstitial</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('unknown');
+  });
+
   it('returns null fields without throwing when there is no item markup', async () => {
     await page.setContent('<!doctype html><html><body><p>Unrelated content only</p></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {

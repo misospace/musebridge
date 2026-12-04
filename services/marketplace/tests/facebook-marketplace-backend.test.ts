@@ -149,6 +149,34 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
     await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
   });
 
+  it.each([
+    ['an empty body', ''],
+    ['a localized body', '<!doctype html><html><body><main><p>Acceso temporalmente bloqueado. Inténtalo más tarde.</p></main></body></html>'],
+    // A body that would parse into listings must still short-circuit on the navigation status.
+    ['a parseable listings body', '<!doctype html><html><body><main><div class="grid"><div class="card"><a href="/marketplace/item/100000000000001/"><h3>Bike</h3></a><div>$450</div><div>Brooklyn, NY</div></div></div></main></body></html>']
+  ] as const)('maps a main-navigation 429 with %s to RATE_LIMITED before extraction, with no retry', async (_label, body) => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveSearchStatus(429, { body });
+    const { backend } = createBackend();
+    await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
+    expect(synthetic.requests).toEqual(['/marketplace/', '/marketplace/nyc/search/?query=bike']);
+  });
+
+  it('carries a valid normalized Retry-After and drops an invalid one on a navigation 429', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveSearchStatus(429, { body: '', retryAfter: '7' });
+    const { backend } = createBackend();
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 7 }
+    });
+
+    synthetic.serveSearchStatus(429, { body: '', retryAfter: 'later' });
+    const { backend: invalidBackend } = createBackend();
+    const error = await invalidBackend.search(searchInput(), new AbortController().signal).catch((caught) => caught);
+    expect(error).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
+    expect('retry_after' in error.metadata).toBe(false);
+  });
+
   it('returns a provider-confirmed empty window for a recognized no-results page', async () => {
     synthetic.configure('results-normal.html', 'no-results.html');
     const { backend } = createBackend();
@@ -347,5 +375,44 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     const assess = vi.spyOn(browser, 'assessSession');
     await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
     expect(assess).not.toHaveBeenCalled();
+  });
+
+  it('aborts on a main-navigation 429 before extraction and carries a normalized Retry-After (#285)', async () => {
+    const { backend } = createBackend();
+    const evaluate = vi.fn(async () => { throw new Error('extraction must not run after a 429'); });
+    const page = { goto: async () => ({ status: () => 429, headerValue: async () => '9' }), evaluate };
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 9 }
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a probe navigation rate limit as RATE_LIMITED without touching the session or gate (#312 review)', async () => {
+    const { backend, browser } = createBackend();
+    vi.spyOn(backend['probe'], 'probeSession').mockRejectedValue(
+      new ProviderError('RATE_LIMITED', 'Facebook Marketplace temporarily limited this request.', { retry_after: 4 })
+    );
+    const runExclusive = vi.spyOn(browser, 'runExclusive');
+    const assess = vi.spyOn(browser, 'assessSession');
+    const challenge = vi.spyOn(backend.loginGate, 'recordChallenge');
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 4 }
+    });
+    expect(runExclusive).not.toHaveBeenCalled();
+    expect(assess).not.toHaveBeenCalled();
+    expect(challenge).not.toHaveBeenCalled();
+  });
+
+  it('treats a null navigation response as no status and proceeds to extraction (#285)', async () => {
+    const { backend } = createBackend();
+    const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/?query=bike`, signals: signals({ hasNoResultsNotice: true }), cards: [] };
+    const evaluate = vi.fn(async () => extraction);
+    const page = { goto: async () => null, evaluate };
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toMatchObject({ listings: [] });
+    expect(evaluate).toHaveBeenCalled();
   });
 });

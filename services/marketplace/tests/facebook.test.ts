@@ -17,7 +17,7 @@ import {
 } from '../src/facebook.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
-type SyntheticMode = 'authenticated' | 'logged-out-shell' | 'login' | 'login-page' | 'checkpoint' | 'captcha' | 'captcha-listing-text' | 'captcha-dormant' | 'ambiguous' | 'slow';
+type SyntheticMode = 'authenticated' | 'logged-out-shell' | 'login' | 'login-page' | 'checkpoint' | 'captcha' | 'captcha-listing-text' | 'captcha-dormant' | 'ambiguous' | 'slow' | 'rate-limited';
 
 type SyntheticServer = {
   server: Server;
@@ -224,6 +224,83 @@ describe.skipIf(!browserAvailable)('CAPTCHA structural extraction', () => {
     });
 });
 
+// These cases drive the probe through the runExclusive seam with a controlled page, so the
+// navigation-429 short-circuit is covered even where Chromium cannot launch.
+describe('Facebook session probe navigation rate limit', () => {
+  it('throws RATE_LIMITED before reading the page and carries a normalized Retry-After (#312 review)', async () => {
+    const manager = createManager();
+    const page = {
+      goto: async () => ({ status: () => 429, headerValue: async () => '7' }),
+      locator: () => {
+        throw new Error('the page must not be read after a navigation 429');
+      }
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    const assess = vi.spyOn(manager, 'assessSession');
+
+    await expect(createProbe(manager).probeSession(new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 7 }
+    });
+    // A rate limit is not a session verdict: the probe only ever clears the stale assessment.
+    expect(assess).not.toHaveBeenCalledWith('session_needs_reauth');
+  });
+
+  it.each([
+    ['invalid', 'later'],
+    ['absent', null]
+  ] as const)('reports the limit with an %s Retry-After and no fabricated hint (#312 review)', async (_label, header) => {
+    const manager = createManager();
+    const page = { goto: async () => ({ status: () => 429, headerValue: async () => header }) };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    const failure = await createProbe(manager).probeSession(new AbortController().signal).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect(failure).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
+    expect((failure as ProviderError).metadata.retry_after).toBeUndefined();
+  });
+
+  it('leaves the Messenger probe classification unchanged on a navigation 429 (#312 review)', async () => {
+    const manager = createManager();
+    const emptyLocator: Record<string, unknown> = {
+      count: async () => 0,
+      filter: () => ({ evaluateAll: async () => false })
+    };
+    emptyLocator.or = () => emptyLocator;
+    const page = {
+      goto: async () => ({ status: () => 429, headerValue: async () => '5' }),
+      locator: () => emptyLocator,
+      getByRole: () => emptyLocator,
+      getByText: () => emptyLocator,
+      url: () => `${synthetic.origin}/inbox/`
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    // The navigation 429 verdict is Marketplace-only; the Messenger surface keeps classifying
+    // through the snapshot, so an ambiguous load stays session_unknown instead of RATE_LIMITED.
+    await expect(createProbe(manager, { surface: 'messenger' }).probeSession(new AbortController().signal))
+      .resolves.toMatchObject({ status: 'session_unknown' });
+  });
+
+  it('maps a stray non-rate-limit ProviderError from the load path to the probe failure (#312 review)', async () => {
+    const manager = createManager();
+    const page = {
+      goto: async () => {
+        throw new ProviderError('SESSION_INVALID', 'not a navigation verdict');
+      }
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    // Only the navigation's own RATE_LIMITED verdict passes through unmapped; any other
+    // ProviderError from the load path stays typed as a probe load failure.
+    await expect(createProbe(manager).probeSession(new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'UPSTREAM_ERROR'
+    });
+  });
+});
+
 describe('Facebook session classification', () => {
   it('uses the Messenger decisive condition only for the Messenger surface', () => {
     const messengerSnapshot = baseSnapshot({
@@ -409,6 +486,20 @@ describe.skipIf(!browserAvailable)('Facebook session probe', () => {
     expect(manager.getInfo().status).toBe('session_unknown');
   });
 
+  it('reports a rate-limited probe navigation as RATE_LIMITED with one request (#312 review)', async () => {
+    synthetic.setMode('rate-limited');
+    const manager = createManager();
+    const failure = await createProbe(manager).probeSession(new AbortController().signal).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect(failure).toMatchObject({ code: 'RATE_LIMITED', metadata: { retry_after: 5 } });
+    expect(manager.getInfo().status).toBe('session_unknown');
+    expect(synthetic.requests.filter((pathname) => pathname === '/marketplace/')).toEqual(['/marketplace/']);
+  });
+
   it('clears a stale usable assessment before each probe, including mid-flight', async () => {
     const manager = createManager();
     const probe = createProbe(manager);
@@ -561,6 +652,12 @@ async function startSyntheticServer(): Promise<SyntheticServer> {
     if (pathname === '/marketplace/' && mode === 'checkpoint') {
       response.writeHead(302, { location: '/checkpoint/?next=%2Fmarketplace%2F' });
       response.end();
+      return;
+    }
+    if (pathname === '/marketplace/' && mode === 'rate-limited') {
+      // The status must be written before any header is committed, or the 429 never reaches the client.
+      response.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5' });
+      response.end('');
       return;
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

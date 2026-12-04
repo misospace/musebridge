@@ -1,7 +1,8 @@
-import type { Locator, Page } from 'playwright';
+import type { Locator, Page, Response as NavigationResponse } from 'playwright';
 import { ProviderError } from './backend.js';
 import { BrowserSessionManager, BrowserUnavailableError, type BrowserSessionInfo, type ProviderSessionAssessment } from './browser.js';
 import type { ProviderErrorCode } from './domain.js';
+import { normalizeRetryAfterHeader } from './retry-after.js';
 import { validateTimeout } from './timeout.js';
 
 export const FACEBOOK_ORIGIN = 'https://www.facebook.com';
@@ -21,6 +22,26 @@ export type FacebookProbeCode = Extract<ProviderErrorCode, 'LOGIN_REQUIRED' | 'C
  */
 export function isFacebookAuthClassCode(code: ProviderErrorCode): code is FacebookProbeCode {
   return code === 'LOGIN_REQUIRED' || code === 'CAPTCHA_REQUIRED' || code === 'SESSION_INVALID';
+}
+
+/**
+ * Fail closed on a main-navigation HTTP 429 before any DOM read or settle polling. The navigation
+ * response is the trusted top-level document, so its status classifies rate limiting regardless of
+ * the body (empty, localized, or a layout we would otherwise parse). A valid `Retry-After` becomes
+ * normalized metadata; an absent, invalid, or unreadable one carries no hint, and the rate limit is
+ * still reported. A null response means the navigation produced no response object at all — that is
+ * not a status, so no code is fabricated and the existing path continues. A rate limit is not an
+ * auth-class failure: it never records a session downgrade and never arms the login gate.
+ */
+export async function assertNavigationNotRateLimited(response: NavigationResponse | null, message: string): Promise<void> {
+  if (!response || response.status() !== 429) return;
+  let retryAfter: number | undefined;
+  try {
+    retryAfter = normalizeRetryAfterHeader(await response.headerValue('retry-after'));
+  } catch {
+    retryAfter = undefined;
+  }
+  throw new ProviderError('RATE_LIMITED', message, retryAfter === undefined ? {} : { retry_after: retryAfter });
 }
 
 export interface FacebookSessionProbeResult {
@@ -134,6 +155,10 @@ export class FacebookSessionProbe {
       snapshot = await this.browser.runExclusive(signal, (page) => this.loadSnapshot(page, signal));
     } catch (error) {
       if (error instanceof BrowserUnavailableError || signal.aborted) throw error;
+      // Only the navigation's own rate-limit verdict is a classification rather than a load
+      // failure, so exactly that code passes through unmapped; any other ProviderError from the
+      // load path keeps the typed probe-failure mapping below.
+      if (error instanceof ProviderError && error.code === 'RATE_LIMITED') throw error;
       const surfaceName = this.surface === 'messenger' ? 'Messenger' : 'Marketplace';
       this.logger.error(
         `Facebook session probe failed to load the ${surfaceName} page:`,
@@ -152,11 +177,17 @@ export class FacebookSessionProbe {
   }
 
   private async loadSnapshot(page: Page, signal: AbortSignal): Promise<FacebookPageSnapshot> {
-    await page.goto(this.probeUrl, {
+    const response = await page.goto(this.probeUrl, {
       waitUntil: 'domcontentloaded',
       timeout: this.navigationTimeoutMs,
       signal
     });
+    // The navigation 429 verdict is Marketplace-only (#312 review): the Messenger probe keeps its
+    // existing classification contract, so a rate-limited inbox surface still reports through the
+    // snapshot path instead of a new typed failure.
+    if (this.surface === 'marketplace') {
+      await assertNavigationNotRateLimited(response, 'Facebook Marketplace temporarily limited this request.');
+    }
 
     let snapshot = await readFacebookPage(page);
     const deadline = Date.now() + this.settleTimeoutMs;

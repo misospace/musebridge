@@ -598,6 +598,50 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     }
     return false;
   };
+  // Rate-limit signals are attributed to provider chrome, never to the listing's own prose. Mirror
+  // the search extractor's card-prose boundary: a visibly rendered heading on a page that also
+  // renders listing evidence — a parsed location, a visible Condition row, a parsed description,
+  // or a currency marker beside a digit in the price element — marks the listing content region,
+  // and the landmark carrying it is excluded from the scan. Seller copy such as "try again later"
+  // or "too many requests" can then never turn a live listing into a block, not even when the
+  // listing's own title contains that wording.
+  // A page that renders no listing evidence keeps its whole visible body in scope: provider blocks
+  // carry their wording in plain headings and paragraphs as often as in alert regions, so a heading
+  // alone must not carve out a seller region, and an ambiguous layout fails closed toward
+  // `rate_limited` instead of a doomed item parse. One attribution survives inside an established
+  // listing region: a visible [role="alert"]/["status"] region is provider chrome, not seller copy.
+  // Only visibly rendered text is ever considered, so dormant or hidden markup cannot fabricate a
+  // limit.
+  const RATE_LIMIT_PHRASE = /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i;
+  // Restates the marker adjacency the price parser requires (parseMarketplacePrice) at evidence
+  // granularity only — a marker touching a digit, with the parser's letter guards on word-form
+  // symbols — because this page function cannot close over module scope. The full grammar stays in
+  // src/facebook-marketplace-parse.ts.
+  const ISO_CODE = String.raw`\b(?:USD|CAD|AUD|NZD|GBP|EUR|JPY|INR|MXN|BRL|CHF|HKD|SGD|KRW|SEK|NOK|DKK|PLN|TRY|ZAR)\b`;
+  const CURRENCY_SYMBOL = String.raw`US\$|CA\$|A\$|NZ\$|HK\$|S\$|R\$|MX\$|C\$|\$|€|£|¥|₹`;
+  const WORD_CURRENCY = String.raw`(?<![A-Za-z])(?:zł|kr)(?![A-Za-z])`;
+  const priceMarker = new RegExp(`(?:${CURRENCY_SYMBOL}|${WORD_CURRENCY}|${ISO_CODE})[\\s\\u00a0]*\\d|\\d[\\s\\u00a0,.]*(?:${WORD_CURRENCY}|€|£|¥|₹|${ISO_CODE})`);
+  const hasListingEvidence = locationText !== null || conditionObserved || descriptionText !== null
+    || (priceText !== null && priceMarker.test(priceText));
+  const sellerContentRoot = heading && hasListingEvidence && isVisiblyRendered(heading)
+    ? heading.closest('main, section, article, [role="main"]') ?? heading.parentElement
+    : null;
+  const providerTextParts: string[] = [];
+  let providerTextChars = 0;
+  const rateLimitTextWalker = document.createTreeWalker(document.body ?? document.documentElement, 4);
+  for (let node = rateLimitTextWalker.nextNode(); node; node = rateLimitTextWalker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.matches('script, style, template, noscript, [hidden]')) continue;
+    if (sellerContentRoot && sellerContentRoot.contains(parent) && parent.closest('[role="alert"], [role="status"]') === null) continue;
+    if (!isVisiblyRendered(parent)) continue;
+    const value = node.textContent ?? '';
+    if (!value) continue;
+    if (providerTextChars >= maxBodyTextLength) break;
+    providerTextParts.push(value);
+    providerTextChars += value.length;
+  }
+  const providerText = providerTextParts.join(' ').replace(/\s+/g, ' ').slice(0, maxBodyTextLength);
   const signals: ExtractedMarketplaceSignals = {
     hasLoginForm: document.querySelector('input[type="password"], form[action*="/login"], input[name="pass"]') !== null,
     hasCheckpoint: document.querySelector('form[action*="checkpoint"], [data-testid*="checkpoint"]') !== null
@@ -605,8 +649,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     hasCaptcha: document.querySelector('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]') !== null
       || /captcha|i'?m not a robot|verify you are a human/i.test(bodyText),
     captchaVisible: captchaEvidenceVisible(),
-    // Rate-limit detection is deliberately conservative and text-based.
-    hasRateLimitNotice: /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i.test(bodyText),
+    // Scoped to provider chrome outside the listing region (see above), not the full body text.
+    hasRateLimitNotice: RATE_LIMIT_PHRASE.test(providerText),
     hasNoResultsNotice: /no results|no listings|no items found|nothing found|try a different search|no marketplace listings/i.test(bodyText)
   };
 
