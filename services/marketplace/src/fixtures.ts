@@ -1,4 +1,4 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, sellerSchema, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, ownListingSchema, ownListingsAccountSchema, sellerSchema, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type OwnListing, type OwnListingsAccount, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
 import type { EventsBackend, EventsSearchPage, SellerReputationObservation, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
@@ -327,6 +327,75 @@ export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
   'fixture-camera-003',
   'fixture-lamp-004'
 ];
+
+// Own-listings discovery (#222). The operator's OWN seller-management listings, synthetic and
+// distinct from the public catalog and the saved bookmarks: every seller-facing status is represented
+// (two active, one pending, one sold, one unpublished draft with a null url), so the status filter
+// and pagination are exercised end to end. Ids carry the `fixture-own-` prefix to make clear these
+// are seller-side records, not the `marketplace_fetch` catalog. Parsed through `ownListingSchema` so
+// the fixtures cannot drift from the contract.
+export const FIXTURE_OWN_LISTINGS_ACCOUNT: OwnListingsAccount = ownListingsAccountSchema.parse({
+  id: 'fixture-account-self',
+  name: 'Fixture Seller Account'
+});
+
+export const FIXTURE_OWN_LISTINGS: readonly OwnListing[] = [
+  {
+    id: 'fixture-own-bike-001',
+    status: 'active',
+    title: 'Vintage road bike',
+    price: 240,
+    currency: 'USD',
+    location: 'Portland, OR',
+    url: 'https://example.com/marketplace/listing/fixture-own-bike-001',
+    posted_at: '2025-03-04T10:00:00.000Z',
+    updated_at: '2025-03-05T12:30:00.000Z'
+  },
+  {
+    id: 'fixture-own-chair-002',
+    status: 'pending',
+    title: 'Pair of oak dining chairs',
+    price: 80,
+    currency: 'USD',
+    location: 'Seattle, WA',
+    url: 'https://example.com/marketplace/listing/fixture-own-chair-002',
+    posted_at: '2025-03-09T09:15:00.000Z',
+    updated_at: null
+  },
+  {
+    id: 'fixture-own-lamp-003',
+    status: 'sold',
+    title: 'Mid-century desk lamp',
+    price: 35,
+    currency: 'USD',
+    location: 'Portland, OR',
+    url: 'https://example.com/marketplace/listing/fixture-own-lamp-003',
+    posted_at: '2024-12-12T08:00:00.000Z',
+    updated_at: '2025-01-03T14:00:00.000Z'
+  },
+  {
+    id: 'fixture-own-draft-004',
+    status: 'draft',
+    title: 'Unpublished kayak draft',
+    price: 120,
+    currency: 'USD',
+    location: 'Bend, OR',
+    url: null,
+    posted_at: null,
+    updated_at: '2025-03-20T16:00:00.000Z'
+  },
+  {
+    id: 'fixture-own-shelf-005',
+    status: 'active',
+    title: 'Pine bookshelf',
+    price: 55,
+    currency: 'USD',
+    location: 'Tacoma, WA',
+    url: 'https://example.com/marketplace/listing/fixture-own-shelf-005',
+    posted_at: '2025-03-11T11:20:00.000Z',
+    updated_at: null
+  }
+].map((listing) => ownListingSchema.parse(listing));
 
 // Seller reputation observations (#278). Synthetic sanitized seller-page readings whose seller
 // identities reuse the FIXTURE_LISTINGS sellers, so the lookup's source-to-seller identity check

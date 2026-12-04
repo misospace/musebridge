@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.15.0';
+export const SCHEMA_VERSION = '1.16.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -1014,6 +1014,171 @@ export const sellerInfoSuccessSchema = z.object({
 }).strict();
 
 export const sellerInfoOutputSchema = z.union([sellerInfoSuccessSchema, runtimeFailureSchema]);
+
+// Own-listings read (#222). The operator's OWN Marketplace listings — the seller-management
+// surface — as one bounded page. This is distinct from saved-listing discovery (#279, the caller's
+// saved bookmarks) and from seller reputation (#278): these are listings the account itself
+// created, including drafts the public `Listing` contract never carries. `status` is the
+// seller-facing lifecycle (active/pending/sold/draft), never a consumer `state`; a draft has no
+// public URL until published, so its `url` is null. The page echoes the owning account identity,
+// the size of the observed set, a safe continuation cursor, truthful coverage, and a sha-256 digest
+// of the returned window the caller can reconcile against on a later read. Read-only: no write.
+export const MAX_OWN_LISTINGS_WINDOW = 20;
+export const MAX_OWN_LISTINGS_CURSOR_LENGTH = 32;
+
+export const OWN_LISTING_STATUSES = ['active', 'pending', 'sold', 'draft'] as const;
+export const ownListingStatusSchema = z.enum(OWN_LISTING_STATUSES);
+export type OwnListingStatus = typeof OWN_LISTING_STATUSES[number];
+
+export const ownListingSchema = z.object({
+  id: listingIdSchema,
+  status: ownListingStatusSchema,
+  title: z.string().min(1).max(256),
+  price: z.number().finite().nonnegative().nullable(),
+  currency: z.string().min(1).max(3),
+  location: z.string().min(1).max(MAX_LOCATION_LENGTH),
+  url: httpUrlSchema.nullable(),
+  posted_at: isoDateTimeSchema.nullable(),
+  updated_at: isoDateTimeSchema.nullable()
+}).strict();
+
+export type OwnListing = z.infer<typeof ownListingSchema>;
+
+// The owning-account identity echo, data-minimized to a display handle: no contact field and no
+// inferred trust score. A backend that cannot attribute an account still echoes nulls, never a guess.
+export const ownListingsAccountSchema = z.object({
+  id: z.string().min(1).max(128).nullable(),
+  name: z.string().min(1).max(128).nullable()
+}).strict();
+export type OwnListingsAccount = z.infer<typeof ownListingsAccountSchema>;
+
+// Same opaque offset grammar as the saved-listings continuation: a canonical base64url decimal
+// offset that must round-trip, so an edited or foreign token fails fast as malformed arguments. The
+// grammar proves canonical form, not issuance.
+const OWN_LISTINGS_CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+export function isOwnListingsCursor(value: string): boolean {
+  if (!OWN_LISTINGS_CURSOR_PATTERN.test(value)) return false;
+  const decoded = Buffer.from(value, 'base64url').toString('utf8');
+  if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false;
+  return Buffer.from(decoded, 'utf8').toString('base64url') === value;
+}
+
+export function encodeOwnListingsCursor(offset: number): string {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new TypeError('Own-listings cursor offset must be a non-negative safe integer');
+  }
+  return Buffer.from(String(offset), 'utf8').toString('base64url');
+}
+
+export function decodeOwnListingsCursor(value: string): number {
+  // Input validation admits only canonical cursors, so a failure here is a backend or dispatch bug.
+  if (!isOwnListingsCursor(value)) throw new TypeError('Unrecognized own-listings cursor');
+  return Number(Buffer.from(value, 'base64url').toString('utf8'));
+}
+
+export const ownListingsInputSchema = z.object({
+  limit: z.number().int().min(1).max(MAX_OWN_LISTINGS_WINDOW).default(10),
+  status: ownListingStatusSchema.optional(),
+  cursor: z.string().max(MAX_OWN_LISTINGS_CURSOR_LENGTH)
+    .refine(isOwnListingsCursor, 'cursor must be an opaque continuation token from a previous marketplace_my_listings result')
+    .optional()
+}).strict();
+
+export type OwnListingsInput = z.infer<typeof ownListingsInputSchema>;
+
+// `complete` means the owning account's filtered set was proven exhausted; `bounded` means the
+// window has more items (or more unknown) behind it; `unknown` means the backend cannot tell.
+export const ownListingsCoverageSchema = z.enum(['bounded', 'complete', 'unknown']);
+export type OwnListingsCoverage = z.infer<typeof ownListingsCoverageSchema>;
+
+export const ownListingsSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  // Provenance echo: these are the operator's own-account listings, observed as a bounded window.
+  source: z.literal('own_account'),
+  account: ownListingsAccountSchema,
+  listings: z.array(ownListingSchema).max(MAX_OWN_LISTINGS_WINDOW),
+  // The size of the filtered set the observation is drawn from, so a bounded window says how much
+  // it covers; a backend holding the whole set by construction reports the exhaustive count.
+  observed_count: z.number().int().nonnegative(),
+  next_cursor: z.string().max(MAX_OWN_LISTINGS_CURSOR_LENGTH).nullable(),
+  coverage: ownListingsCoverageSchema,
+  digest: z.string().regex(/^[0-9a-f]{64}$/, 'digest must be a lowercase sha-256 hex digest')
+}).strict().superRefine((page, ctx) => {
+  if (page.next_cursor !== null && !isOwnListingsCursor(page.next_cursor)) {
+    ctx.addIssue({ code: 'custom', message: 'next_cursor must be a canonical opaque continuation token', path: ['next_cursor'] });
+  }
+  if (page.coverage === 'complete' && page.next_cursor !== null) {
+    ctx.addIssue({ code: 'custom', message: 'a complete page cannot carry a continuation cursor', path: ['next_cursor'] });
+  }
+});
+
+export const ownListingsOutputSchema = z.union([ownListingsSuccessSchema, runtimeFailureSchema]);
+
+// Side-effect-free listing preparation (#222). Validates and canonicalizes a PROSPECTIVE listing
+// entirely locally — no provider call, no write, no publish, no scheduling. Risk class `prepare`:
+// it needs no approval grant and grants none, and it must never claim a listing is published or
+// scheduled. It mirrors `messenger_prepare`: mint an idempotency token, canonicalize the payload,
+// then digest the complete prospective publish payload (token included) so a later approved publish
+// (#223) is authorized against exactly this digest, never the smaller raw input. Currency is pinned
+// to a 3-letter ISO-4217-shaped code and upper-cased; text fields are trimmed and whitespace-run
+// collapsed. No image is fetched and no provider route is contacted.
+export const listingPrepareInputSchema = z.object({
+  title: z.string().trim().min(1).max(256).regex(/\S/),
+  price: z.number().finite().nonnegative().nullable(),
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter ISO 4217 code'),
+  location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/),
+  description: z.string().trim().max(280).optional(),
+  condition: listingConditionSchema.optional(),
+  images: z.array(httpUrlSchema).max(6).optional()
+}).strict();
+
+export type ListingPrepareInput = z.infer<typeof listingPrepareInputSchema>;
+
+// The canonical prospective listing: a draft with no id and no public URL, the exact object a later
+// publish would carry. `status: 'draft'` is a literal so a caller can never read it as a live listing.
+export const preparedListingSchema = z.object({
+  status: z.literal('draft'),
+  title: z.string().min(1).max(256),
+  price: z.number().finite().nonnegative().nullable(),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code'),
+  location: z.string().min(1).max(MAX_LOCATION_LENGTH),
+  description: z.string().max(280),
+  condition: listingConditionSchema.optional(),
+  images: z.array(httpUrlSchema).max(6)
+}).strict();
+
+export type PreparedListing = z.infer<typeof preparedListingSchema>;
+
+/** Canonicalize a validated prospective listing: trim and run-collapse text, upper-case currency,
+ *  default an absent description and image set. Pure and local; it contacts no provider. */
+export function canonicalizeProspectiveListing(input: ListingPrepareInput): PreparedListing {
+  const collapse = (value: string): string => value.trim().replace(/\s+/g, ' ');
+  return {
+    status: 'draft',
+    title: collapse(input.title),
+    price: input.price,
+    currency: input.currency.trim().toUpperCase(),
+    location: collapse(input.location),
+    description: input.description === undefined ? '' : collapse(input.description),
+    ...(input.condition !== undefined ? { condition: input.condition } : {}),
+    images: input.images ?? []
+  };
+}
+
+export const listingPrepareSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  status: z.literal('draft'),
+  published: z.literal(false),
+  scheduled: z.literal(false),
+  canonical_listing: preparedListingSchema,
+  idempotency_token: idempotencyTokenSchema,
+  subject_digest: z.string().regex(/^[0-9a-f]{64}$/, 'subject_digest must be a lowercase sha-256 hex digest')
+}).strict();
+
+export const listingPrepareOutputSchema = z.union([listingPrepareSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];
