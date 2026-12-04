@@ -982,10 +982,17 @@ export const sellerReputationSchema = z.object({
   feedback: z.array(sellerFeedbackAttributeSchema).max(MAX_SELLER_FEEDBACK_LABELS)
 }).strict()
   // An average exists only over a known positive number of ratings: a rating beside a missing
-  // or zero rating count is an unverified zero and never publishes.
+  // or zero rating count is an unverified zero and never publishes. A rating count of 0 is a
+  // structurally observed empty state, so non-empty feedback beside it is a contradiction. This
+  // mirrors FixtureBackend.getSellerReputation, which rejects the same observation as
+  // "verified empty reputation contradicts non-empty feedback", so an injected backend cannot
+  // publish what the reference path refuses.
   .superRefine((value, ctx) => {
     if (value.rating !== null && (value.rating_count === null || value.rating_count === 0)) {
       ctx.addIssue({ code: 'custom', message: 'a rating requires a verified positive rating_count', path: ['rating'] });
+    }
+    if (value.rating_count === 0 && value.feedback.length > 0) {
+      ctx.addIssue({ code: 'custom', message: 'a verified-empty rating count contradicts non-empty feedback', path: ['feedback'] });
     }
   });
 

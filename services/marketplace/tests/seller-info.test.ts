@@ -193,6 +193,13 @@ describe('marketplace_seller_info dispatch passthrough and guards', () => {
     expect(output).toEqual({ ok: true, backend: 'synthetic-seller', reputation: returned });
   });
 
+  it('refuses an injected backend publishing feedback beside a verified zero count as INTERNAL_ERROR', async () => {
+    // The exact cross-backend gap: the fixture lookup rejects this observation as a contradiction
+    // (see the fixture-path test above); an injected backend must not be able to publish it.
+    const contradictory = reputation({ rating: null, rating_count: 0, feedback: [{ label: 'Positive', count: 3 }] });
+    expectFailureCode(await callTool(TOOL, { id: 'fixture-bike-001' }, syntheticBackend(() => contradictory)), 'INTERNAL_ERROR');
+  });
+
   it('maps session and challenge ProviderErrors to their exact typed codes', async () => {
     for (const code of ['AUTH_EXPIRED', 'CAPTCHA_REQUIRED', 'RATE_LIMITED'] as const) {
       const output = await callTool(
@@ -218,6 +225,15 @@ describe('sellerReputationSchema contract', () => {
     expect(sellerReputationSchema.safeParse(reputation({ rating_count: 0 })).success).toBe(false);
     expect(sellerReputationSchema.safeParse(reputation({ rating_count: 1 })).success).toBe(true);
     expect(sellerReputationSchema.safeParse(reputation({ rating: null, rating_count: null })).success).toBe(true);
+  });
+
+  it('rejects non-empty feedback beside a verified-empty rating count, mirroring the fixture', () => {
+    const feedback = [{ label: 'Positive', count: 3 }];
+    expect(sellerReputationSchema.safeParse(reputation({ rating: null, rating_count: 0, feedback })).success).toBe(false);
+    // An unobserved (null) count with feedback is not the verified-empty contradiction, and a zero
+    // count with no feedback is the legitimate verified-empty reputation.
+    expect(sellerReputationSchema.safeParse(reputation({ rating: null, rating_count: null, feedback })).success).toBe(true);
+    expect(sellerReputationSchema.safeParse(reputation({ rating: null, rating_count: 0, feedback: [] })).success).toBe(true);
   });
 
   it('pins the rating to the 0-to-5 scale', () => {
