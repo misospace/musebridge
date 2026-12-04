@@ -181,8 +181,12 @@ export class FacebookSessionProbe {
       timeout: this.navigationTimeoutMs,
       signal
     });
-    const surfaceName = this.surface === 'messenger' ? 'Messenger' : 'Marketplace';
-    await assertNavigationNotRateLimited(response, `Facebook ${surfaceName} temporarily limited this request.`);
+    // The navigation 429 verdict is Marketplace-only (#312 review): the Messenger probe keeps its
+    // existing classification contract, so a rate-limited inbox surface still reports through the
+    // snapshot path instead of a new typed failure.
+    if (this.surface === 'marketplace') {
+      await assertNavigationNotRateLimited(response, 'Facebook Marketplace temporarily limited this request.');
+    }
 
     let snapshot = await readFacebookPage(page);
     const deadline = Date.now() + this.settleTimeoutMs;

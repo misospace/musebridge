@@ -261,6 +261,28 @@ describe('Facebook session probe navigation rate limit', () => {
     expect(failure).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
     expect((failure as ProviderError).metadata.retry_after).toBeUndefined();
   });
+
+  it('leaves the Messenger probe classification unchanged on a navigation 429 (#312 review)', async () => {
+    const manager = createManager();
+    const emptyLocator: Record<string, unknown> = {
+      count: async () => 0,
+      filter: () => ({ evaluateAll: async () => false })
+    };
+    emptyLocator.or = () => emptyLocator;
+    const page = {
+      goto: async () => ({ status: () => 429, headerValue: async () => '5' }),
+      locator: () => emptyLocator,
+      getByRole: () => emptyLocator,
+      getByText: () => emptyLocator,
+      url: () => `${synthetic.origin}/inbox/`
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    // The navigation 429 verdict is Marketplace-only; the Messenger surface keeps classifying
+    // through the snapshot, so an ambiguous load stays session_unknown instead of RATE_LIMITED.
+    await expect(createProbe(manager, { surface: 'messenger' }).probeSession(new AbortController().signal))
+      .resolves.toMatchObject({ status: 'session_unknown' });
+  });
 });
 
 describe('Facebook session classification', () => {
@@ -616,6 +638,12 @@ async function startSyntheticServer(): Promise<SyntheticServer> {
       response.end();
       return;
     }
+    if (pathname === '/marketplace/' && mode === 'rate-limited') {
+      // The status must be written before any header is committed, or the 429 never reaches the client.
+      response.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5' });
+      response.end('');
+      return;
+    }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (pathname === '/login/') {
       response.end(loginPage());
@@ -647,11 +675,6 @@ async function startSyntheticServer(): Promise<SyntheticServer> {
     }
     if (pathname === '/marketplace/' && mode === 'logged-out-shell') {
       response.end('<!doctype html><html><body><header><button>Log In</button></header><main><h1>Marketplace</h1><a href="/marketplace/category/1">Cars</a><p>Log in to continue</p></main></body></html>');
-      return;
-    }
-    if (pathname === '/marketplace/' && mode === 'rate-limited') {
-      response.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5' });
-      response.end('');
       return;
     }
     response.end('<!doctype html><html><body><header><div aria-label="Your account"></div></header><main><h1>Marketplace</h1><a href="/marketplace/category/1">Cars</a></main></body></html>');

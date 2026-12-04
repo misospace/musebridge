@@ -599,13 +599,20 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     return false;
   };
   // Rate-limit signals are attributed to provider chrome, never to the listing's own prose. Mirror
-  // the search extractor's card-prose boundary: a rendered listing title marks the listing content
-  // region, and the landmark carrying it is excluded from the scan even when the location,
+  // the search extractor's card-prose boundary: a visibly rendered listing title marks the listing
+  // content region, and the landmark carrying it is excluded from the scan even when the location,
   // condition, and description fields all fail to parse, so seller copy such as "try again later"
-  // or "too many requests" can never turn a live listing into a block. A rate-limit interstitial
-  // renders no listing title, so its whole visible body stays in scope. Only visibly rendered text
-  // is considered, so dormant or hidden markup cannot fabricate a limit.
-  const sellerContentRoot = heading
+  // or "too many requests" can never turn a live listing into a block.
+  // Two provider attributions keep genuine block evidence from vanishing behind that exclusion.
+  // (1) A heading that itself renders the provider's rate-limit wording is an interstitial, not a
+  // listing title: no seller region is established, so the scan keeps the whole visible body in
+  // scope and an ambiguous layout fails closed toward `rate_limited` instead of a doomed item parse.
+  // (2) An alert/status region inside the listing landmark is provider chrome, not seller copy, so
+  // it stays in scope. Only visibly rendered text is considered, so dormant or hidden markup cannot
+  // fabricate a limit.
+  const RATE_LIMIT_PHRASE = /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i;
+  const headingIsInterstitial = title !== null && RATE_LIMIT_PHRASE.test(title);
+  const sellerContentRoot = heading && !headingIsInterstitial && isVisiblyRendered(heading)
     ? heading.closest('main, section, article, [role="main"]') ?? heading.parentElement
     : null;
   const providerTextParts: string[] = [];
@@ -615,7 +622,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     const parent = node.parentElement;
     if (!parent) continue;
     if (parent.matches('script, style, template, noscript, [hidden]')) continue;
-    if (sellerContentRoot && sellerContentRoot.contains(parent)) continue;
+    if (sellerContentRoot && sellerContentRoot.contains(parent) && parent.closest('[role="alert"], [role="status"]') === null) continue;
     if (!isVisiblyRendered(parent)) continue;
     const value = node.textContent ?? '';
     if (!value) continue;
@@ -624,7 +631,6 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     providerTextChars += value.length;
   }
   const providerText = providerTextParts.join(' ').replace(/\s+/g, ' ').slice(0, maxBodyTextLength);
-  const RATE_LIMIT_PHRASE = /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i;
   const signals: ExtractedMarketplaceSignals = {
     hasLoginForm: document.querySelector('input[type="password"], form[action*="/login"], input[name="pass"]') !== null,
     hasCheckpoint: document.querySelector('form[action*="checkpoint"], [data-testid*="checkpoint"]') !== null
