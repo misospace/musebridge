@@ -436,6 +436,35 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     })).toMatchObject({ kind: 'error', code: 'CAPTCHA_REQUIRED' });
   });
 
+  it('classifies an item rate-limit interstitial shell as a provider block (#285)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-limited.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    expect(extracted.signals.hasRateLimitNotice).toBe(true);
+    expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
+    expect(interpretMarketplaceItem({ page: extracted, id: '100000000000001', url: 'https://www.facebook.com/marketplace/item/100000000000001/', fallbackCurrency: 'USD' }))
+      .toMatchObject({ kind: 'error', code: 'RATE_LIMITED' });
+  });
+
+  it('never turns a live listing whose description mentions a rate-limit phrase into a block (#285)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-description-rate-phrase.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // The phrase sits inside the seller's listing region, so it is prose, not a provider interstitial.
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('item');
+    const outcome = interpretMarketplaceItem({ page: extracted, id: '100000000000001', url: 'https://www.facebook.com/marketplace/item/100000000000001/', fallbackCurrency: 'USD' });
+    expect(outcome.kind).toBe('listing');
+    expect(outcome.kind === 'listing' ? outcome.listing.description : '').toContain('try again later');
+  });
+
+  it('ignores a hidden rate-limit phrase in an item page shell (#285)', async () => {
+    await page.setContent('<!doctype html><html><body><main><div role="alert" style="display:none">You are temporarily blocked. Please try again later.</div><p>Unrelated interstitial</p></main></body></html>', { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('unknown');
+  });
+
   it('returns null fields without throwing when there is no item markup', async () => {
     await page.setContent('<!doctype html><html><body><p>Unrelated content only</p></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {

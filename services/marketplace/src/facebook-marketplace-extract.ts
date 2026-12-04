@@ -598,6 +598,33 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     }
     return false;
   };
+  // Rate-limit signals are attributed to provider chrome, never to the listing's own prose. Mirror
+  // the search extractor's card-prose boundary: when the page renders a listing (its title sits in a
+  // landmark that also carries a location, condition, or description), that content region is
+  // excluded from the scan, so seller copy such as "try again later" or "too many requests" in a
+  // description can never turn a live listing into a block. A rate-limit interstitial renders no
+  // listing, so its whole visible body stays in scope. Only visibly rendered text is considered, so
+  // dormant or hidden markup cannot fabricate a limit.
+  const sellerContentRoot = heading && (locationText || descriptionText || conditionText || conditionObserved)
+    ? heading.closest('main, section, article, [role="main"]') ?? heading.parentElement
+    : null;
+  const providerTextParts: string[] = [];
+  let providerTextChars = 0;
+  const rateLimitTextWalker = document.createTreeWalker(document.body ?? document.documentElement, 4);
+  for (let node = rateLimitTextWalker.nextNode(); node; node = rateLimitTextWalker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.matches('script, style, template, noscript, [hidden]')) continue;
+    if (sellerContentRoot && sellerContentRoot.contains(parent)) continue;
+    if (!isVisiblyRendered(parent)) continue;
+    const value = node.textContent ?? '';
+    if (!value) continue;
+    if (providerTextChars >= maxBodyTextLength) break;
+    providerTextParts.push(value);
+    providerTextChars += value.length;
+  }
+  const providerText = providerTextParts.join(' ').replace(/\s+/g, ' ').slice(0, maxBodyTextLength);
+  const RATE_LIMIT_PHRASE = /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i;
   const signals: ExtractedMarketplaceSignals = {
     hasLoginForm: document.querySelector('input[type="password"], form[action*="/login"], input[name="pass"]') !== null,
     hasCheckpoint: document.querySelector('form[action*="checkpoint"], [data-testid*="checkpoint"]') !== null
@@ -605,8 +632,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     hasCaptcha: document.querySelector('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]') !== null
       || /captcha|i'?m not a robot|verify you are a human/i.test(bodyText),
     captchaVisible: captchaEvidenceVisible(),
-    // Rate-limit detection is deliberately conservative and text-based.
-    hasRateLimitNotice: /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i.test(bodyText),
+    // Scoped to provider chrome outside the listing region (see above), not the full body text.
+    hasRateLimitNotice: RATE_LIMIT_PHRASE.test(providerText),
     hasNoResultsNotice: /no results|no listings|no items found|nothing found|try a different search|no marketplace listings/i.test(bodyText)
   };
 
