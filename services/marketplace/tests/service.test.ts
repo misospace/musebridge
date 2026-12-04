@@ -1189,14 +1189,17 @@ describe('fixture MCP service', () => {
 
   it('reports grounded search-window coverage on fixture searches (#277)', async () => {
     const client = await connectClient();
+    // A non-empty window is never provider-confirmed, even when the limit cut nothing: the fixture
+    // holds its set in full, but the contract reserves `provider_confirmed` for a confirmed no-results.
     const fullWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland' } }));
     expect(fullWindow.listings).toHaveLength(3);
-    expect(fullWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: false, completeness: 'provider_confirmed' });
+    expect(fullWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: false, completeness: 'unknown' });
     const truncatedWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', limit: 1 } }));
     expect(truncatedWindow.listings).toHaveLength(1);
     expect(truncatedWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
     const singleMatch = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'sofa', location: 'eugene' } }));
-    expect(singleMatch.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: false, completeness: 'provider_confirmed' });
+    expect(singleMatch.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: false, completeness: 'unknown' });
+    // A zero-match set is the fixture's recognized no-results page: the only fixture window that confirms exhaustion.
     const exhaustiveEmpty = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'camera', location: 'portland', min_price: 0 } }));
     expect(exhaustiveEmpty.listings).toEqual([]);
     expect(exhaustiveEmpty.coverage).toEqual({ scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' });

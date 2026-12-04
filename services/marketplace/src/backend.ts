@@ -266,10 +266,11 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       return matchesText && matchesLocation && matchesMin && matchesMax;
     });
 
-    // The fixture holds its whole synthetic catalog, so its coverage is grounded by construction.
-    // `observed_cards` is the full match set it examined; `truncated` is exactly the rows the
-    // caller's limit left out; `completeness` is `provider_confirmed` only when the window returned
-    // the entire match set (a zero-match set is a confirmed exhaustion), never when rows were cut.
+    // The fixture holds its whole synthetic catalog, so `observed_cards` is the full match set it
+    // examined and `truncated` is exactly the rows the caller's limit left out. `completeness` keeps
+    // the public rule: any non-empty window is `unknown` — holding the set in full is not the
+    // provider signal the contract requires — and only a zero-match set, the fixture's recognized
+    // no-results equivalent, claims `provider_confirmed`.
     const listings = matching.slice(0, input.limit);
     const truncated = matching.length > listings.length;
     return {
@@ -278,7 +279,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
         scope: 'observed_window',
         observed_cards: matching.length,
         truncated,
-        completeness: truncated ? 'unknown' : 'provider_confirmed'
+        completeness: matching.length === 0 ? 'provider_confirmed' : 'unknown'
       }
     };
   }
