@@ -19,7 +19,9 @@ import {
   classifyMarketplaceItem,
   classifyMarketplacePage,
   interpretMarketplaceItem,
-  interpretMarketplacePage
+  interpretMarketplacePage,
+  PRICE_EVIDENCE_MARKER_PATTERN,
+  RATE_LIMIT_PHRASE_PATTERN
 } from './facebook-marketplace-parse.js';
 import {
   DEFAULT_FACEBOOK_MARKETS,
@@ -165,7 +167,8 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
         const navigationMs = Date.now() - startedAt;
         const extractOptions = {
           itemPath: MARKETPLACE_ITEM_PATH,
-          limits: { ...MARKETPLACE_EXTRACT_LIMITS, maxCards: this.maxCards }
+          limits: { ...MARKETPLACE_EXTRACT_LIMITS, maxCards: this.maxCards },
+          rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
         };
         let result = await page.evaluate(extractMarketplacePage, extractOptions);
         const first = result;
@@ -239,7 +242,9 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
         await assertNavigationNotRateLimited(navigation, RATE_LIMITED_FETCH_MESSAGE);
 
         const extractOptions = {
-          limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+          limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+          rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+          priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
         };
         return settleUntil({
           extract: () => page.evaluate(extractMarketplaceItem, extractOptions),

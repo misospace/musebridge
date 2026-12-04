@@ -68,6 +68,8 @@ export interface MarketplaceExtractionDiagnostics {
 export interface ExtractMarketplaceOptions {
   itemPath: string;
   limits: Omit<typeof MARKETPLACE_EXTRACT_LIMITS, 'maxCards'> & { maxCards: number };
+  /** Rate-limit phrase source (case-insensitive) from the shared grammar; page functions cannot close over module scope, so it arrives as an option. */
+  rateLimitPhrasePattern: string;
 }
 
 export function extractMarketplacePage(options: ExtractMarketplaceOptions): ExtractedMarketplacePage {
@@ -345,8 +347,9 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
     hasCaptcha: document.querySelector('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]') !== null
       || /captcha|i'?m not a robot|verify you are a human/i.test(bodyText),
     captchaVisible,
-    // Rate-limit detection is deliberately conservative and text-based.
-    hasRateLimitNotice: /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i.test(bodyText),
+    // Rate-limit detection is deliberately conservative and text-based. Card prose (seller copy)
+    // never enters `bodyText`, so a phrase inside a listing card is never a block signal.
+    hasRateLimitNotice: new RegExp(options.rateLimitPhrasePattern, 'i').test(bodyText),
     hasNoResultsNotice: /no results|no listings|no items found|nothing found|try a different search|no marketplace listings/i.test(bodyText)
   };
 
@@ -398,6 +401,10 @@ export interface ExtractedMarketplaceItem {
 
 export interface ExtractMarketplaceItemOptions {
   limits: { maxImages: number; maxTextLength: number; maxBodyTextLength: number };
+  /** Rate-limit phrase source (case-insensitive) from the shared grammar; page functions cannot close over module scope, so it arrives as an option. */
+  rateLimitPhrasePattern: string;
+  /** Currency-marker source from the shared grammar, used at listing-evidence granularity. */
+  priceEvidenceMarkerPattern: string;
 }
 
 export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): ExtractedMarketplaceItem {
@@ -612,15 +619,13 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   // listing region: a visible [role="alert"]/["status"] region is provider chrome, not seller copy.
   // Only visibly rendered text is ever considered, so dormant or hidden markup cannot fabricate a
   // limit.
-  const RATE_LIMIT_PHRASE = /you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later/i;
-  // Restates the marker adjacency the price parser requires (parseMarketplacePrice) at evidence
-  // granularity only — a marker touching a digit, with the parser's letter guards on word-form
-  // symbols — because this page function cannot close over module scope. The full grammar stays in
-  // src/facebook-marketplace-parse.ts.
-  const ISO_CODE = String.raw`\b(?:USD|CAD|AUD|NZD|GBP|EUR|JPY|INR|MXN|BRL|CHF|HKD|SGD|KRW|SEK|NOK|DKK|PLN|TRY|ZAR)\b`;
-  const CURRENCY_SYMBOL = String.raw`US\$|CA\$|A\$|NZ\$|HK\$|S\$|R\$|MX\$|C\$|\$|€|£|¥|₹`;
-  const WORD_CURRENCY = String.raw`(?<![A-Za-z])(?:zł|kr)(?![A-Za-z])`;
-  const priceMarker = new RegExp(`(?:${CURRENCY_SYMBOL}|${WORD_CURRENCY}|${ISO_CODE})[\\s\\u00a0]*\\d|\\d[\\s\\u00a0,.]*(?:${WORD_CURRENCY}|€|£|¥|₹|${ISO_CODE})`);
+  const RATE_LIMIT_PHRASE = new RegExp(options.rateLimitPhrasePattern, 'i');
+  // Both patterns come from the single grammar in src/facebook-marketplace-parse.ts
+  // (RATE_LIMIT_PHRASE_PATTERN, PRICE_EVIDENCE_MARKER_PATTERN — the marker adjacency the price
+  // parser requires, at evidence granularity: a marker touching a digit, with letter guards on
+  // word-form symbols) and are injected through options because this page function cannot close
+  // over module scope.
+  const priceMarker = new RegExp(options.priceEvidenceMarkerPattern);
   const hasListingEvidence = locationText !== null || conditionObserved || descriptionText !== null
     || (priceText !== null && priceMarker.test(priceText));
   const sellerContentRoot = heading && hasListingEvidence && isVisiblyRendered(heading)

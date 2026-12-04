@@ -63,19 +63,27 @@ export const COMMA_DECIMAL_CURRENCIES: ReadonlySet<string> = new Set(['EUR', 'TR
 const DOLLAR_CURRENCIES = new Set(['USD', 'CAD', 'AUD', 'NZD', 'HKD', 'SGD', 'MXN', 'BRL']);
 const SORTED_SYMBOLS = Object.keys(CURRENCY_SYMBOLS).sort((a, b) => b.length - a.length);
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SYMBOL_PATTERN = SORTED_SYMBOLS.map((symbol) => {
+const guardedSymbolPattern = (symbol: string): string => {
   const escaped = escapeRegExp(symbol);
   return /^[\p{L}]+$/u.test(symbol) ? `(?<![A-Za-z])${escaped}(?![A-Za-z])` : escaped;
-});
+};
+const isWordFormSymbol = (symbol: string): boolean => /^[\p{L}]+$/u.test(symbol);
+const SYMBOL_PATTERN = SORTED_SYMBOLS.map(guardedSymbolPattern);
 const CURRENCY_SYMBOL_PATTERN = `(?:${SYMBOL_PATTERN.join('|')})`;
 // Exact three-digit whitespace groups are treated as thousands separators; this favors common prices over separate adjacent numbers.
 const NUMBER_TOKEN_PATTERN = '[+\\-]?(?:\\d{1,3}(?:[\\s\\u00a0]\\d{3})+|\\d)(?:[\\d.,]*\\d)?';
 const NUMBER_AFTER_PATTERN = new RegExp(`^\\s*(${NUMBER_TOKEN_PATTERN})(?![\\s\\u00a0]*\\d)(?!\\p{L})(?![.,]\\d)(?:[.,](?!\\d))?`, 'u');
 const NUMBER_BEFORE_PATTERN = new RegExp(`(?:^|[^\\d\\s\\u00a0])\\s*(${NUMBER_TOKEN_PATTERN})\\s*$`);
-const MARKER_PATTERN = new RegExp(
-  `(?:${CURRENCY_SYMBOL_PATTERN}|\\b(?:${ISO_CURRENCIES.join('|')})\\b)`,
-  'gu'
-);
+const MARKER_ALTERNATION = `(?:${CURRENCY_SYMBOL_PATTERN}|\\b(?:${ISO_CURRENCIES.join('|')})\\b)`;
+const MARKER_PATTERN = new RegExp(MARKER_ALTERNATION, 'gu');
+// Markers the provider renders on either side of the number: word-form symbols (guarded so prose
+// like "kraken" never matches), single-character non-`$` signs, and ISO codes.
+const TRAILING_MARKER_ALTERNATION = `(?:${SORTED_SYMBOLS.filter((symbol) => isWordFormSymbol(symbol) || (symbol.length === 1 && symbol !== '$')).map(guardedSymbolPattern).join('|')}|\\b(?:${ISO_CURRENCIES.join('|')})\\b)`;
+export const RATE_LIMIT_PHRASE_PATTERN = "you'?re temporarily blocked|temporarily blocked|we limit how often|too many requests|try again later|please try again later";
+// Listing-evidence granularity of the currency grammar: any marker touching a digit. Exported so
+// the item extractor's page function — which cannot close over module scope — receives the
+// parser's own vocabulary instead of a restatement that could drift from it.
+export const PRICE_EVIDENCE_MARKER_PATTERN = `${MARKER_ALTERNATION}[\\s\\u00a0]*\\d|\\d[\\s\\u00a0,.]*${TRAILING_MARKER_ALTERNATION}`;
 
 function makePriceResult(status: MarketplacePriceParse['status'], price: number | null, currency: string, marker?: string): MarketplacePriceParse {
   return { status, price, currency, ...(marker !== undefined ? { marker } : {}) };

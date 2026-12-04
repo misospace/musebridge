@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { MARKETPLACE_ITEM_PATH } from '../src/facebook-marketplace-url.js';
 import { extractMarketplaceItem, extractMarketplacePage, MARKETPLACE_EXTRACT_LIMITS, MARKETPLACE_ITEM_EXTRACT_LIMITS } from '../src/facebook-marketplace-extract.js';
-import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, normalizeListingCondition, parseMarketplacePage, parseMarketplacePrice } from '../src/facebook-marketplace-parse.js';
+import { classifyMarketplaceItem, classifyMarketplacePage, interpretMarketplaceItem, interpretMarketplacePage, normalizeListingCondition, parseMarketplacePage, parseMarketplacePrice, PRICE_EVIDENCE_MARKER_PATTERN, RATE_LIMIT_PHRASE_PATTERN } from '../src/facebook-marketplace-parse.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
 const fixtureCases = [
@@ -57,7 +57,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplacePage, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_EXTRACT_LIMITS
+      limits: MARKETPLACE_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
     });
 
     expect(extracted.signals).toEqual({
@@ -146,28 +147,28 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('ignores script, style and hidden copy when classifying an unknown page', async () => {
     await page.setContent(`<main>Loading</main><script type="application/json">{"copy":"No listings found; security check; captcha; try again later"}</script><style>/* no listings */</style><div hidden>No results</div><div style="display:none">No listings</div><div style="visibility:hidden">No items found</div>`);
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(classifyMarketplacePage(extracted)).toBe('unknown');
     expect(extracted.signals).toEqual({hasLoginForm: false, hasCheckpoint: false, hasCaptcha: false, captchaVisible: false, hasRateLimitNotice: false, hasNoResultsNotice: false});
   });
 
   it('keeps visible auth copy when a child overrides a hidden ancestor', async () => {
     await page.setContent('<main><div style="visibility:hidden"><p style="visibility:visible">Security check: confirm your identity</p></div><p>No listings found</p></main>');
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(extracted.signals).toMatchObject({hasCheckpoint: true, hasNoResultsNotice: true});
     expect(classifyMarketplacePage(extracted)).toBe('checkpoint');
   });
 
   it('preserves a visible empty notice after a large script payload', async () => {
     await page.setContent('<script type="application/json">' + 'x'.repeat(25_000) + '</script><main>No listings found within 500 kilometers.</main>');
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(classifyMarketplacePage(extracted)).toBe('no_results');
     expect(extracted.diagnostics).toMatchObject({pageTextTruncated: false, visibleMainHasNoResults: true});
   });
 
   it('recognizes the exact Calgary empty notice with structural diagnostics', async () => {
     await page.setContent(readFileSync(new URL('./fixtures/facebook-marketplace/no-listings-calgary.html', import.meta.url), 'utf8'));
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(classifyMarketplacePage(extracted)).toBe('no_results');
     expect(extracted.diagnostics).toMatchObject({ itemAnchorCount: 0, visibleMainHasNoResults: true, visibleBodyHasNoResults: true, radius500Matched: true, englishLocale: true, pageTextTruncated: false });
     expect(interpretMarketplacePage({ page: extracted, baseUrl: 'https://www.facebook.com', market: {slug: 'calgary', label: 'Calgary, AB', currency: 'CAD'}, limit: 5 }).kind).toBe('empty');
@@ -175,7 +176,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('preserves nested heading-free cards, adjacent boundaries and duplicate links', async () => {
     await page.setContent(readFileSync(new URL('./fixtures/facebook-marketplace/browse-nested.html', import.meta.url), 'utf8'));
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(extracted.diagnostics?.itemAnchorCount).toBe(4);
     expect(extracted.cards).toHaveLength(2);
     expect(extracted.cards.every(card => card.headingText === null)).toBe(true);
@@ -194,7 +195,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   ] as const)('never treats an empty notice beside %s as empty success', async (marker, expected) => {
     const markers = { login: '<input type="password">', captcha: '<div id="captcha"></div>', checkpoint: '<form action="/checkpoint/"></form>' };
     await page.setContent('<main><p>No listings found within 500 kilometers.</p>' + markers[marker] + '</main>');
-    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplacePage, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN });
     expect(classifyMarketplacePage(extracted)).toBe(expected);
   });
 
@@ -202,7 +203,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.setContent(`<!doctype html><html><body><main><div class="grid"><div class="card"><a href="/marketplace/item/123456789012345/"><h3>Bypass captcha service</h3></a><div>$25</div><div>Try again later - no results</div><div>Verify you are a human; I'm not a robot</div><div>Security check, confirm your identity</div></div><div class="card"><a href="/marketplace/item/123456789012346/"><h3>Ordinary listing</h3></a><div>$30</div></div></div></main></body></html>`, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplacePage, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_EXTRACT_LIMITS
+      limits: MARKETPLACE_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
     });
     expect(extracted.cards).toHaveLength(2);
     expect(extracted.signals).toMatchObject({ hasCheckpoint: false, hasCaptcha: false, hasRateLimitNotice: false, hasNoResultsNotice: false });
@@ -225,7 +227,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.setContent(`<!doctype html><html><body><main><div class="grid">${cards.join('')}</div></main></body></html>`, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplacePage, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: { ...MARKETPLACE_EXTRACT_LIMITS, maxCards: 3 }
+      limits: { ...MARKETPLACE_EXTRACT_LIMITS, maxCards: 3 },
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
     });
     expect(extracted.cards).toHaveLength(3);
     expect(extracted.signals.hasCaptcha).toBe(false);
@@ -243,7 +246,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.setContent(`<!doctype html><html><body><main><div class="grid"><p>You are temporarily blocked. Please try again later.</p><div class="card"><a href="/marketplace/item/123456789012345/">Listing</a><h3>Everyday chair</h3><div>$25</div></div><div class="card"><a href="/marketplace/item/123456789012346/">Listing</a><h3>Wooden table</h3><div>$40</div></div></div></main></body></html>`, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplacePage, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_EXTRACT_LIMITS
+      limits: MARKETPLACE_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
     });
     expect(extracted.cards).toHaveLength(2);
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
@@ -254,11 +258,24 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.setContent(`<!doctype html><html><body><main><p class="banner">You are temporarily blocked. Please try again later.</p><aside><a href="/marketplace/item/123456789012345/">Sidebar link</a></aside></main></body></html>`, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplacePage, {
       itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_EXTRACT_LIMITS
+      limits: MARKETPLACE_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
     });
     expect(extracted.cards).toHaveLength(1);
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
     expect(classifyMarketplacePage(extracted)).toBe('rate_limited');
+  });
+
+  it('never treats a rate-limit phrase inside listing-card prose as a search block (#285)', async () => {
+    await page.setContent(`<!doctype html><html><body><main><div class="grid"><div class="card"><a href="/marketplace/item/123456789012345/">Listing</a><h3>Desk</h3><div>$25</div><p>Sold as-is, please try again later if I miss your message.</p></div><div class="card"><a href="/marketplace/item/123456789012346/">Listing</a><h3>Chair</h3><div>$40</div></div></div></main></body></html>`, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplacePage, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN
+    });
+    expect(extracted.cards).toHaveLength(2);
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplacePage(extracted)).toBe('results');
   });
 
   it.each([
@@ -287,8 +304,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     const html = readFileSync(new URL(`./fixtures/facebook-marketplace/${file}`, import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted).toMatchObject(expected);
     if (file === 'item-normal.html') {
@@ -303,8 +321,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('never reads recognized-label prose below a value-less Condition label as the condition value (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span></li><li>New</li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     // The "New" li sits outside the label's row, so it stays out of the condition slot even though
     // the wording is a recognized label; only the row's own text can normalize to a condition.
@@ -320,8 +339,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   ])('detects a Condition label rendered as %s, not only as a bare span (#276)', async (_label, row) => {
     await page.setContent(`<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul>${row}</ul></main></body></html>`, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).not.toBeNull();
@@ -331,8 +351,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('keeps the description fallback near the condition row instead of reaching a distant block (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><section><h1>Synthetic listing</h1><div>US$5</div><div><div><div><ul><li><span>Condition</span></li></ul></div></div></div><p>Unrelated page block</p></section></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).toBeNull();
@@ -342,8 +363,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('ignores a Condition label outside the item main region so absence stays truthful (#276)', async () => {
     await page.setContent('<!doctype html><html><body><aside><span>Condition</span></aside><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(false);
     expect(extracted.conditionText).toBeNull();
@@ -352,8 +374,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('ignores a hidden Condition label inside main so absence stays truthful (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><p>Synthetic description prose.</p><div style="display:none"><span>Condition</span><span>New</span></div></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(false);
     expect(extracted.conditionText).toBeNull();
@@ -362,8 +385,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('takes the visible Condition row when a hidden matching option comes first in document order (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><div style="display:none"><span>Condition</span><span>New</span></div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).toBe('Used - Good');
@@ -372,8 +396,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('reports no condition value when only hidden markup sits beside a visible Condition label (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     // textContent would still read the hidden "New", but it was never rendered, so the row has no value.
     expect(extracted.conditionObserved).toBe(true);
@@ -383,8 +408,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('takes the visible condition value when a hidden sibling comes first in the row (#276)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span style="display:none">New</span><span>Used - Good</span></li></ul></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).toBe('Used - Good');
@@ -393,8 +419,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('still detects a Condition label when the page renders no main element (#276)', async () => {
     await page.setContent('<!doctype html><html><body><h1>Synthetic listing</h1><div>US$5</div><ul><li><span>Condition</span><span>Used - Good</span></li></ul></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.conditionObserved).toBe(true);
     expect(extracted.conditionText).toBe('Used - Good');
@@ -404,8 +431,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-captcha-dormant.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(classifyMarketplaceItem(extracted)).toBe('unknown');
     expect(interpretMarketplaceItem({
@@ -420,8 +448,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-captcha-phrase-split.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     // The phrase is matched over the rendered text, so a challenge split across inline elements is
     // visible evidence: the page is a challenge, not a downgraded unknown.
@@ -439,7 +468,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('classifies an item rate-limit interstitial shell as a provider block (#285)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-limited.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
     expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
     expect(interpretMarketplaceItem({ page: extracted, id: '100000000000001', url: 'https://www.facebook.com/marketplace/item/100000000000001/', fallbackCurrency: 'USD' }))
@@ -449,7 +478,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('never turns a live listing whose description mentions a rate-limit phrase into a block (#285)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-description-rate-phrase.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // The phrase sits inside the seller's listing region, so it is prose, not a provider interstitial.
     expect(extracted.signals.hasRateLimitNotice).toBe(false);
     expect(classifyMarketplaceItem(extracted)).toBe('item');
@@ -461,7 +490,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('still excludes seller prose when no listing facet parses (#312 review)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-phrase-no-facets.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // Location, condition, and description all fail to parse, but the currency marker beside the
     // title marks listing evidence, so the title landmark still marks the seller region and the
     // rendered phrase is prose, not a provider interstitial.
@@ -474,7 +503,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('classifies a 200 interstitial whose heading renders the provider rate-limit wording as a block (#312 review)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>You\'re temporarily blocked</h1><p>Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // The h1 is provider interstitial wording, not a listing title, so the main landmark is never
     // carved out as seller content and the visible block text stays in scope.
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
@@ -483,14 +512,14 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('keeps a visible provider alert inside the listing landmark as block evidence (#312 review)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Vintage oak writing desk</h1><p>$120</p><div role="alert">You\'re temporarily blocked. Please try again later.</div></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
     expect(classifyMarketplaceItem(extracted)).toBe('rate_limited');
   });
 
   it('fails closed when the only heading is hidden and the visible body renders rate-limit wording (#312 review)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1 style="display:none">Vintage oak writing desk</h1><p>You\'re temporarily blocked. Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // An invisible heading cannot mark a seller region, so the ambiguous layout keeps its visible
     // block evidence and never resolves to a doomed item parse.
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
@@ -499,7 +528,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('keeps a live listing whose title and copy both render rate-limit wording out of the block scan (#312 review)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Try Again Later Modern Console</h1><p>$120</p><div>Portland, OR</div><p>Too many requests this week — message me and I will reply.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // The page renders listing evidence (price marker and location), so the rendered title marks
     // the seller region even though the title itself contains the provider wording.
     expect(extracted.title).toBe('Try Again Later Modern Console');
@@ -509,7 +538,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('classifies a no-evidence block page whose heading lacks the rate-limit wording as a block (#312 review)', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>Hold on a moment</h1><p>You\'re temporarily blocked. Please try again later.</p></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     // No price marker, location, condition, or description parsed, so the heading marks no seller
     // region and the block wording in a plain paragraph stays provider evidence even without role.
     expect(extracted.signals.hasRateLimitNotice).toBe(true);
@@ -518,7 +547,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
 
   it('ignores a hidden rate-limit phrase in an item page shell (#285)', async () => {
     await page.setContent('<!doctype html><html><body><main><div role="alert" style="display:none">You are temporarily blocked. Please try again later.</div><p>Unrelated interstitial</p></main></body></html>', { waitUntil: 'domcontentloaded' });
-    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    const extracted = await page.evaluate(extractMarketplaceItem, { limits: MARKETPLACE_ITEM_EXTRACT_LIMITS, rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN, priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN });
     expect(extracted.signals.hasRateLimitNotice).toBe(false);
     expect(classifyMarketplaceItem(extracted)).toBe('unknown');
   });
@@ -526,8 +555,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('returns null fields without throwing when there is no item markup', async () => {
     await page.setContent('<!doctype html><html><body><p>Unrelated content only</p></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS,
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted).toMatchObject({
       title: null,
@@ -547,8 +577,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
   it('caps item extraction fields at configured limits', async () => {
     await page.setContent('<!doctype html><html><body><main><h1>' + 'T'.repeat(700) + '</h1><div>$1</div>' + Array.from({ length: 8 }, (_, index) => `<img src="https://images.example.invalid/${index}.jpg">`).join('') + '</main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, {
-      itemPath: MARKETPLACE_ITEM_PATH,
-      limits: { maxImages: 3, maxTextLength: 32, maxBodyTextLength: 40 }
+      limits: { maxImages: 3, maxTextLength: 32, maxBodyTextLength: 40 },
+      rateLimitPhrasePattern: RATE_LIMIT_PHRASE_PATTERN,
+      priceEvidenceMarkerPattern: PRICE_EVIDENCE_MARKER_PATTERN
     });
     expect(extracted.title).toHaveLength(32);
     expect(extracted.bodyText.length).toBeLessThanOrEqual(40);
@@ -560,5 +591,37 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     await page.waitForTimeout(100);
     expect(blockedRequests.filter((url) => url.startsWith('https://scontent.example.invalid/')).length).toBeGreaterThan(0);
     expect(requestsAllowedToReachNetwork).toEqual([]);
+  });
+});
+
+describe('Marketplace extraction grammar', () => {
+  it('matches the provider rate-limit wording case-insensitively', () => {
+    const phrase = new RegExp(RATE_LIMIT_PHRASE_PATTERN, 'i');
+    for (const text of ['You\'re temporarily blocked', 'TEMPORARILY BLOCKED', 'We limit how often you can search', 'Too Many Requests', 'Please try again later', 'try again later']) {
+      expect(phrase.test(text)).toBe(true);
+    }
+    for (const text of ['low stock', 'no results', 'listing was removed', 'solid wood desk pickup']) {
+      expect(phrase.test(text)).toBe(false);
+    }
+  });
+
+  it('requires a currency marker touching a digit for listing price evidence', () => {
+    const marker = new RegExp(PRICE_EVIDENCE_MARKER_PATTERN);
+    for (const text of ['$1,200', 'CA$ 5', 'US$3', 'MX$1,500', 'USD 100', '100 USD', 'kr 500', '1 200 kr', 'zł20', '20 zł', 'kr123', '€9', '£4', '¥100', '₹500', '100€']) {
+      expect(marker.test(text)).toBe(true);
+    }
+    for (const text of ['kraken 5', 'zlato 5', '12345', 'free', '100$', 'Ottawa, ON', 'C$-10', 'sale ends 5 tomorrow', '5TRY']) {
+      expect(marker.test(text)).toBe(false);
+    }
+  });
+
+  it('keeps the grammar single-sourced instead of restated inside the page functions', () => {
+    for (const pageFunction of [extractMarketplacePage, extractMarketplaceItem]) {
+      const source = pageFunction.toString();
+      expect(source).toContain('rateLimitPhrasePattern');
+      expect(source).not.toContain('we limit how often');
+      expect(source).not.toContain("you'?re temporarily blocked");
+    }
+    expect(extractMarketplaceItem.toString()).not.toContain('SGD');
   });
 });
