@@ -458,6 +458,19 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     expect(outcome.kind === 'listing' ? outcome.listing.description : '').toContain('try again later');
   });
 
+  it('still excludes seller prose when no listing facet parses (#312 review)', async () => {
+    const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-rate-phrase-no-facets.html', import.meta.url), 'utf8');
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });
+    // Location, condition, and description all fail to parse, so the title landmark alone marks the
+    // seller region; the rendered phrase is prose, not a provider interstitial.
+    expect(extracted.locationText).toBeNull();
+    expect(extracted.conditionObserved).toBe(false);
+    expect(extracted.descriptionText).toBeNull();
+    expect(extracted.signals.hasRateLimitNotice).toBe(false);
+    expect(classifyMarketplaceItem(extracted)).toBe('item');
+  });
+
   it('ignores a hidden rate-limit phrase in an item page shell (#285)', async () => {
     await page.setContent('<!doctype html><html><body><main><div role="alert" style="display:none">You are temporarily blocked. Please try again later.</div><p>Unrelated interstitial</p></main></body></html>', { waitUntil: 'domcontentloaded' });
     const extracted = await page.evaluate(extractMarketplaceItem, { itemPath: MARKETPLACE_ITEM_PATH, limits: MARKETPLACE_ITEM_EXTRACT_LIMITS });

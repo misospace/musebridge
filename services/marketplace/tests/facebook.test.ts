@@ -17,7 +17,7 @@ import {
 } from '../src/facebook.js';
 import { browserAvailable } from './helpers/browser-availability.js';
 
-type SyntheticMode = 'authenticated' | 'logged-out-shell' | 'login' | 'login-page' | 'checkpoint' | 'captcha' | 'captcha-listing-text' | 'captcha-dormant' | 'ambiguous' | 'slow';
+type SyntheticMode = 'authenticated' | 'logged-out-shell' | 'login' | 'login-page' | 'checkpoint' | 'captcha' | 'captcha-listing-text' | 'captcha-dormant' | 'ambiguous' | 'slow' | 'rate-limited';
 
 type SyntheticServer = {
   server: Server;
@@ -224,6 +224,45 @@ describe.skipIf(!browserAvailable)('CAPTCHA structural extraction', () => {
     });
 });
 
+// These cases drive the probe through the runExclusive seam with a controlled page, so the
+// navigation-429 short-circuit is covered even where Chromium cannot launch.
+describe('Facebook session probe navigation rate limit', () => {
+  it('throws RATE_LIMITED before reading the page and carries a normalized Retry-After (#312 review)', async () => {
+    const manager = createManager();
+    const page = {
+      goto: async () => ({ status: () => 429, headerValue: async () => '7' }),
+      locator: () => {
+        throw new Error('the page must not be read after a navigation 429');
+      }
+    };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    const assess = vi.spyOn(manager, 'assessSession');
+
+    await expect(createProbe(manager).probeSession(new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 7 }
+    });
+    // A rate limit is not a session verdict: the probe only ever clears the stale assessment.
+    expect(assess).not.toHaveBeenCalledWith('session_needs_reauth');
+  });
+
+  it.each([
+    ['invalid', 'later'],
+    ['absent', null]
+  ] as const)('reports the limit with an %s Retry-After and no fabricated hint (#312 review)', async (_label, header) => {
+    const manager = createManager();
+    const page = { goto: async () => ({ status: () => 429, headerValue: async () => header }) };
+    vi.spyOn(manager, 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+
+    const failure = await createProbe(manager).probeSession(new AbortController().signal).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect(failure).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
+    expect((failure as ProviderError).metadata.retry_after).toBeUndefined();
+  });
+});
+
 describe('Facebook session classification', () => {
   it('uses the Messenger decisive condition only for the Messenger surface', () => {
     const messengerSnapshot = baseSnapshot({
@@ -407,6 +446,20 @@ describe.skipIf(!browserAvailable)('Facebook session probe', () => {
 
     expect(result).toEqual({ status: 'session_unknown', outcome: 'ambiguous' });
     expect(manager.getInfo().status).toBe('session_unknown');
+  });
+
+  it('reports a rate-limited probe navigation as RATE_LIMITED with one request (#312 review)', async () => {
+    synthetic.setMode('rate-limited');
+    const manager = createManager();
+    const failure = await createProbe(manager).probeSession(new AbortController().signal).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ProviderError);
+    expect(failure).toMatchObject({ code: 'RATE_LIMITED', metadata: { retry_after: 5 } });
+    expect(manager.getInfo().status).toBe('session_unknown');
+    expect(synthetic.requests.filter((pathname) => pathname === '/marketplace/')).toEqual(['/marketplace/']);
   });
 
   it('clears a stale usable assessment before each probe, including mid-flight', async () => {
@@ -594,6 +647,11 @@ async function startSyntheticServer(): Promise<SyntheticServer> {
     }
     if (pathname === '/marketplace/' && mode === 'logged-out-shell') {
       response.end('<!doctype html><html><body><header><button>Log In</button></header><main><h1>Marketplace</h1><a href="/marketplace/category/1">Cars</a><p>Log in to continue</p></main></body></html>');
+      return;
+    }
+    if (pathname === '/marketplace/' && mode === 'rate-limited') {
+      response.writeHead(429, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '5' });
+      response.end('');
       return;
     }
     response.end('<!doctype html><html><body><header><div aria-label="Your account"></div></header><main><h1>Marketplace</h1><a href="/marketplace/category/1">Cars</a></main></body></html>');

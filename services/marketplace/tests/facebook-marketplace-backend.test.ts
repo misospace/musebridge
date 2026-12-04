@@ -389,6 +389,22 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     expect(evaluate).not.toHaveBeenCalled();
   });
 
+  it('surfaces a probe navigation rate limit as RATE_LIMITED without touching the session or gate (#312 review)', async () => {
+    const { backend, browser } = createBackend();
+    vi.spyOn(backend['probe'], 'probeSession').mockRejectedValue(
+      new ProviderError('RATE_LIMITED', 'Facebook Marketplace temporarily limited this request.', { retry_after: 4 })
+    );
+    const runExclusive = vi.spyOn(browser, 'runExclusive');
+    const assess = vi.spyOn(browser, 'assessSession');
+    const challenge = vi.spyOn(backend.loginGate, 'recordChallenge');
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 4 }
+    });
+    expect(runExclusive).not.toHaveBeenCalled();
+    expect(assess).not.toHaveBeenCalled();
+    expect(challenge).not.toHaveBeenCalled();
+  });
+
   it('treats a null navigation response as no status and proceeds to extraction (#285)', async () => {
     const { backend } = createBackend();
     const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/?query=bike`, signals: signals({ hasNoResultsNotice: true }), cards: [] };

@@ -599,13 +599,13 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     return false;
   };
   // Rate-limit signals are attributed to provider chrome, never to the listing's own prose. Mirror
-  // the search extractor's card-prose boundary: when the page renders a listing (its title sits in a
-  // landmark that also carries a location, condition, or description), that content region is
-  // excluded from the scan, so seller copy such as "try again later" or "too many requests" in a
-  // description can never turn a live listing into a block. A rate-limit interstitial renders no
-  // listing, so its whole visible body stays in scope. Only visibly rendered text is considered, so
-  // dormant or hidden markup cannot fabricate a limit.
-  const sellerContentRoot = heading && (locationText || descriptionText || conditionText || conditionObserved)
+  // the search extractor's card-prose boundary: a rendered listing title marks the listing content
+  // region, and the landmark carrying it is excluded from the scan even when the location,
+  // condition, and description fields all fail to parse, so seller copy such as "try again later"
+  // or "too many requests" can never turn a live listing into a block. A rate-limit interstitial
+  // renders no listing title, so its whole visible body stays in scope. Only visibly rendered text
+  // is considered, so dormant or hidden markup cannot fabricate a limit.
+  const sellerContentRoot = heading
     ? heading.closest('main, section, article, [role="main"]') ?? heading.parentElement
     : null;
   const providerTextParts: string[] = [];

@@ -30,13 +30,11 @@ import {
   resolveMarketplaceItemInput,
   type FacebookMarket
 } from './facebook-marketplace-url.js';
-import { assertFacebookOrigin, FacebookSessionProbe } from './facebook.js';
+import { assertFacebookOrigin, assertNavigationNotRateLimited, FacebookSessionProbe } from './facebook.js';
 import { FacebookCredentialLogin } from './facebook-login.js';
 import { FacebookLoginCircuitBreaker, type FacebookLoginScope } from './facebook-login-circuit-breaker.js';
 import { FacebookCredentialRecovery } from './facebook-credential-recovery.js';
-import { normalizeRetryAfterHeader } from './retry-after.js';
 import { validateTimeout } from './timeout.js';
-import type { Response as NavigationResponse } from 'playwright';
 
 /**
  * The scope this backend owns in the shared account-level login gate. The Marketplace profile is
@@ -50,25 +48,6 @@ const LOGIN_SCOPE: FacebookLoginScope = 'marketplace';
 // a rendered interstitial.
 const RATE_LIMITED_SEARCH_MESSAGE = 'Facebook Marketplace temporarily limited this search.';
 const RATE_LIMITED_FETCH_MESSAGE = 'Facebook Marketplace temporarily limited this request.';
-
-/**
- * Fail closed on a main-navigation HTTP 429 before any DOM extraction or settle polling. The
- * navigation response is the trusted top-level document, so its status classifies rate limiting
- * regardless of the body (empty, localized, or a layout we would otherwise parse). A valid
- * `Retry-After` becomes normalized metadata; an absent, invalid, or unreadable one carries no hint,
- * and the rate limit is still reported. A null response means the navigation produced no response
- * object at all — that is not a status, so no code is fabricated and the existing path continues.
- */
-async function assertNavigationNotRateLimited(response: NavigationResponse | null, message: string): Promise<void> {
-  if (!response || response.status() !== 429) return;
-  let retryAfter: number | undefined;
-  try {
-    retryAfter = normalizeRetryAfterHeader(await response.headerValue('retry-after'));
-  } catch {
-    retryAfter = undefined;
-  }
-  throw new ProviderError('RATE_LIMITED', message, retryAfter === undefined ? {} : { retry_after: retryAfter });
-}
 
 export interface FacebookMarketplaceBackendOptions {
   browser: BrowserSessionManager;
