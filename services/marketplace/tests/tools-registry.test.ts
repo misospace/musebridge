@@ -104,6 +104,7 @@ describe('tool registry declaration', () => {
       'consumer_threads_list',
       'consumer_threads_search',
       'marketplace_saved_listings',
+      'marketplace_seller_info',
       'messenger_meta_thread_backfill',
       'messenger_meta_thread_read',
       'messenger_meta_threads_list',
