@@ -1,7 +1,7 @@
 import { facebookMarketsFilePath, loadFacebookMarkets } from './market-config.js';
 import { createMarketplaceService, installShutdownHandlers, listen } from './service.js';
 
-export { FixtureBackend, ProviderError, SurfaceDisabledError, type ConversationBackend, type ConversationBackfillPage, type EventsBackend, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend, type ThreadsMentionPage } from './backend.js';
+export { FixtureBackend, ProviderError, SurfaceDisabledError, type ConversationBackend, type ConversationBackfillPage, type EventsBackend, type MautrixMetaBackend, type MarketplaceBackend, type MarketplaceSearchPage, type ShoppingBackend, type ThreadsBackend, type ThreadsMentionPage } from './backend.js';
 export { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 export { TicketmasterEventsBackend } from './ticketmaster-backend.js';
 export { ThreadsClient, ThreadsHttpError, type ThreadsClientOptions, type ThreadsMentionsListOptions, type ThreadsPostsListOptions } from './threads.js';

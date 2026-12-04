@@ -26,6 +26,7 @@ import {
   type ConsumerMenuCoverage,
   type ConversationBackfillCoverage,
   type Listing,
+  type MarketplaceSearchCoverage,
   type ConversationMessage,
   type ConversationThread,
   type ConversationThreadMessages,
@@ -58,9 +59,22 @@ export interface SavedListingsPage {
   coverage: SavedListingsCoverage;
 }
 
+// Listing coverage (#277). A search page carries the truthful observed-window scope, the observed
+// card count, a truncation flag, and a provider-exhaustion claim. `completeness` is `unknown` for a
+// non-empty window because a single rendered page never proves the provider has no more results;
+// only a recognized no-results page may claim `provider_confirmed`. The full semantics and the
+// `truncated` rule live in `marketplaceSearchCoverageSchema` in `domain.ts`.
+export interface MarketplaceSearchPage {
+  listings: Listing[];
+  coverage: MarketplaceSearchCoverage;
+}
+
 export interface MarketplaceBackend {
   readonly name: string;
-  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
+  // A backend returns the coverage-carrying page, or, if it predates the #277 page contract, a bare
+  // listing array. A bare array reports no coverage: the tool omits `coverage` rather than
+  // fabricating a scope, count, or exhaustion claim the host backend cannot substantiate.
+  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<MarketplaceSearchPage | Listing[]> | MarketplaceSearchPage | Listing[];
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> | Listing | null;
   // Saved-listing read path. Optional on purpose: a backend without a validated saved-listings
   // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
@@ -240,17 +254,33 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
 
   constructor(private readonly listings: readonly Listing[] = FIXTURE_LISTINGS) {}
 
-  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): Listing[] {
+  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
-    return this.listings.filter((listing) => {
+    const matching = this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
       const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
       const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
       return matchesText && matchesLocation && matchesMin && matchesMax;
-    }).slice(0, input.limit);
+    });
+
+    // The fixture holds its whole synthetic catalog, so its coverage is grounded by construction.
+    // `observed_cards` is the full match set it examined; `truncated` is exactly the rows the
+    // caller's limit left out; `completeness` is `provider_confirmed` only when the window returned
+    // the entire match set (a zero-match set is a confirmed exhaustion), never when rows were cut.
+    const listings = matching.slice(0, input.limit);
+    const truncated = matching.length > listings.length;
+    return {
+      listings,
+      coverage: {
+        scope: 'observed_window',
+        observed_cards: matching.length,
+        truncated,
+        completeness: truncated ? 'unknown' : 'provider_confirmed'
+      }
+    };
   }
 
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, _signal: AbortSignal): Listing | null {

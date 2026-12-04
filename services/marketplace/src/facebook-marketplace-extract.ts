@@ -41,6 +41,12 @@ export interface ExtractedMarketplacePage {
   url: string;
   signals: ExtractedMarketplaceSignals;
   cards: ExtractedListingCard[];
+  /**
+   * The number of deduplicated listing card roots the scan observed, before the `maxCards` cap
+   * sliced `cards`. When it exceeds `cards.length`, the scan cap dropped listing cards, which the
+   * search coverage reports as truncation (#277). A count only — never card content.
+   */
+  observedCardRoots?: number;
   /** Structural evidence only; never provider text, attributes, or identifiers. */
   diagnostics?: MarketplaceExtractionDiagnostics;
 }
@@ -361,7 +367,7 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
     englishLocale: /^en(?:-|$)/i.test(document.documentElement.lang),
     radius500Matched: /within 500 kilometers/i.test(visibleBody)
   };
-  return { url: location.href.slice(0, 2048), signals, cards, diagnostics };
+  return { url: location.href.slice(0, 2048), signals, cards, observedCardRoots: cardRoots.length, diagnostics };
 }
 
 export const MARKETPLACE_ITEM_EXTRACT_LIMITS = {

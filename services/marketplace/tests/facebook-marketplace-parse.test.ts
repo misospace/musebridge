@@ -9,6 +9,7 @@ import {
   parseMarketplacePage,
   parseMarketplacePrice,
   type MarketplacePageKind,
+  type MarketplaceSearchOutcome,
   type ParseMarketplaceInput
 } from '../src/facebook-marketplace-parse.js';
 import type { ExtractedListingCard, ExtractedMarketplaceItem, ExtractedMarketplacePage } from '../src/facebook-marketplace-extract.js';
@@ -672,5 +673,76 @@ describe('Marketplace outcomes', () => {
     expect(interpretMarketplacePage(input([card()], { page: page([card()], signals) })).kind === 'error'
       ? (interpretMarketplacePage(input([card()], { page: page([card()], signals) })) as { code: string }).code
       : null).toBe(code);
+  });
+});
+
+// Search-window coverage (#277). These drive the pure interpreter, so the exact coverage semantics —
+// truncation sources, provider-confirmation, and the no-fabricated-cursor rule — are proven headless,
+// independent of whether a real browser is available.
+describe('Marketplace search-window coverage (#277)', () => {
+  const validCard = (id: string, priceLine = '$450'): ExtractedListingCard => card({
+    itemHref: `/marketplace/item/${id}/`,
+    headingText: `Item ${id}`,
+    text: `Item ${id}\n${priceLine}\nBrooklyn, NY · 2 mi\nGreat condition`
+  });
+  const coverageOf = (result: MarketplaceSearchOutcome) => {
+    if (result.kind === 'error') throw new Error('expected a coverage-carrying outcome');
+    return result.coverage;
+  };
+
+  it('confirms provider exhaustion only for a recognized no-results page', () => {
+    const empty = interpretMarketplacePage(input([], { page: page([], { hasNoResultsNotice: true }) }));
+    expect(empty.kind).toBe('empty');
+    expect(coverageOf(empty)).toEqual({ scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' });
+  });
+
+  it('keeps an unrecognized page a typed failure with no coverage', () => {
+    expect(interpretMarketplacePage(input([], { page: page([]) }))).toMatchObject({ kind: 'error', code: 'UPSTREAM_ERROR' });
+  });
+
+  it('does not claim completeness merely because fewer than the limit were returned', () => {
+    const cards = [validCard('1234567891'), validCard('1234567892'), validCard('1234567893')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 20 }));
+    expect(result.kind).toBe('listings');
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: false, completeness: 'unknown' });
+  });
+
+  it('reports truncation when a scan cap dropped observed listing cards', () => {
+    const cards = [validCard('1234567891'), validCard('1234567892'), validCard('1234567893')];
+    const result = interpretMarketplacePage(input(cards, { page: { ...page(cards), observedCardRoots: 5 }, limit: 20 }));
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 5, truncated: true, completeness: 'unknown' });
+  });
+
+  it('reports truncation when the output limit dropped valid rows', () => {
+    const cards = [validCard('1234567891'), validCard('1234567892'), validCard('1234567893')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 1 }));
+    expect(result.kind).toBe('listings');
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+  });
+
+  it('reports truncation when deduplication dropped a valid duplicate', () => {
+    const cards = [validCard('1234567891'), validCard('1234567891'), validCard('1234567892')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 20 }));
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+  });
+
+  it('reports truncation when a price filter dropped a structurally valid row', () => {
+    const cards = [validCard('1234567891', '$20'), validCard('1234567892', '$500')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 20, minPrice: 100 }));
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 2, truncated: true, completeness: 'unknown' });
+  });
+
+  it('reports a truncated empty window when every valid card is filtered out', () => {
+    const cards = [validCard('1234567891', '$20'), validCard('1234567892', '$30')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 20, minPrice: 100 }));
+    expect(result.kind).toBe('empty');
+    expect(coverageOf(result)).toEqual({ scope: 'observed_window', observed_cards: 2, truncated: true, completeness: 'unknown' });
+  });
+
+  it('never fabricates a continuation cursor in the coverage object', () => {
+    const cards = [validCard('1234567891')];
+    const result = interpretMarketplacePage(input(cards, { page: page(cards), limit: 20 }));
+    expect(coverageOf(result)).not.toHaveProperty('next_cursor');
+    expect(Object.keys(coverageOf(result)).sort()).toEqual(['completeness', 'observed_cards', 'scope', 'truncated']);
   });
 });
