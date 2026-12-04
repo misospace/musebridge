@@ -1,4 +1,4 @@
-import { listingSchema, type Listing, type ListingCondition, type ProviderErrorCode } from './domain.js';
+import { listingSchema, type Listing, type ListingCondition, type MarketplaceSearchCoverage, type ProviderErrorCode } from './domain.js';
 import type {
   ExtractedListingCard,
   ExtractedMarketplaceItem,
@@ -490,8 +490,8 @@ export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceP
 }
 
 export type MarketplaceSearchOutcome =
-  | { kind: 'listings'; listings: readonly Listing[]; stats: MarketplaceParseStats }
-  | { kind: 'empty'; stats: MarketplaceParseStats }
+  | { kind: 'listings'; listings: readonly Listing[]; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage }
+  | { kind: 'empty'; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage }
   | { kind: 'error'; code: 'LOGIN_REQUIRED' | 'CAPTCHA_REQUIRED' | 'SESSION_INVALID' | 'RATE_LIMITED' | 'UPSTREAM_ERROR'; message: string };
 
 export const MARKETPLACE_ITEM_KINDS = ['item', 'unavailable', 'login', 'checkpoint', 'captcha', 'rate_limited', 'unknown'] as const;
@@ -624,7 +624,12 @@ export function interpretMarketplacePage(input: ParseMarketplaceInput): Marketpl
   if (kind === 'login') return { kind: 'error', code: 'LOGIN_REQUIRED', message: 'Facebook Marketplace requires login.' };
   if (kind === 'rate_limited') return { kind: 'error', code: 'RATE_LIMITED', message: 'Facebook Marketplace temporarily limited this search.' };
   if (kind === 'unknown') return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace search page layout was not recognised.' };
-  if (kind === 'no_results') return { kind: 'empty', stats: emptyStats(input.page.cards.length) };
+  if (kind === 'no_results') {
+    const stats = emptyStats(input.page.cards.length);
+    // A recognized no-results notice is the provider confirming an empty set: the only window that
+    // earns `provider_confirmed`. It rendered no cards, so nothing was truncated and none were hidden.
+    return { kind: 'empty', stats, coverage: searchCoverageOf(input.page, stats, 0, true) };
+  }
 
   const result = parseMarketplacePage(input);
   const parseFailureSkips = (result.stats.skipReasons.missing_item_id ?? 0)
@@ -634,8 +639,30 @@ export function interpretMarketplacePage(input: ParseMarketplaceInput): Marketpl
   if (result.listings.length === 0 && parseFailureSkips > 0) {
     return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace results were present but could not be parsed.' };
   }
-  if (result.listings.length > 0) return { kind: 'listings', ...result };
-  return { kind: 'empty', stats: result.stats };
+  // A rendered-but-filtered/deduped/limit-trimmed window never confirms provider exhaustion: cards
+  // were present and the page exposes no signal that the provider has no further results.
+  const coverage = searchCoverageOf(input.page, result.stats, result.listings.length, false);
+  if (result.listings.length > 0) return { kind: 'listings', ...result, coverage };
+  return { kind: 'empty', stats: result.stats, coverage };
+}
+
+// Truthful search-window coverage (#277), kept pure so the exact semantics are unit-testable without a
+// browser. `observed_cards` is the pre-scan-cap card-root count when the extractor reported one, else
+// the rendered card count. `truncated` is true when a scan/card cap left listing cards unprocessed OR
+// a structurally valid card did not reach the returned window (limit, dedupe, or price filter).
+// `completeness` is `provider_confirmed` only when `noResultsConfirmed` — a recognized provider
+// no-results page — never because the window came back smaller than the limit.
+function searchCoverageOf(page: ExtractedMarketplacePage, stats: MarketplaceParseStats, listings: number, noResultsConfirmed: boolean): MarketplaceSearchCoverage {
+  const renderedCards = page.cards.length;
+  const observedCards = Math.max(page.observedCardRoots ?? renderedCards, renderedCards);
+  const scanCapDropped = observedCards > renderedCards;
+  const droppedValidRows = stats.structurallyValid - listings;
+  return {
+    scope: 'observed_window',
+    observed_cards: observedCards,
+    truncated: scanCapDropped || droppedValidRows > 0,
+    completeness: noResultsConfirmed ? 'provider_confirmed' : 'unknown'
+  };
 }
 
 function emptyStats(cardsSeen: number): MarketplaceParseStats {

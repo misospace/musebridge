@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.14.0';
+export const SCHEMA_VERSION = '1.15.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -291,10 +291,33 @@ export const runtimeFailureSchema = z.object({
   error: runtimeErrorSchema
 }).strict();
 
+// Search-window coverage (#277). A Marketplace search is one bounded observation of the rendered
+// page — no scrolling, no pagination — so the result must say what it actually covers rather than
+// presenting an unqualified list. `scope: 'observed_window'` is that statement: the listing is the
+// rendered window, not the provider's whole inventory. `observed_cards` counts the listing cards the
+// observation saw (before any scan cap dropped them). `truncated` is true when the window withheld
+// rows it could have surfaced — a local scan/card cap that dropped observed cards, or a limit /
+// dedupe / price filter that dropped a structurally valid card — and false only when nothing
+// qualified was left behind. `completeness` answers a different question than `truncated`:
+// `provider_confirmed` is claimed only when the provider itself confirmed the set was exhausted
+// (a recognized no-results page), never merely because fewer than `limit` listings were returned;
+// any other window is `unknown`, because a bounded page carries no evidence that no further results
+// exist. This is additive (schema 1.14.0): a backend that predates it returns a bare listing array
+// and the tool omits `coverage` rather than fabricating a claim the backend never made.
+export const marketplaceSearchCoverageSchema = z.object({
+  scope: z.literal('observed_window'),
+  observed_cards: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  completeness: z.enum(['unknown', 'provider_confirmed'])
+}).strict();
+
+export type MarketplaceSearchCoverage = z.infer<typeof marketplaceSearchCoverageSchema>;
+
 export const searchSuccessSchema = z.object({
   ok: z.literal(true),
   backend: backendNameSchema,
-  listings: z.array(listingSchema).max(20)
+  listings: z.array(listingSchema).max(20),
+  coverage: marketplaceSearchCoverageSchema.optional()
 }).strict();
 
 export const fetchSuccessSchema = z.object({

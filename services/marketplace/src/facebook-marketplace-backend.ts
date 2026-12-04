@@ -6,7 +6,7 @@ import {
   searchInputSchema,
   type Listing,
 } from './domain.js';
-import { ProviderError, type MarketplaceBackend } from './backend.js';
+import { ProviderError, type MarketplaceBackend, type MarketplaceSearchPage } from './backend.js';
 import {
   extractMarketplaceItem,
   extractMarketplacePage,
@@ -126,7 +126,7 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     return this.credentialRecovery.close();
   }
 
-  async search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> {
+  async search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<MarketplaceSearchPage> {
     if (signal.aborted) throw signal.reason ?? new Error('Browser operation aborted');
 
     const resolution = resolveFacebookMarket(input.location, this.markets);
@@ -208,8 +208,9 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     }
     // Structural parse evidence for the search (#182): counts only, never card text or prices.
     this.logger.error('Facebook Marketplace search parse diagnostics:', marketplaceSearchParseDiagnostic(outcome.stats));
-    if (outcome.kind === 'empty') return [];
-    return [...outcome.listings];
+    // Coverage is composed by the pure interpreter (`searchCoverageOf`), unit-tested without a browser.
+    // `outcome` is already narrowed to listings-or-empty (the error branch threw above).
+    return { listings: outcome.kind === 'listings' ? [...outcome.listings] : [], coverage: outcome.coverage };
   }
 
   async fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> {

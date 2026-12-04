@@ -68,10 +68,12 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
   it('searches using canonical loopback URLs and applies the result limit', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput({ limit: 1 }), new AbortController().signal);
+    const page = await backend.search(searchInput({ limit: 1 }), new AbortController().signal);
 
-    expect(listings).toHaveLength(1);
-    expect(listings[0]).toMatchObject({
+    expect(page.listings).toHaveLength(1);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
+    expect(page.listings[0]).toMatchObject({
       id: '100000000000001',
       url: `${synthetic.origin}/marketplace/item/100000000000001/`,
       title: 'Trek Marlin 5 mountain bike',
@@ -147,17 +149,20 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
     await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
   });
 
-  it('returns an empty list for a recognized no-results page', async () => {
+  it('returns a provider-confirmed empty window for a recognized no-results page', async () => {
     synthetic.configure('results-normal.html', 'no-results.html');
     const { backend } = createBackend();
-    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toEqual([]);
+    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toEqual({
+      listings: [],
+      coverage: { scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' }
+    });
   });
 
   it('waits for the exact empty notice after DOMContentLoaded without logging content', async () => {
     synthetic.configure('results-normal.html', 'no-listings-delayed.html');
     const logger = { error: vi.fn() };
     const { backend } = createBackend({ settleTimeoutMs: 1_000, logger });
-    await expect(backend.search(searchInput({ query: 'sensitive-query' }), new AbortController().signal)).resolves.toEqual([]);
+    await expect(backend.search(searchInput({ query: 'sensitive-query' }), new AbortController().signal)).resolves.toEqual({ listings: [], coverage: { scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' } });
     expect(logger.error).toHaveBeenCalledTimes(2);
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search diagnostics:', expect.objectContaining({firstKind: 'unknown', finalKind: 'no_results', samples: expect.any(Number), hasNoResultsNotice: true, itemAnchorCount: 0, sameOrigin: true, samePath: true, queryMatches: true, settleExpired: false}));
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search parse diagnostics:', expect.objectContaining({cardsSeen: 0, structurallyValid: 0, ambiguousPrices: 0, cardPriceTokens: []}));
@@ -182,33 +187,41 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
 
     synthetic.configure('results-normal.html', 'results-malformed.html');
     const { backend: mixedBackend } = createBackend();
-    const listings = await mixedBackend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id }) => id)).toEqual(['100000000000022', '100000000000023']);
+    const page = await mixedBackend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id }) => id)).toEqual(['100000000000022', '100000000000023']);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('deduplicates cards with the same canonical item id', async () => {
     synthetic.configure('results-normal.html', 'results-duplicate.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id }) => id)).toEqual(['100000000000020', '100000000000021']);
+    const page = await backend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id }) => id)).toEqual(['100000000000020', '100000000000021']);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('applies price bounds and excludes listings with a null price', async () => {
     synthetic.configure('results-normal.html', 'results-missing-price.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput({ min_price: 100, max_price: 200 }), new AbortController().signal);
-    expect(listings.map(({ id, price }) => ({ id, price }))).toEqual([{ id: '100000000000014', price: 175 }]);
+    const page = await backend.search(searchInput({ min_price: 100, max_price: 200 }), new AbortController().signal);
+    expect(page.listings.map(({ id, price }) => ({ id, price }))).toEqual([{ id: '100000000000014', price: 175 }]);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('reports conflicting card prices as null and counts the ambiguity (#182)', async () => {
     synthetic.configure('results-normal.html', 'results-ambiguous-price.html');
     const logger = { error: vi.fn() };
     const { backend } = createBackend({ logger });
-    const listings = await backend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id, price }) => ({ id, price }))).toEqual([
+    const page = await backend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id, price }) => ({ id, price }))).toEqual([
       { id: '100000000000024', price: null },
       { id: '100000000000025', price: 180 }
     ]);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search parse diagnostics:', expect.objectContaining({
       cardsSeen: 2,
       structurallyValid: 2,

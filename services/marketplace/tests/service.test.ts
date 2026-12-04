@@ -327,7 +327,7 @@ describe('fixture MCP service', () => {
       'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
-      'Search marketplace listings.',
+      'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned.',
       'Fetch one marketplace listing by ID or canonical URL. Does not fetch remote URLs.',
       'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, coverage says whether the provider set was exhausted, and a saved bookmark whose record cannot be read is named in unavailable_ids instead of vanishing. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
       'Look up bounded seller reputation for one marketplace listing by ID or canonical URL: rating on a pinned 0-5 scale, rating count, and feedback attributes, all attributed to that listing\'s own seller. Read-only and data-minimized: nulls distinguish unobserved from verified-empty, and there is no profile URL, contact field, people search, or inferred trust score. Registered only when the configured backend implements a validated seller-reputation read path; a caller-supplied URL is resolved to its item id and never fetched from the supplied origin.',
@@ -1024,7 +1024,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.14.0',
+      schema_version: '1.15.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1158,9 +1158,11 @@ describe('fixture MCP service', () => {
     const customFetch = structured(await customClient.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
     const customStatus = structured(await customClient.callTool({ name: 'marketplace_status', arguments: {} }));
     expect(customSearch.backend).toBe('consumer-test');
+    // A bare-array host backend predates #277: the result omits coverage rather than fabricating a claim.
+    expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.14.0');
+    expect(customStatus.schema_version).toBe('1.15.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1185,6 +1187,33 @@ describe('fixture MCP service', () => {
     expect(crossBoundary.listings).toEqual([]);
     const sameField = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'road bike', location: 'portland' } }));
     expect(sameField.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-bike-001']);
+  });
+
+  it('reports grounded search-window coverage on fixture searches (#277)', async () => {
+    const client = await connectClient();
+    // A non-empty window is never provider-confirmed, even when the limit cut nothing: the fixture
+    // holds its set in full, but the contract reserves `provider_confirmed` for a confirmed no-results.
+    const fullWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland' } }));
+    expect(fullWindow.listings).toHaveLength(3);
+    expect(fullWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: false, completeness: 'unknown' });
+    const truncatedWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', limit: 1 } }));
+    expect(truncatedWindow.listings).toHaveLength(1);
+    expect(truncatedWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+    const singleMatch = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'sofa', location: 'eugene' } }));
+    expect(singleMatch.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: false, completeness: 'unknown' });
+    // A price bound that drops text/location matches is withheld rows: they stay counted in
+    // `observed_cards` and the window reports `truncated: true` with `unknown` completeness.
+    const priceDropped = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', max_price: 100 } }));
+    expect(priceDropped.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-lamp-004']);
+    expect(priceDropped.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+    const priceEmptied = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'camera', location: 'portland', min_price: 0 } }));
+    expect(priceEmptied.listings).toEqual([]);
+    expect(priceEmptied.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: true, completeness: 'unknown' });
+    // A window that observed zero cards is the fixture's recognized no-results page: the only fixture
+    // window that confirms exhaustion.
+    const exhaustiveEmpty = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'helicopter', location: 'portland' } }));
+    expect(exhaustiveEmpty.listings).toEqual([]);
+    expect(exhaustiveEmpty.coverage).toEqual({ scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' });
   });
 
   it('fetches by ID and canonical URL without visiting remote URLs', async () => {
@@ -1414,7 +1443,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.14.0');
+    expect(structured(third).schema_version).toBe('1.15.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {
