@@ -1199,8 +1199,17 @@ describe('fixture MCP service', () => {
     expect(truncatedWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
     const singleMatch = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'sofa', location: 'eugene' } }));
     expect(singleMatch.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: false, completeness: 'unknown' });
-    // A zero-match set is the fixture's recognized no-results page: the only fixture window that confirms exhaustion.
-    const exhaustiveEmpty = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'camera', location: 'portland', min_price: 0 } }));
+    // A price bound that drops text/location matches is withheld rows: they stay counted in
+    // `observed_cards` and the window reports `truncated: true` with `unknown` completeness.
+    const priceDropped = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', max_price: 100 } }));
+    expect(priceDropped.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-lamp-004']);
+    expect(priceDropped.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+    const priceEmptied = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'camera', location: 'portland', min_price: 0 } }));
+    expect(priceEmptied.listings).toEqual([]);
+    expect(priceEmptied.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: true, completeness: 'unknown' });
+    // A window that observed zero cards is the fixture's recognized no-results page: the only fixture
+    // window that confirms exhaustion.
+    const exhaustiveEmpty = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'helicopter', location: 'portland' } }));
     expect(exhaustiveEmpty.listings).toEqual([]);
     expect(exhaustiveEmpty.coverage).toEqual({ scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' });
   });

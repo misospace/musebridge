@@ -258,28 +258,35 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
-    const matching = this.listings.filter((listing) => {
+    // The observation is the text/location search itself; the caller's price bounds are applied
+    // afterwards, like the browser path where a price filter drops already-valid cards. So
+    // `observed_cards` counts every text/location match and `truncated` covers both price-bound
+    // and limit drops — a set emptied by the price filter is a truncated window, never a
+    // provider-confirmed no-results.
+    const observed = this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
-      const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
-      const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
-      return matchesText && matchesLocation && matchesMin && matchesMax;
+      return matchesText && matchesLocation;
     });
 
-    // The fixture holds its whole synthetic catalog, so `observed_cards` is the full match set it
-    // examined and `truncated` is exactly the rows the caller's limit left out. `completeness` keeps
-    // the public rule: any non-empty window is `unknown` — holding the set in full is not the
-    // provider signal the contract requires — and only a zero-match set, the fixture's recognized
-    // no-results equivalent, claims `provider_confirmed`.
+    const matching = observed.filter((listing) => {
+      const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
+      const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
+      return matchesMin && matchesMax;
+    });
+
+    // `completeness` keeps the public rule: any non-empty window is `unknown` — holding the set in
+    // full is not the provider signal the contract requires — and only a window that observed zero
+    // cards, the fixture's recognized no-results equivalent, claims `provider_confirmed`.
     const listings = matching.slice(0, input.limit);
-    const truncated = matching.length > listings.length;
+    const truncated = observed.length > listings.length;
     return {
       listings,
       coverage: {
         scope: 'observed_window',
-        observed_cards: matching.length,
+        observed_cards: observed.length,
         truncated,
-        completeness: matching.length === 0 ? 'provider_confirmed' : 'unknown'
+        completeness: observed.length === 0 ? 'provider_confirmed' : 'unknown'
       }
     };
   }
