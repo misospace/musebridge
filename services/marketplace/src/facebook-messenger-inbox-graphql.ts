@@ -162,17 +162,7 @@ function requestFieldsFromBody(body: string | null | undefined): RequestFields {
   }
 
   try {
-    const params = new URLSearchParams(body);
-    const operationName = params.get('operationName') ?? params.get('fb_api_req_friendly_name') ?? undefined;
-    const rawVariables = params.get('variables');
-    if (rawVariables === null) return { operationName, variablesSpecified: false, variablesMalformed: false };
-    const variables = parseVariables(rawVariables);
-    return {
-      operationName,
-      variables: variables.variables,
-      variablesSpecified: true,
-      variablesMalformed: variables.malformed
-    };
+    return requestFieldsFromParams(new URLSearchParams(body));
   } catch {
     return { variablesSpecified: false, variablesMalformed: false };
   }
@@ -181,20 +171,25 @@ function requestFieldsFromBody(body: string | null | undefined): RequestFields {
 function requestFieldsFromUrl(url: string | undefined): RequestFields {
   if (typeof url !== 'string') return { variablesSpecified: false, variablesMalformed: false };
   try {
-    const params = new URL(url).searchParams;
-    const operationName = params.get('operationName') ?? params.get('fb_api_req_friendly_name') ?? undefined;
-    const rawVariables = params.get('variables');
-    if (rawVariables === null) return { operationName, variablesSpecified: false, variablesMalformed: false };
-    const variables = parseVariables(rawVariables);
-    return {
-      operationName,
-      variables: variables.variables,
-      variablesSpecified: true,
-      variablesMalformed: variables.malformed
-    };
+    return requestFieldsFromParams(new URL(url).searchParams);
   } catch {
     return { variablesSpecified: false, variablesMalformed: false };
   }
+}
+
+// The operation name and variables envelope shared by both form-encoded request bodies and
+// query-string request URLs: same parameter names, same parsing rules.
+function requestFieldsFromParams(params: URLSearchParams): RequestFields {
+  const operationName = params.get('operationName') ?? params.get('fb_api_req_friendly_name') ?? undefined;
+  const rawVariables = params.get('variables');
+  if (rawVariables === null) return { operationName, variablesSpecified: false, variablesMalformed: false };
+  const variables = parseVariables(rawVariables);
+  return {
+    operationName,
+    variables: variables.variables,
+    variablesSpecified: true,
+    variablesMalformed: variables.malformed
+  };
 }
 
 /**

@@ -86,14 +86,16 @@ export function extractConsumerMenuPage(options: ExtractConsumerMenuOptions): Ex
     }
     return true;
   };
-  const captchaEvidenceVisible = (): boolean => {
-    for (const element of document.querySelectorAll('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]')) {
-      if (isVisiblyRendered(element)) return true;
-    }
-    const challengePhrase = /captcha|i'?m\s+not\s+a\s+robot|verify\s+you\s+are\s+a\s+human/gi;
+  // Whether `pattern` matches anywhere in `root`'s rendered text. The phrase is matched over
+  // the subtree's text in document order rather than one text node at a time, so a phrase
+  // split across inline elements ("I'm not" + "a robot") still matches; each stream part keeps
+  // the element that renders it, and a match is evidence only when every part it covers is
+  // visibly rendered (`isVisiblyRendered`). Content that is not rendered (script/style/etc.)
+  // breaks the stream, so text around it is never read as one phrase.
+  const renderedMatchInStream = (root: Element, pattern: RegExp): boolean => {
     const parts: { start: number; end: number; element: Element }[] = [];
     let stream = '';
-    const walker = document.createTreeWalker(document.body ?? document.documentElement, 4);
+    const walker = document.createTreeWalker(root, 4);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
       if (!parent) continue;
@@ -107,7 +109,7 @@ export function extractConsumerMenuPage(options: ExtractConsumerMenuOptions): Ex
       parts.push({ start: stream.length, end: stream.length + value.length, element: parent });
       stream += value;
     }
-    let match = challengePhrase.exec(stream);
+    let match = pattern.exec(stream);
     let cursor = 0;
     while (match !== null) {
       const start = match.index;
@@ -132,10 +134,17 @@ export function extractConsumerMenuPage(options: ExtractConsumerMenuOptions): Ex
         }
       }
       if (covered > 0 && rendered) return true;
-      if (match[0].length === 0) challengePhrase.lastIndex += 1;
-      match = challengePhrase.exec(stream);
+      if (match[0].length === 0) pattern.lastIndex += 1;
+      match = pattern.exec(stream);
     }
     return false;
+  };
+  const captchaEvidenceVisible = (): boolean => {
+    for (const element of document.querySelectorAll('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]')) {
+      if (isVisiblyRendered(element)) return true;
+    }
+    const challengePhrase = /captcha|i'?m\s+not\s+a\s+robot|verify\s+you\s+are\s+a\s+human/gi;
+    return renderedMatchInStream(document.body ?? document.documentElement, challengePhrase);
   };
   const captchaVisible = captchaEvidenceVisible();
   const signals: ExtractedMessengerSignals = {
@@ -169,51 +178,7 @@ export function extractConsumerMenuPage(options: ExtractConsumerMenuOptions): Ex
     // The region's text carries the phrase somewhere; require every text span under a matching
     // occurrence to be visibly rendered, so a dormant or hidden empty-state template inside the
     // region cannot certify the menu as empty either (#198 acceptance).
-    const parts: { start: number; end: number; element: Element }[] = [];
-    let stream = '';
-    const walker = document.createTreeWalker(region, 4);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (!parent) continue;
-      if (parent.matches('script, style, template, noscript, [hidden]')) {
-        stream += '\u0000';
-        continue;
-      }
-      const value = node.textContent ?? '';
-      if (!value) continue;
-      if (stream.length >= 20000) break;
-      parts.push({ start: stream.length, end: stream.length + value.length, element: parent });
-      stream += value;
-    }
-    let match = emptyStatePattern.exec(stream);
-    let cursor = 0;
-    while (match !== null) {
-      const start = match.index;
-      const end = start + match[0].length;
-      while (cursor < parts.length) {
-        const part = parts[cursor];
-        if (!part || part.end <= start) {
-          cursor += 1;
-          continue;
-        }
-        break;
-      }
-      let covered = 0;
-      let rendered = true;
-      for (let index = cursor; index < parts.length; index += 1) {
-        const part = parts[index];
-        if (!part || part.start >= end) break;
-        covered += 1;
-        if (!isVisiblyRendered(part.element)) {
-          rendered = false;
-          break;
-        }
-      }
-      if (covered > 0 && rendered) return true;
-      if (match[0].length === 0) emptyStatePattern.lastIndex += 1;
-      match = emptyStatePattern.exec(stream);
-    }
-    return false;
+    return renderedMatchInStream(region, emptyStatePattern);
   })();
 
   // Attributes the row's rendered text to the verified field structure, in document order inside
