@@ -328,15 +328,21 @@ function parsePostedAt(value: string | null): string | null {
   return value;
 }
 
-function extractState(text: string): Listing['state'] {
+// The listing-state indicator lines both search and item pages carry. Only the provider's own
+// state words map; anything else leaves the state to the caller's fallback.
+function observedListingState(text: string): 'sold' | 'pending' | 'removed' | undefined {
   for (const line of text.split('\n')) {
     const indicator = line.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '').toLowerCase();
     if (indicator === 'sold') return 'sold';
     if (indicator === 'pending') return 'pending';
     if (indicator === 'removed' || indicator === 'no longer available') return 'removed';
   }
+  return undefined;
+}
+
+function extractState(text: string): Listing['state'] {
   // A search result cannot prove that a listing is active, so active is never emitted here.
-  return 'unknown';
+  return observedListingState(text) ?? 'unknown';
 }
 
 export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceParseResult {
@@ -608,13 +614,7 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
 }
 
 function extractItemState(text: string): Listing['state'] {
-  for (const line of text.split('\n')) {
-    const indicator = line.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '').toLowerCase();
-    if (indicator === 'sold') return 'sold';
-    if (indicator === 'pending') return 'pending';
-    if (indicator === 'removed' || indicator === 'no longer available') return 'removed';
-  }
-  return 'active';
+  return observedListingState(text) ?? 'active';
 }
 
 export function interpretMarketplacePage(input: ParseMarketplaceInput): MarketplaceSearchOutcome {
