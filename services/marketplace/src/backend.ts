@@ -26,6 +26,7 @@ import {
   type ConsumerMenuCoverage,
   type ConversationBackfillCoverage,
   type Listing,
+  type MarketplaceSearchCoverage,
   type ConversationMessage,
   type ConversationThread,
   type ConversationThreadMessages,
@@ -58,9 +59,22 @@ export interface SavedListingsPage {
   coverage: SavedListingsCoverage;
 }
 
+// Listing coverage (#277). A search page carries the truthful observed-window scope, the observed
+// card count, a truncation flag, and a provider-exhaustion claim. `completeness` is `unknown` for a
+// non-empty window because a single rendered page never proves the provider has no more results;
+// only a recognized no-results page may claim `provider_confirmed`. The full semantics and the
+// `truncated` rule live in `marketplaceSearchCoverageSchema` in `domain.ts`.
+export interface MarketplaceSearchPage {
+  listings: Listing[];
+  coverage: MarketplaceSearchCoverage;
+}
+
 export interface MarketplaceBackend {
   readonly name: string;
-  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
+  // A backend returns the coverage-carrying page, or, if it predates the #277 page contract, a bare
+  // listing array. A bare array reports no coverage: the tool omits `coverage` rather than
+  // fabricating a scope, count, or exhaustion claim the host backend cannot substantiate.
+  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<MarketplaceSearchPage | Listing[]> | MarketplaceSearchPage | Listing[];
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> | Listing | null;
   // Saved-listing read path. Optional on purpose: a backend without a validated saved-listings
   // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
@@ -240,17 +254,41 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
 
   constructor(private readonly listings: readonly Listing[] = FIXTURE_LISTINGS) {}
 
-  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): Listing[] {
+  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
-    return this.listings.filter((listing) => {
+    // The observation is the text/location search itself; the caller's price bounds are applied
+    // afterwards, like the browser path where a price filter drops already-valid cards. So
+    // `observed_cards` counts every text/location match and `truncated` covers both price-bound
+    // and limit drops — a set emptied by the price filter is a truncated window, never a
+    // provider-confirmed no-results.
+    const observed = this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
+      return matchesText && matchesLocation;
+    });
+
+    const matching = observed.filter((listing) => {
       const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
       const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
-      return matchesText && matchesLocation && matchesMin && matchesMax;
-    }).slice(0, input.limit);
+      return matchesMin && matchesMax;
+    });
+
+    // `completeness` keeps the public rule: any non-empty window is `unknown` — holding the set in
+    // full is not the provider signal the contract requires — and only a window that observed zero
+    // cards, the fixture's recognized no-results equivalent, claims `provider_confirmed`.
+    const listings = matching.slice(0, input.limit);
+    const truncated = observed.length > listings.length;
+    return {
+      listings,
+      coverage: {
+        scope: 'observed_window',
+        observed_cards: observed.length,
+        truncated,
+        completeness: observed.length === 0 ? 'provider_confirmed' : 'unknown'
+      }
+    };
   }
 
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, _signal: AbortSignal): Listing | null {
