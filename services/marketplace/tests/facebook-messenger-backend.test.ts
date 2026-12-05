@@ -447,11 +447,12 @@ describe.skipIf(!browserAvailable)('Facebook Messenger backend', () => {
     expect(stalledRequestsDispatched).toBeGreaterThan(0);
   }, 30_000);
 
+  // Real navigation and fixture load: the default 5s budget is too tight for the serialized CI pass.
   it('returns empty only for a recognized empty inbox', async () => {
     configure('inbox-empty.html');
     const backend = createBackend();
     await expect(backend.listThreads(listInput(), new AbortController().signal)).resolves.toEqual({ threads: [], truncated: false });
-  });
+  }, 15_000);
 
   it('fails closed when the inbox layout changes', async () => {
     configure('inbox-layout-changed.html');

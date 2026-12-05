@@ -19,6 +19,9 @@ import {
   savedListingsInputSchema,
   decodeSavedListingsCursor,
   encodeSavedListingsCursor,
+  ownListingsInputSchema,
+  decodeOwnListingsCursor,
+  encodeOwnListingsCursor,
   searchInputSchema,
   sellerInfoInputSchema,
   type Seller,
@@ -36,6 +39,9 @@ import {
   type ConversationDraft,
   type EventAvailability,
   type EventsSearchCoverage,
+  type OwnListing,
+  type OwnListingsAccount,
+  type OwnListingsCoverage,
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
@@ -45,7 +51,7 @@ import {
   type ThreadsPost,
   type ThreadsReply
 } from './domain.js';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OWN_LISTINGS, FIXTURE_OWN_LISTINGS_ACCOUNT, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
 
 // Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
@@ -60,6 +66,19 @@ export interface SavedListingsPage {
   unavailable_ids: string[];
   next_cursor: string | null;
   coverage: SavedListingsCoverage;
+}
+
+// Own-listings read (#222): one bounded page of the operator's OWN listings (seller-management
+// surface), each carrying a seller-facing status including drafts. The page echoes the owning
+// account, the observed set size, a safe continuation only when one exists, and truthful coverage —
+// only `complete` claims the filtered set was exhausted. The dispatch layer digests the returned
+// window; the backend never supplies the digest.
+export interface OwnListingsPage {
+  account: OwnListingsAccount;
+  listings: OwnListing[];
+  observed_count: number;
+  next_cursor: string | null;
+  coverage: OwnListingsCoverage;
 }
 
 // One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
@@ -101,6 +120,11 @@ export interface MarketplaceBackend {
   // observed) is null — never a fabricated zero — and a contradiction inside the observation is a
   // typed ProviderError. Read-only and data-minimized: the result carries no profile identifier.
   getSellerReputation?(input: ReturnType<typeof sellerInfoInputSchema.parse>, signal: AbortSignal): Promise<SellerReputation | null> | SellerReputation | null;
+  // Own-listings read path (#222). Optional on purpose: the live Facebook seller surface is
+  // unvalidated (docs/seller-listing-contract-research.md gates 1-3 pending), so a backend without
+  // a validated own-listings source keeps the tool unregistered rather than advertising a route it
+  // cannot serve. Read-only — publish, edit, mark-sold, and removal are out of scope here.
+  listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
 }
 
 // The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
@@ -419,6 +443,30 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       rating: first.rating,
       rating_count: first.rating_count,
       feedback: first.feedback.map(({ label, count }) => ({ label, count }))
+    };
+  }
+
+  // The reference own-listings read (#222): the fixture holds its whole synthetic own set by
+  // construction, so the filtered count and exhaustion are exact. A status filter narrows the held
+  // set before windowing; a cursor landing at or past the end (only possible if the set shrank
+  // between pages) yields an empty window with 'unknown' coverage, never a false completion. The
+  // window never exceeds the requested limit, and the dispatch layer computes the digest.
+  listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
+    const matching = input.status === undefined
+      ? FIXTURE_OWN_LISTINGS
+      : FIXTURE_OWN_LISTINGS.filter((listing) => listing.status === input.status);
+    const offset = input.cursor === undefined ? 0 : decodeOwnListingsCursor(input.cursor);
+    const window = matching.slice(offset, offset + input.limit);
+    if (window.length === 0) {
+      return { account: FIXTURE_OWN_LISTINGS_ACCOUNT, listings: [], observed_count: matching.length, next_cursor: null, coverage: offset === 0 ? 'complete' : 'unknown' };
+    }
+    const hasMore = offset + window.length < matching.length;
+    return {
+      account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+      listings: [...window],
+      observed_count: matching.length,
+      next_cursor: hasMore ? encodeOwnListingsCursor(offset + window.length) : null,
+      coverage: hasMore ? 'bounded' : 'complete'
     };
   }
 
