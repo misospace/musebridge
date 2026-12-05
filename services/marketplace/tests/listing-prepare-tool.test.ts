@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema } from '@model
 import type { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { DenyAllAuthorizer, subjectDigest } from '../src/authorization.js';
 import { FixtureBackend, type MarketplaceBackend } from '../src/backend.js';
-import { listingPrepareSuccessSchema } from '../src/domain.js';
+import { isSellerImageUrl, listingPrepareSuccessSchema } from '../src/domain.js';
 import { registerMarketplaceTools, type MarketplaceToolOptions } from '../src/tools.js';
 
 const TOOL = 'marketplace_listing_prepare';
@@ -85,7 +85,7 @@ describe('marketplace_listing_prepare draft output', () => {
       location: '   Portland,   OR  ',
       description: '  Solid   wood   hull ',
       condition: 'used_good',
-      images: ['https://example.com/a.jpg']
+      images: ['https://scontent.fpdx1-1.fna.fbcdn.net/a.jpg']
     });
 
     expect(output.ok).toBe(true);
@@ -101,7 +101,11 @@ describe('marketplace_listing_prepare draft output', () => {
   });
 
   it('preserves image order and passes the condition through', async () => {
-    const images = ['https://example.com/1.jpg', 'http://example.org/2.png', 'https://example.net/3.jpg'];
+    const images = [
+      'https://scontent.fpdx1-1.fna.fbcdn.net/1.jpg',
+      'https://cdninstagram.com/2.png',
+      'https://scontent-lga3-1.cdninstagram.com/3.jpg'
+    ];
     const output = await callTool(TOOL, { ...minimalArgs(), condition: 'used_like_new', images });
 
     const canonical = output.canonical_listing as Record<string, unknown>;
@@ -121,7 +125,7 @@ describe('marketplace_listing_prepare input validation', () => {
       { ...minimalArgs(), price: -1 },
       { ...minimalArgs(), location: '' },
       { ...minimalArgs(), description: 'x'.repeat(281) },
-      { ...minimalArgs(), images: Array.from({ length: 7 }, (_, i) => `https://example.com/${i}.jpg`) },
+      { ...minimalArgs(), images: Array.from({ length: 7 }, (_, i) => `https://scontent.fpdx1-1.fna.fbcdn.net/${i}.jpg`) },
       { ...minimalArgs(), images: ['not-a-url'] },
       { ...minimalArgs(), unexpected: true },
       { ...minimalArgs(), condition: 'lightly_loved' }
@@ -129,6 +133,28 @@ describe('marketplace_listing_prepare input validation', () => {
     for (const args of invalid) {
       await expect(callTool(TOOL, args)).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
     }
+  });
+
+  // The prospective payload is what a later approved publish (#223) authorizes, so an image must be
+  // a CDN display URL and never an arbitrary host, an insecure scheme, or a provider navigation URL.
+  it('refuses image URLs outside the Meta media CDN allowlist as InvalidParams', async () => {
+    const rejected = [
+      'https://evil.example/a.jpg',
+      'http://scontent.fpdx1-1.fna.fbcdn.net/a.jpg',
+      'https://fbcdn.net.evil.example/a.jpg',
+      'https://notfbcdn.net/a.jpg',
+      'https://cdninstagram.com.evil.example/a.jpg',
+      'https://user:pass@fbcdn.net/a.jpg',
+      'https://www.facebook.com/marketplace/create',
+      'javascript:alert(1)'
+    ];
+    for (const image of rejected) {
+      await expect(callTool(TOOL, { ...minimalArgs(), images: [image] })).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+    }
+    expect(isSellerImageUrl('https://scontent.fpdx1-1.fna.fbcdn.net/a.jpg')).toBe(true);
+    expect(isSellerImageUrl('https://cdninstagram.com/a.jpg')).toBe(true);
+    expect(isSellerImageUrl('https://FBcdn.NET/a.jpg')).toBe(true);
+    expect(isSellerImageUrl(undefined)).toBe(false);
   });
 
   it('accepts a null price as a legit free-or-unknown draft', async () => {

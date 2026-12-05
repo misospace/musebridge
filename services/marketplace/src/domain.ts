@@ -1035,7 +1035,9 @@ export const ownListingSchema = z.object({
   status: ownListingStatusSchema,
   title: z.string().min(1).max(256),
   price: z.number().finite().nonnegative().nullable(),
-  currency: z.string().min(1).max(3),
+  // Same upper-case 3-letter rule as the prepared listing, so an own-listing read and a prospective
+  // publish state the same unit for the same field.
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code'),
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   url: httpUrlSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
@@ -1112,6 +1114,12 @@ export const ownListingsSuccessSchema = z.object({
   if (page.coverage === 'complete' && page.next_cursor !== null) {
     ctx.addIssue({ code: 'custom', message: 'a complete page cannot carry a continuation cursor', path: ['next_cursor'] });
   }
+  // The served window is a subset of the observed set, so it can never be larger. A `complete` page
+  // may legitimately be smaller (a later page of a set partly read already), and the schema cannot
+  // know the cursor's offset, so this bound is the relation it can always prove.
+  if (page.listings.length > page.observed_count) {
+    ctx.addIssue({ code: 'custom', message: 'a page cannot serve more listings than its observed set contains', path: ['observed_count'] });
+  }
 });
 
 export const ownListingsOutputSchema = z.union([ownListingsSuccessSchema, runtimeFailureSchema]);
@@ -1124,6 +1132,34 @@ export const ownListingsOutputSchema = z.union([ownListingsSuccessSchema, runtim
 // (#223) is authorized against exactly this digest, never the smaller raw input. Currency is pinned
 // to a 3-letter ISO-4217-shaped code and upper-cased; text fields are trimmed and whitespace-run
 // collapsed. No image is fetched and no provider route is contacted.
+// A prospective listing's images are display artifacts the later publish (#223) carries to the
+// provider, so they are accepted only on the Meta media CDN roots Marketplace photos are served from:
+// an arbitrary host, an insecure scheme, or a provider/navigation URL would otherwise enter the
+// digest-bound payload an approval authorizes. Exact host or dotted suffix on a known root, https
+// only, so `fbcdn.net.evil.example`, `notfbcdn.net`, and any `http://` form are refused. Narrower
+// than the Threads surface's media allowlist, which also accepts that surface's permalink hosts.
+const MAX_SELLER_IMAGE_URL_LENGTH = 2048;
+const MAX_SELLER_IMAGE_URLS = 6;
+const SELLER_IMAGE_HOST_ROOTS = ['fbcdn.net', 'cdninstagram.com'] as const;
+
+/** The single image-URL acceptance rule for the seller surface, shared by the input and canonical
+ *  schemas so the two cannot drift. Validation only: a host is never rewritten. */
+export function isSellerImageUrl(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:') return false;
+    if (url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`));
+  } catch {
+    return false;
+  }
+}
+
+const sellerImageUrlSchema = z.string().max(MAX_SELLER_IMAGE_URL_LENGTH).url().regex(/^[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' })
+  .refine(isSellerImageUrl, `images must be https URLs on ${SELLER_IMAGE_HOST_ROOTS.join(' or ')}`);
+
 export const listingPrepareInputSchema = z.object({
   title: z.string().trim().min(1).max(256).regex(/\S/),
   price: z.number().finite().nonnegative().nullable(),
@@ -1131,7 +1167,7 @@ export const listingPrepareInputSchema = z.object({
   location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/),
   description: z.string().trim().max(280).optional(),
   condition: listingConditionSchema.optional(),
-  images: z.array(httpUrlSchema).max(6).optional()
+  images: z.array(sellerImageUrlSchema).max(MAX_SELLER_IMAGE_URLS).optional()
 }).strict();
 
 export type ListingPrepareInput = z.infer<typeof listingPrepareInputSchema>;
@@ -1146,7 +1182,7 @@ export const preparedListingSchema = z.object({
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   description: z.string().max(280),
   condition: listingConditionSchema.optional(),
-  images: z.array(httpUrlSchema).max(6)
+  images: z.array(sellerImageUrlSchema).max(MAX_SELLER_IMAGE_URLS)
 }).strict();
 
 export type PreparedListing = z.infer<typeof preparedListingSchema>;

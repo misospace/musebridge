@@ -201,6 +201,34 @@ describe('marketplace_my_listings passthrough and bounds', () => {
     expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
   });
 
+  it('refuses a page whose observed set is smaller than the window it serves as INTERNAL_ERROR', async () => {
+    const page: OwnListingsPage = {
+      account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+      listings: [FIXTURE_OWN_LISTINGS[0]!, FIXTURE_OWN_LISTINGS[1]!],
+      observed_count: 1,
+      next_cursor: null,
+      coverage: 'complete'
+    };
+    const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+    expect(output.ok).toBe(false);
+    expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
+  });
+
+  it('refuses a non-canonical currency served by a host backend as INTERNAL_ERROR', async () => {
+    for (const currency of ['US', 'usd', 'USDT', '']) {
+      const page: OwnListingsPage = {
+        account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+        listings: [{ ...FIXTURE_OWN_LISTINGS[0]!, currency }],
+        observed_count: 1,
+        next_cursor: null,
+        coverage: 'complete'
+      };
+      const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+      expect(output.ok).toBe(false);
+      expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
+    }
+  });
+
   it('maps a thrown ProviderError to the typed failure envelope', async () => {
     const output = await callTool(
       TOOL,
