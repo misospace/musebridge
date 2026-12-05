@@ -415,4 +415,26 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toMatchObject({ listings: [] });
     expect(evaluate).toHaveBeenCalled();
   });
+
+  // #280 Phase 1: filters are enforced over the observed window only, so the provider request stays
+  // byte-identical to the unfiltered one. A speculative filter parameter would be an unverified claim.
+  it('navigates the same search URL with and without requested filters', async () => {
+    const navigated: string[] = [];
+    const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/`, signals: signals({ hasNoResultsNotice: true }), cards: [] };
+    const page = { goto: async (url: string) => { navigated.push(url); return null; }, evaluate: async () => extraction };
+    const { backend } = createBackend();
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    const filters = { conditions: ['new'], max_age_days: 7, delivery: 'shipping', sort: 'newest' };
+
+    await backend.search(searchInput(), new AbortController().signal);
+    await backend.search(searchInput({ filters }), new AbortController().signal);
+    await backend.search(searchInput({ min_price: 5, max_price: 40, filters }), new AbortController().signal);
+
+    expect(navigated).toHaveLength(3);
+    expect(navigated[1]).toBe(navigated[0]);
+    const priced = new URL(navigated[2]!);
+    expect([...priced.searchParams.keys()].sort()).toEqual(['maxPrice', 'minPrice', 'query']);
+    expect(navigated.join('&').toLowerCase()).not.toMatch(/condition|age|delivery|sort|shipping/);
+  });
 });

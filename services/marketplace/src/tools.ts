@@ -31,6 +31,8 @@ import {
   SERVICE_VERSION,
   statusInputSchema,
   statusOutputSchema,
+  type MarketplaceSearchCoverage,
+  type MarketplaceSearchFilterReport,
   type SurfaceSessionStatus,
   providerErrorSchema,
   runtimeFailureSchema,
@@ -60,6 +62,7 @@ import {
   consumerThreadsSearchInputSchema,
   consumerThreadsSearchOutputSchema
 } from './domain.js';
+import { applyMarketplaceSearchFilters } from './marketplace-search-filters.js';
 
 const marketplaceScope = { provider: 'facebook', account: 'default', surface: 'marketplace' } as const;
 const messengerScope = { provider: 'facebook', account: 'default', surface: 'messenger' } as const;
@@ -206,7 +209,7 @@ export function assertUniqueToolNames<T extends readonly { readonly name: string
 export const TOOLS = [
   {
     name: 'marketplace_search',
-    description: 'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned.',
+    description: 'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned. Optional filters (conditions, max_age_days, delivery, sort) apply to that observed window only, never to the whole-market search or the provider ranking. The result reports which requested dimensions were applied and which this backend cannot observe. A filter never matches a listing whose fact was not observed, and no filter adds a provider request or a provider-side parameter.',
     inputSchema: searchInputSchema,
     outputSchema: searchOutputSchema,
     definition: { riskClass: 'read', scope: marketplaceScope }
@@ -527,13 +530,36 @@ export function registerMarketplaceTools(
       try {
         let output: unknown;
         if (name === 'marketplace_search') {
-          const page = await runOperation((signal) => backend.search(parsed.data as z.infer<typeof searchInputSchema>, signal));
+          const searchInput = parsed.data as z.infer<typeof searchInputSchema>;
+          const page = await runOperation((signal) => backend.search(searchInput, signal));
           // A coverage-carrying page reports its observed-window scope; a host-injected backend that
           // predates #277 returns a bare array, and its result omits `coverage` rather than inheriting
           // a scope, count, or exhaustion claim the backend never made.
-          output = Array.isArray(page)
-            ? { ok: true, backend: backendName, listings: page }
-            : { ok: true, backend: backendName, listings: page.listings, coverage: page.coverage };
+          let listings = Array.isArray(page) ? page : page.listings;
+          let coverage: MarketplaceSearchCoverage | undefined = Array.isArray(page) ? undefined : page.coverage;
+          // Requested filters are enforced over the returned window for the dimensions this backend
+          // declares it can prove, and every requested dimension is reported (#280). A filter that
+          // dropped an otherwise valid card truncates the window, the rule a price bound already
+          // follows; an unprovable dimension is named in `unapplied`, never silently ignored.
+          let filters: MarketplaceSearchFilterReport | undefined;
+          if (searchInput.filters !== undefined) {
+            const outcome = applyMarketplaceSearchFilters(
+              listings,
+              searchInput.filters,
+              backend.searchFilterSupport ?? [],
+              new Date()
+            );
+            listings = outcome.listings;
+            if (coverage !== undefined && outcome.dropped > 0) coverage = { ...coverage, truncated: true };
+            filters = { scope: 'observed_window', applied: outcome.applied, unapplied: outcome.unapplied };
+          }
+          output = {
+            ok: true,
+            backend: backendName,
+            listings,
+            ...(coverage !== undefined ? { coverage } : {}),
+            ...(filters !== undefined ? { filters } : {})
+          };
         } else if (name === 'marketplace_fetch') {
           const listing = await runOperation((signal) => backend.fetch(parsed.data as z.infer<typeof fetchInputSchema>, signal));
           output = listing === null

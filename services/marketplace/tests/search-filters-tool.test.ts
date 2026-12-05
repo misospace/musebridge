@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { DenyAllAuthorizer } from '../src/authorization.js';
+import { FixtureBackend, type MarketplaceBackend, type MarketplaceSearchPage } from '../src/backend.js';
+import { listingSchema, type Listing, type MarketplaceSearchFilterField } from '../src/domain.js';
+import { registerMarketplaceTools } from '../src/tools.js';
+
+const TOOL = 'marketplace_search';
+const signal = new AbortController().signal;
+
+function makeListing(id: string, overrides: Partial<Listing> = {}): Listing {
+  return listingSchema.parse({
+    id,
+    url: `https://example.com/marketplace/listing/${id}`,
+    title: `Contract item ${id}`,
+    price: 10,
+    currency: 'USD',
+    location: 'Portland, OR',
+    posted_at: '2025-06-14T12:00:00.000Z',
+    updated_at: null,
+    description: 'Contract item for filter tests.',
+    images: [],
+    seller: null,
+    state: 'active',
+    ...overrides
+  });
+}
+
+async function callSearch(args: Record<string, unknown>, backend: MarketplaceBackend = new FixtureBackend()): Promise<Record<string, unknown>> {
+  const server = new Server({ name: 'search-filter-test', version: '1.0.0' }, { capabilities: { tools: {} } });
+  const client = new Client({ name: 'search-filter-test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  registerMarketplaceTools(server, backend, { error: () => undefined }, { authorizer: new DenyAllAuthorizer() });
+  try {
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const result = await client.callTool({ name: TOOL, arguments: args });
+    return (result as { structuredContent?: Record<string, unknown> }).structuredContent ?? {};
+  } finally {
+    await Promise.allSettled([client.close(), server.close()]);
+  }
+}
+
+async function expectInvalidParams(args: Record<string, unknown>, backend: MarketplaceBackend = new FixtureBackend()): Promise<void> {
+  await expect(callSearch(args, backend)).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+}
+
+// A synthetic backend reports exactly the window it is handed and records what it received, so the
+// report and the coverage composition are attributed to dispatch, never to the backend.
+function syntheticPageBackend(
+  listings: readonly Listing[],
+  options: { coverage?: boolean; support?: readonly MarketplaceSearchFilterField[] } = {}
+): MarketplaceBackend & { received: Record<string, unknown>[] } {
+  const backend = {
+    received: [] as Record<string, unknown>[],
+    name: 'synthetic-filters',
+    ...(options.support !== undefined ? { searchFilterSupport: options.support } : {}),
+    search(input: { [key: string]: unknown }): MarketplaceSearchPage | Listing[] {
+      this.received.push(input as Record<string, unknown>);
+      const page: Listing[] = [...listings];
+      return options.coverage === false
+        ? page
+        : { listings: page, coverage: { scope: 'observed_window', observed_cards: listings.length, truncated: false, completeness: 'unknown' } };
+    },
+    fetch: () => null
+  };
+  return backend;
+}
+
+// The fixture's catalog descriptions all carry this phrase, so the tool-level tests read the
+// reference backend's real listings instead of an empty window.
+const baseArgs = { query: 'synthetic fixture', location: 'Portland', limit: 20 };
+
+describe('marketplace_search filter contract', () => {
+  it('serves an old caller a response with no filters key at all', async () => {
+    const output = await callSearch(baseArgs);
+    expect(output.ok).toBe(true);
+    expect('filters' in output).toBe(false);
+    expect(output.coverage).toMatchObject({ scope: 'observed_window' });
+  });
+
+  it('echoes an empty filters request as an empty report over the observed window', async () => {
+    const withFilters = await callSearch({ ...baseArgs, filters: {} });
+    expect(withFilters.filters).toEqual({ scope: 'observed_window', applied: [], unapplied: [] });
+  });
+
+  it('reports which requested dimensions the fixture backend enforced', async () => {
+    const output = await callSearch({
+      ...baseArgs,
+      filters: { conditions: ['used_good'], max_age_days: 30, delivery: 'shipping', sort: 'price_asc' }
+    });
+    expect(output.filters).toEqual({
+      scope: 'observed_window',
+      applied: ['conditions', 'max_age_days', 'sort'],
+      unapplied: ['delivery']
+    });
+  });
+
+  it('marks a filter drop as a truncated window without erasing the observed card count', async () => {
+    const baseline = await callSearch(baseArgs);
+    const filtered = await callSearch({ ...baseArgs, filters: { conditions: ['refurbished'] } });
+    expect((filtered.listings as Listing[]).map(({ id }) => id)).toEqual(['fixture-lamp-004']);
+    expect(filtered.coverage).toMatchObject({ observed_cards: (baseline.coverage as Record<string, unknown>).observed_cards });
+  });
+
+  it('refuses malformed filters as JSON-RPC InvalidParams before any listing work', async () => {
+    for (const filters of [
+      { conditions: [] },
+      { conditions: ['unknown'] },
+      { max_age_days: 0 },
+      { max_age_days: 2.5 },
+      { delivery: 'carboot' },
+      { sort: 'closest' },
+      { unsupported: true }
+    ]) {
+      await expectInvalidParams({ ...baseArgs, filters });
+    }
+    await expectInvalidParams({ ...baseArgs, filter: {} });
+  });
+
+  it('never trims a backend that declares no filter support, and names every dimension unapplied', async () => {
+    const listings = [makeListing('f-keep-a', { condition: 'used_fair' }), makeListing('f-keep-b')];
+    const backend = syntheticPageBackend(listings);
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'], delivery: 'pickup', sort: 'price_asc' } }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-keep-a', 'f-keep-b']);
+    expect(output.filters).toEqual({
+      scope: 'observed_window',
+      applied: [],
+      unapplied: ['conditions', 'delivery', 'sort']
+    });
+    expect(backend.received[0]).toMatchObject({ filters: { conditions: ['new'], delivery: 'pickup', sort: 'price_asc' } });
+  });
+
+  it('truncates the window when a supported filter drops an otherwise valid card', async () => {
+    const listings = [makeListing('f-trunc-keep', { condition: 'new' }), makeListing('f-trunc-drop', { condition: 'used' })];
+    const backend = syntheticPageBackend(listings, { support: ['conditions'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-trunc-keep']);
+    expect(output.coverage).toMatchObject({ observed_cards: 2, truncated: true, completeness: 'unknown' });
+  });
+
+  it('leaves the truncation flag a backend set alone when the filter drops nothing', async () => {
+    const backend = syntheticPageBackend([makeListing('f-honest', { condition: 'new' })], { support: ['conditions'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect(output.coverage).toMatchObject({ truncated: false });
+  });
+
+  it('reports the filter scope for a bare-array backend that predates the coverage page', async () => {
+    const backend = syntheticPageBackend([makeListing('f-bare')], { coverage: false, support: ['sort'] });
+    const output = await callSearch({ ...baseArgs, filters: { sort: 'relevance' } }, backend);
+    expect('coverage' in output).toBe(false);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['sort'], unapplied: [] });
+  });
+
+  it('keeps an undated listing out of a max_age_days window on the backend that observes posting times', async () => {
+    // Dispatch measures age against the live clock, so the kept row is dated relative to now.
+    const recentPost = new Date(Date.now() - 86_400_000).toISOString();
+    const listings = [makeListing('f-aged-keep', { posted_at: recentPost }), makeListing('f-aged-drop', { posted_at: null })];
+    const backend = syntheticPageBackend(listings, { support: ['max_age_days'] });
+    const output = await callSearch({ ...baseArgs, filters: { max_age_days: 30 } }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-aged-keep']);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['max_age_days'], unapplied: [] });
+  });
+});
