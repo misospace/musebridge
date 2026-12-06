@@ -1084,7 +1084,7 @@ describe('fixture MCP service', () => {
     const filtered = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra', city: 'portland' } }));
     expect(filtered.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
     // The fixture holds its whole list, so it always grounds coverage (#281).
-    expect(search.coverage).toEqual({ page: 0, page_size: 10, total_results: 6, total_pages: 1, has_more: false });
+    expect(search.coverage).toEqual({ page: 0, page_size: 10, total_results: 7, total_pages: 1, has_more: false });
     const fetched = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-001' } }));
     expect(fetched.event.name).toBe('SYNTHETIC Evening Orchestra');
     const missing = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-missing' } }));
@@ -1174,6 +1174,27 @@ describe('fixture MCP service', () => {
     expect(fetched.event.starts_at).toBe(null);
   });
 
+  it('reports additive local_date and time_precision fields on fixture events (#282)', async () => {
+    const client = await connectClient();
+    const dateOnly = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-007' } }));
+    expect(dateOnly.event).toMatchObject({ starts_at: null, local_date: '2025-09-12', time_precision: 'date' });
+    const byUrl = structured(await client.callTool({ name: 'events_fetch', arguments: { url: 'https://example.com/events/synth-event-007' } }));
+    expect(byUrl.event.id).toBe('synth-event-007');
+    const instant = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-001' } }));
+    expect(instant.event).toMatchObject({ time_precision: 'instant', local_date: '2025-06-01' });
+    // synth-event-003's instant 2025-07-15T02:00Z lands on the 14th locally in America/New_York:
+    // the local date is the provider's own, never a UTC slice.
+    const crossDay = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-003' } }));
+    expect(crossDay.event.local_date).toBe('2025-07-14');
+    const legacy = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-002' } }));
+    expect('time_precision' in legacy.event).toBe(false);
+    expect('local_date' in legacy.event).toBe(false);
+    const unbounded = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic' } }));
+    expect(unbounded.events.map((event: { id: string }) => event.id)).toContain('synth-event-007');
+    const bounded = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', start_date: '2000-01-01', end_date: '2099-12-31' } }));
+    expect(bounded.events.map((event: { id: string }) => event.id)).not.toContain('synth-event-007');
+  });
+
   it('enables Messenger only for MARKETPLACE_MESSENGER=1', () => {
     expect(parseMessengerEnabled(undefined)).toBe(false);
     expect(parseMessengerEnabled('1')).toBe(true);
@@ -1194,7 +1215,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.21.0',
+      schema_version: '1.22.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1332,7 +1353,7 @@ describe('fixture MCP service', () => {
     expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.21.0');
+    expect(customStatus.schema_version).toBe('1.22.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1709,7 +1730,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.21.0');
+    expect(structured(third).schema_version).toBe('1.22.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {
