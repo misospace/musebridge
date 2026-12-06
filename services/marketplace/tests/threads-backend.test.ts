@@ -186,6 +186,40 @@ beforeAll(async () => {
       }
       return json(res, mentionsSuccess);
     }
+    if (pathname === '/synthetic-user-id') {
+      if (mode === 'profile-not-found') { json(res, { error: { message: 'Synthetic not found.' } }, 404); return; }
+      if (mode === 'profile-id-mismatch') {
+        // The endpoint can only serve the token's own account; an id that is not the
+        // configured one is identity drift and must never be returned as a profile.
+        return json(res, { id: 'synthetic-other-user-id', username: 'synth_other' });
+      }
+      if (mode === 'profile-missing-id') return json(res, { username: 'synth_user' });
+      if (mode === 'profile-missing-username') return json(res, { id: 'synthetic-user-id' });
+      if (mode === 'profile-blank-username') return json(res, { id: 'synthetic-user-id', username: '   ' });
+      if (mode === 'profile-non-object') return json(res, ['synthetic-user-id']);
+      if (mode === 'profile-minimal') return json(res, { id: 'synthetic-user-id', username: 'synth_user' });
+      if (mode === 'profile-unreadable-metadata') {
+        // Unreadable optional fields stay null (unknown): a non-boolean verification flag and
+        // a blank biography/display name are absent states, not invented values.
+        return json(res, { id: 'synthetic-user-id', username: 'synth_user', name: '   ', threads_biography: '', is_verified: 'true' });
+      }
+      if (mode === 'profile-bad-picture-host') {
+        // A profile picture off the media allowlist is dropped to null, never rewritten,
+        // and never fails the otherwise-valid profile.
+        return json(res, { id: 'synthetic-user-id', username: 'synth_user', threads_profile_picture_url: 'https://scontent.evil.example/synth-avatar.jpg' });
+      }
+      if (mode === 'profile-http-picture') {
+        return json(res, { id: 'synthetic-user-id', username: 'synth_user', threads_profile_picture_url: 'http://scontent.xx.fbcdn.net/v/synth-avatar.jpg' });
+      }
+      return json(res, {
+        id: 'synthetic-user-id',
+        username: 'synth_user',
+        name: 'Synthetic User',
+        threads_profile_picture_url: 'https://scontent.xx.fbcdn.net/v/synth-avatar.jpg',
+        threads_biography: 'Synthetic biography.',
+        is_verified: true
+      });
+    }
     res.writeHead(404).end();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -199,6 +233,11 @@ function backend(options: { requestTimeoutMs?: number } = {}) {
   return new ThreadsApiBackend({ accessToken: 'synthetic', threadsUserId: 'synthetic-user-id', baseUrl: origin }, options);
 }
 const signal = () => new AbortController().signal;
+const readProfile = async () => {
+  const profile = await backend().getOwnProfile!(signal());
+  if (profile === null) throw new Error('Expected a profile, got the no-result case.');
+  return profile;
+};
 const postsInput = threadsPostsListInputSchema.parse({ limit: 10 });
 const repliesInput = threadsRepliesListInputSchema.parse({ media_id: 'synth-thread-001' });
 const mentionsInput = threadsMentionsListInputSchema.parse({ limit: 10 });
@@ -790,6 +829,87 @@ describe('ThreadsApiBackend', () => {
   it('maps 401 on a mentions request to AUTH_EXPIRED', async () => {
     mode = 'unauthorized';
     await expect(backend().listMentions(mentionsInput, signal())).rejects.toMatchObject({ code: 'AUTH_EXPIRED' });
+  });
+
+  it('maps a full own-profile response into a valid ThreadsProfile', async () => {
+    mode = 'normal';
+    const profile = await backend().getOwnProfile!(signal());
+    expect(profile).toEqual({
+      provider: 'threads',
+      id: 'synthetic-user-id',
+      username: 'synth_user',
+      display_name: 'Synthetic User',
+      biography: 'Synthetic biography.',
+      profile_picture_url: 'https://scontent.xx.fbcdn.net/v/synth-avatar.jpg',
+      is_verified: true
+    });
+  });
+
+  it('keeps absent optional profile metadata null instead of inventing it', async () => {
+    mode = 'profile-minimal';
+    const profile = await readProfile();
+    expect(profile).toEqual({
+      provider: 'threads',
+      id: 'synthetic-user-id',
+      username: 'synth_user',
+      display_name: null,
+      biography: null,
+      profile_picture_url: null,
+      is_verified: null
+    });
+  });
+
+  it('treats unreadable optional profile fields as absent, never coerced', async () => {
+    // A non-boolean `is_verified`, a blank display name, and an empty biography are all the
+    // unknown state; Number('')/truthiness coercion would invent a fact the provider never sent.
+    mode = 'profile-unreadable-metadata';
+    const profile = await readProfile();
+    expect(profile.display_name).toBeNull();
+    expect(profile.biography).toBeNull();
+    expect(profile.is_verified).toBeNull();
+  });
+
+  it('drops a profile picture outside the media allowlist instead of failing or rewriting it', async () => {
+    mode = 'profile-bad-picture-host';
+    const profile = await readProfile();
+    expect(profile.profile_picture_url).toBeNull();
+    expect(profile.username).toBe('synth_user');
+    mode = 'profile-http-picture';
+    const insecure = await readProfile();
+    expect(insecure.profile_picture_url).toBeNull();
+  });
+
+  it('rejects a profile whose id is not the configured account as identity drift', async () => {
+    mode = 'profile-id-mismatch';
+    await expect(backend().getOwnProfile!(signal())).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
+  });
+
+  it('rejects a malformed profile as schema drift, never a partial success', async () => {
+    for (const driftMode of ['profile-missing-id', 'profile-missing-username', 'profile-blank-username', 'profile-non-object']) {
+      mode = driftMode;
+      await expect(backend().getOwnProfile!(signal())).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
+    }
+  });
+
+  it('maps a 404 profile response to the house no-result case so the tool layer reports NOT_FOUND', async () => {
+    mode = 'profile-not-found';
+    expect(await backend().getOwnProfile!(signal())).toBeNull();
+  });
+
+  it('maps 401, 403, and 429 on a profile request to the shared typed errors', async () => {
+    mode = 'unauthorized';
+    await expect(backend().getOwnProfile!(signal())).rejects.toMatchObject({ code: 'AUTH_EXPIRED' });
+    mode = 'forbidden';
+    await expect(backend().getOwnProfile!(signal())).rejects.toMatchObject({ code: 'AUTH_EXPIRED' });
+    mode = 'rate-limited';
+    await expect(backend().getOwnProfile!(signal())).rejects.toMatchObject({ code: 'RATE_LIMITED', metadata: { retry_after: 7 } });
+  });
+
+  it('honors an aborted signal on a profile request', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    mode = 'normal';
+    await expect(backend().getOwnProfile!(controller.signal)).rejects.toMatchObject({ code: 'TIMEOUT' });
   });
 });
 
