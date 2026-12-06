@@ -3,7 +3,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ThreadsApiBackend } from '../src/threads-backend.js';
 import { ProviderError } from '../src/backend.js';
-import { threadsMentionsListInputSchema, threadsPostSchema, threadsReplySchema, threadsPostsListInputSchema, threadsRepliesListInputSchema } from '../src/domain.js';
+import { MAX_THREADS_BIOGRAPHY_LENGTH, MAX_THREADS_PROFILE_NAME_LENGTH, threadsMentionsListInputSchema, threadsPostSchema, threadsReplySchema, threadsPostsListInputSchema, threadsRepliesListInputSchema } from '../src/domain.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/threads/${name}`, import.meta.url), 'utf8'));
 let server: Server;
@@ -210,6 +210,14 @@ beforeAll(async () => {
       }
       if (mode === 'profile-http-picture') {
         return json(res, { id: 'synthetic-user-id', username: 'synth_user', threads_profile_picture_url: 'http://scontent.xx.fbcdn.net/v/synth-avatar.jpg' });
+      }
+      if (mode === 'profile-oversize-metadata') {
+        // Text past the schema's length bound is unreadable for the bounded contract: the
+        // field reports null and the read still succeeds, never truncating a partial truth.
+        return json(res, { id: 'synthetic-user-id', username: 'synth_user', name: 'n'.repeat(MAX_THREADS_PROFILE_NAME_LENGTH + 1), threads_biography: 'b'.repeat(MAX_THREADS_BIOGRAPHY_LENGTH + 1), is_verified: true });
+      }
+      if (mode === 'profile-bound-exact') {
+        return json(res, { id: 'synthetic-user-id', username: 'synth_user', name: 'n'.repeat(MAX_THREADS_PROFILE_NAME_LENGTH), threads_biography: 'b'.repeat(MAX_THREADS_BIOGRAPHY_LENGTH) });
       }
       return json(res, {
         id: 'synthetic-user-id',
@@ -867,6 +875,22 @@ describe('ThreadsApiBackend', () => {
     expect(profile.display_name).toBeNull();
     expect(profile.biography).toBeNull();
     expect(profile.is_verified).toBeNull();
+  });
+
+  it('reports profile text past the length bound as null instead of failing the whole read', async () => {
+    mode = 'profile-oversize-metadata';
+    const profile = await readProfile();
+    expect(profile.display_name).toBeNull();
+    expect(profile.biography).toBeNull();
+    expect(profile.username).toBe('synth_user');
+    expect(profile.is_verified).toBe(true);
+  });
+
+  it('keeps profile text at exactly the length bound verbatim', async () => {
+    mode = 'profile-bound-exact';
+    const profile = await readProfile();
+    expect(profile.display_name).toBe('n'.repeat(MAX_THREADS_PROFILE_NAME_LENGTH));
+    expect(profile.biography).toBe('b'.repeat(MAX_THREADS_BIOGRAPHY_LENGTH));
   });
 
   it('drops a profile picture outside the media allowlist instead of failing or rewriting it', async () => {

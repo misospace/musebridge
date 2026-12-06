@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProviderError, type ThreadsBackend, type ThreadsMentionPage, type ThreadsPostPage, type ThreadsReplyPage } from './backend.js';
-import { MAX_THREADS_MEDIA_URLS, MAX_THREADS_REPLY_COUNT, isOfficialThreadsMediaUrl, threadsPostSchema, threadsProfileSchema, threadsReplySchema, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
+import { MAX_THREADS_BIOGRAPHY_LENGTH, MAX_THREADS_MEDIA_URLS, MAX_THREADS_PROFILE_NAME_LENGTH, MAX_THREADS_REPLY_COUNT, isOfficialThreadsMediaUrl, threadsPostSchema, threadsProfileSchema, threadsReplySchema, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
 import { ThreadsClient, ThreadsHttpError, type ThreadsClientOptions } from './threads.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -320,8 +320,10 @@ function mapPost(value: unknown): ThreadsPost | null {
 // drift, not another profile — it throws, and nothing from that response reaches the caller.
 // Missing/blank `id` or `username` is the same typed drift. Optional metadata (display name,
 // biography, verification) is `null` when absent or unreadable, never invented; a blank string
-// counts as absent. `threads_profile_picture_url` is a display artifact like post media: a URL
-// outside the media allowlist is dropped to `null`, never rewritten or substituted.
+// counts as absent, and text past the schema's length bound is unreadable for the bounded
+// contract — it is reported `null`, never truncated into a partial truth.
+// `threads_profile_picture_url` is a display artifact like post media: a URL outside the media
+// allowlist is dropped to `null`, never rewritten or substituted.
 function mapProfile(value: unknown, configuredUserId: string): ThreadsProfile {
   const drift = () => new ProviderError('UPSTREAM_ERROR', 'The Threads profile response was not recognized.');
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw drift();
@@ -332,8 +334,8 @@ function mapProfile(value: unknown, configuredUserId: string): ThreadsProfile {
   if (id !== configuredUserId) {
     throw new ProviderError('UPSTREAM_ERROR', 'The Threads profile response did not match the configured account.');
   }
-  const text = (field: unknown): string | null =>
-    typeof field === 'string' && field.trim() !== '' ? field : null;
+  const text = (field: unknown, maxLength: number): string | null =>
+    typeof field === 'string' && field.trim() !== '' && field.length <= maxLength ? field : null;
   const isVerified = typeof item.is_verified === 'boolean' ? item.is_verified : null;
   const picture = typeof item.threads_profile_picture_url === 'string' && isOfficialThreadsMediaUrl(item.threads_profile_picture_url)
     ? item.threads_profile_picture_url
@@ -342,8 +344,8 @@ function mapProfile(value: unknown, configuredUserId: string): ThreadsProfile {
     provider: 'threads',
     id,
     username,
-    display_name: text(item.name),
-    biography: text(item.threads_biography),
+    display_name: text(item.name, MAX_THREADS_PROFILE_NAME_LENGTH),
+    biography: text(item.threads_biography, MAX_THREADS_BIOGRAPHY_LENGTH),
     profile_picture_url: picture,
     is_verified: isVerified
   });

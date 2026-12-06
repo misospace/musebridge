@@ -669,11 +669,13 @@ export type ThreadsMentionsListInput = z.infer<typeof threadsMentionsListInputSc
 // username, and the live mapper refuses a response whose `id` is not the configured user id.
 // `id` and `username` are the stable account anchor; `display_name`, `biography`, and
 // `is_verified` are optional provider metadata — a field the provider did not return (or sent in
-// an unreadable shape) is `null` (unknown), never invented. `profile_picture_url` is a display
-// artifact like post media: it passes only the media-URL allowlist over HTTPS and is dropped to
-// `null` when the provider returns a URL outside it — never rewritten, never substituted.
-const MAX_THREADS_PROFILE_NAME_LENGTH = 200;
-const MAX_THREADS_BIOGRAPHY_LENGTH = 2000;
+// an unreadable shape, including text past its length bound) is `null` (unknown), never invented
+// and never truncated. The live mapper calls the exported bounds directly so schema and mapper
+// cannot drift on what "unreadable" means. `profile_picture_url` is a display artifact like post
+// media: it passes only the media-URL allowlist over HTTPS and is dropped to `null` when the
+// provider returns a URL outside it — never rewritten, never substituted.
+export const MAX_THREADS_PROFILE_NAME_LENGTH = 200;
+export const MAX_THREADS_BIOGRAPHY_LENGTH = 2000;
 
 export const threadsProfileSchema = z.object({
   provider: z.literal('threads'),
