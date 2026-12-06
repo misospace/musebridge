@@ -116,11 +116,11 @@ type ThreadsBackendMethod = {
 /**
  * A backend capability a tool needs before it may be registered. The requirement rides on the
  * tool entry itself, so a gated tool cannot be forgotten by a separate gate list. Today the
-  * capability is a conversation backend method, a `mautrix-meta` boundary method, a primary
-  * marketplace backend method (#279), or a Threads backend method (#283) — the only surfaces
-  * gated per method — so a
- * requirement naming another surface's method is a compile error rather than a tool that
- * silently never registers.
+ * capability is a conversation backend method, a `mautrix-meta` boundary method, a primary
+ * marketplace backend method (#279), or a Threads backend method (#283) — the only surfaces
+ * gated per method — so every variant denies the other surfaces' keys and a requirement
+ * naming two surfaces' methods is a compile error rather than a tool whose gate silently
+ * prefers one key.
  */
 type ToolRequirement =
   | {
@@ -128,18 +128,21 @@ type ToolRequirement =
     readonly method: ConversationBackendMethod;
     readonly metaMethod?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The `mautrix-meta` boundary method that must exist for the tool to be usable (#195). */
     readonly metaMethod: MautrixMetaBackendMethod;
     readonly method?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The primary marketplace backend method that must exist for the tool to be usable (#279). */
     readonly marketplaceMethod: MarketplaceBackendMethod;
     readonly method?: never;
     readonly metaMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The Threads social backend method that must exist for the tool to be usable (#283). */
