@@ -43,6 +43,7 @@ import {
   type ThreadSendInput,
   type ThreadBackfillInput,
   type ThreadsPost,
+  type ThreadsProfile,
   type ThreadsReply
 } from './domain.js';
 import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
@@ -216,6 +217,10 @@ export interface ThreadsBackend {
   listOwnPosts(input: ReturnType<typeof threadsPostsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsPostPage> | ThreadsPostPage;
   listReplies(input: ReturnType<typeof threadsRepliesListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsReplyPage | null> | ThreadsReplyPage | null;
   listMentions(input: ReturnType<typeof threadsMentionsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsMentionPage> | ThreadsMentionPage;
+  // Own-account profile read (#283). Optional like the other per-capability gates: a backend
+  // without a validated profile read simply does not advertise the tool. Never takes a
+  // caller-selected id — the account is whichever one the backend is configured for.
+  getOwnProfile?(signal: AbortSignal): Promise<ThreadsProfile | null> | ThreadsProfile | null;
 }
 
 // The experimental `mautrix-meta` Messenger transport (#195). Deliberately a *separate*

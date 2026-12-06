@@ -37,7 +37,9 @@ export class ThreadsClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly accessToken: string;
-  private readonly threadsUserId: string;
+  // Public so the backend can pin a profile response's `id` to the account this client is
+  // configured for; the credential itself stays private.
+  readonly threadsUserId: string;
 
   constructor(options: ThreadsClientOptions) {
     if (!options || typeof options !== 'object') throw new TypeError('options must be an object');
@@ -94,6 +96,15 @@ export class ThreadsClient {
       params.set('after', options.after);
     }
     return this.apiRequest(`/${encodeURIComponent(this.threadsUserId)}/mentions?${params}`, signal);
+  }
+
+  async getOwnProfile(signal?: AbortSignal): Promise<unknown> {
+    const params = new URLSearchParams();
+    // The documented profile projection for the `threads_basic` scope (#283). Exactly the
+    // fields the mapper interprets — an unrequested field would silently widen the contract,
+    // and `recently_searched_keywords` (also retrievable) is deliberately not requested.
+    params.set('fields', 'id,username,name,threads_profile_picture_url,threads_biography,is_verified');
+    return this.apiRequest(`/${encodeURIComponent(this.threadsUserId)}?${params}`, signal);
   }
 
   async listReplies(input: { mediaId: string; after?: string }, signal?: AbortSignal): Promise<unknown> {
