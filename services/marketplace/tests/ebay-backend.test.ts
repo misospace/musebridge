@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EbayShoppingBackend } from '../src/ebay-backend.js';
 import { ProviderError } from '../src/backend.js';
+import type { EbayDeliveryDestination } from '../src/ebay.js';
 import { productOfferSchema, shoppingFetchInputSchema, shoppingSearchInputSchema } from '../src/domain.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/ebay/${name}`, import.meta.url), 'utf8'));
@@ -298,5 +299,107 @@ describe('EbayShoppingBackend requestTimeoutMs validation', () => {
   });
   it.each([0, -1, 1.5, Number.NaN])('keeps rejecting invalid %s', (requestTimeoutMs) => {
     expect(() => new EbayShoppingBackend(options(), { requestTimeoutMs })).toThrow(RangeError);
+  });
+});
+
+describe('EbayShoppingBackend shipping evidence (#287)', () => {
+  const DESTINATION: EbayDeliveryDestination = { country: 'CA', postalCode: 'T2P1G9' };
+  const row = (itemId: string, extra: Record<string, unknown> = {}) => ({
+    itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`,
+    price: { value: '10.00', currency: 'USD' }, ...extra
+  });
+  const page = (...rows: unknown[]) => ({ itemSummaries: rows, total: rows.length });
+  const stub = (payload: unknown, destination?: EbayDeliveryDestination) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    destination,
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+
+  it('classifies an origin-side figure as destination none without a configured destination', async () => {
+    const offers = await stub(page(row('v1|8101|0', {
+      shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '3.25', currency: 'USD' } }]
+    }))).search(searchInput, signal());
+    const parsed = productOfferSchema.parse(offers[0]);
+    expect(parsed.shipping_evidence).toEqual({ destination: 'none', service: 'single' });
+  });
+
+  it('confirms a CALCULATED rate as provider provenance under a configured destination', async () => {
+    const offers = await stub(page(row('v1|8102|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } }]
+    })), DESTINATION).search(searchInput, signal());
+    const parsed = productOfferSchema.parse(offers[0]);
+    expect(parsed.shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'single' });
+    expect(parsed.shipping_cost).toBe(7.5);
+  });
+
+  it('keeps a flat rate requested_unverified even with a destination configured', async () => {
+    const offers = await stub(page(row('v1|8103|0', {
+      shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '3.25', currency: 'USD' } }]
+    })), DESTINATION).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence).toEqual({ destination: 'requested_unverified', service: 'single' });
+  });
+
+  it('reports ambiguous service when several options ride one estimate', async () => {
+    const offers = await stub(page(row('v1|8104|0', {
+      shippingOptions: [
+        { shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } },
+        { shippingCostType: 'FIXED', shippingCost: { value: '12.00', currency: 'USD' } }
+      ]
+    })), DESTINATION).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'ambiguous' });
+  });
+
+  it('reports none service with a null cost for an empty or absent shippingOptions list', async () => {
+    const offers = await stub(page(row('v1|8105|0', { shippingOptions: [] }), row('v1|8106|0'))).search(searchInput, signal());
+    expect(offers).toHaveLength(2);
+    for (const offer of offers) {
+      const parsed = productOfferSchema.parse(offer);
+      expect(parsed.shipping_evidence).toEqual({ destination: 'none', service: 'none' });
+      expect(parsed.shipping_cost).toBeNull();
+    }
+  });
+
+  it('never asserts provider confirmation when the response carries no CALCULATED marker', async () => {
+    // The provider may ignore the destination header and filters entirely; an unknown layout
+    // with a destination configured still yields a schema-valid, non-confirmed estimate.
+    const offers = await stub(page(
+      row('v1|8107|0', { shippingOptions: [{ shippingCostType: 'FLAT_RATE', shippingCost: { value: '9.99', currency: 'USD' } }] }),
+      row('v1|8108|0', { shippingOptions: [] })
+    ), DESTINATION).search(searchInput, signal());
+    for (const offer of offers) {
+      const parsed = productOfferSchema.parse(offer);
+      expect(parsed.shipping_evidence?.destination).not.toBe('provider_confirmed');
+      expect(parsed.shipping_evidence?.destination).toBe('requested_unverified');
+    }
+  });
+
+  it('maps free, unspecified, and calculated shipping costs, preserving the option own currency', async () => {
+    const offers = await stub(page(
+      row('v1|8201|0', { shippingOptions: [{ shippingCostType: 'FREE', shippingCost: { value: '0.00', currency: 'USD' } }] }),
+      row('v1|8202|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { currency: 'USD' } }] }),
+      row('v1|8203|0', { shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '4.25', currency: 'USD' } }] }),
+      row('v1|8204|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '4.00', currency: 'CAD' } }] })
+    )).search(searchInput, signal());
+    const parsed = offers.map((offer) => productOfferSchema.parse(offer));
+    expect(Object.fromEntries(parsed.map((offer) => [offer.id, offer.shipping_cost]))).toEqual({
+      'v1|8201|0': 0, 'v1|8202|0': null, 'v1|8203|0': 4.25, 'v1|8204|0': 4
+    });
+    // A shipping currency differing from the price currency is the provider's own statement,
+    // never defaulted to USD.
+    expect(parsed[3]!.shipping_currency).toBe('CAD');
+    expect(parsed[1]!.shipping_currency).toBeNull();
+  });
+
+  it('never echoes the configured postal code in mapped output', async () => {
+    const offers = await stub(page(row('v1|8109|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } }]
+    })), DESTINATION).search(searchInput, signal());
+    const parsed = productOfferSchema.parse(offers[0]);
+    expect(JSON.stringify(parsed)).not.toContain('T2P1G9');
+    expect(Object.keys(parsed.shipping_evidence!).sort()).toEqual(['destination', 'service']);
   });
 });

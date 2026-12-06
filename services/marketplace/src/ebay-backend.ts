@@ -1,5 +1,5 @@
 import { ProviderError, type ShoppingBackend } from './backend.js';
-import { productOfferSchema, type ProductOffer } from './domain.js';
+import { productOfferSchema, shippingEvidenceSchema, type ProductOffer } from './domain.js';
 import { EbayClient, EbayHttpError, type EbayClientOptions } from './ebay.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -21,7 +21,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         if (Array.isArray(payload?.itemSummaries) && payload.itemSummaries.length > 0) {
           const offers: ProductOffer[] = [];
           for (const item of payload.itemSummaries) {
-            const offer = mapOffer(item, false);
+            const offer = mapOffer(item, false, this.client.destinationRequested);
             // An unmappable row is schema drift, not a result to skip: silently dropping rows
             // turns a nonempty provider page into a partial or empty success indistinguishable
             // from a genuine zero-result search, hiding provider drift from shopping
@@ -54,7 +54,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         const item = restful
           ? await this.client.getItemByRestfulId(id, requestSignal)
           : await this.client.getItemByLegacyId(id, requestSignal);
-        const offer = mapOffer(item, true);
+        const offer = mapOffer(item, true, this.client.destinationRequested);
         if (!offer) throw new ProviderError('UPSTREAM_ERROR', 'The eBay item could not be mapped to a product offer.');
         return offer;
       } catch (error) {
@@ -79,7 +79,7 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
-function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
+function mapOffer(value: unknown, detail: boolean, destinationRequested: boolean): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
   const rawId = typeof item.itemId === 'string' ? item.itemId : '';
@@ -99,7 +99,8 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   // than default the currency (the marketplace id is pinned to EBAY_US today; a numeric
   // price with no currency would be unattributable in any marketplace).
   if (price !== null && typeof priceCurrency !== 'string') return null;
-  const option = Array.isArray(item.shippingOptions) ? item.shippingOptions[0] : undefined;
+  const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
+  const option = options[0];
   const shipping = option?.shippingCost;
   const shippingValue = typeof shipping?.value === 'string' ? shipping.value : undefined;
   // eBay marks free shipping with shippingCostType on the option, not a field on the cost.
@@ -109,6 +110,16 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
     : freeShipping || shippingValue === '0' || shippingValue === '0.00'
       ? 0
       : shippingValue !== undefined && shippingValue.trim() !== '' ? Number(shippingValue) : null;
+  // Bounded shipping provenance (#287). `service` says how many options the response carried — the
+  // first is reported as the figure but is never claimed to be the cheapest or a guaranteed option.
+  // `destination` classifies the cost against a configured destination: only an explicit CALCULATED
+  // shippingCostType is the provider's own statement that the rate is computed for the buyer's
+  // location, so that alone earns 'provider_confirmed'; any other marker under a requested destination
+  // is an estimate that was not proven destination-specific. Taxes, duties, and checkout totals stay out.
+  const service = options.length === 0 ? 'none' : options.length === 1 ? 'single' : 'ambiguous';
+  const destination = !destinationRequested
+    ? 'none'
+    : option?.shippingCostType === 'CALCULATED' ? 'provider_confirmed' : 'requested_unverified';
   const city = item.itemLocation?.city;
   const country = item.itemLocation?.country;
   const location = typeof city === 'string' && city ? `${city}${typeof country === 'string' && country ? `, ${country}` : ''}` : typeof country === 'string' && country ? country : null;
@@ -122,6 +133,7 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
     // Currency is only meaningful paired with a numeric cost — a currency without a cost
     // (unspecified value, free shipping) is not interpretable.
     shipping_currency: typeof shippingCost === 'number' ? typeof shipping.currency === 'string' ? shipping.currency : null : null,
+    shipping_evidence: shippingEvidenceSchema.parse({ destination, service }),
     location, seller: typeof item.seller?.username === 'string' && item.seller.username ? { name: item.seller.username } : null,
     posted_at: null, updated_at: null,
     images: [item.image?.imageUrl, ...(Array.isArray(item.additionalImages) ? item.additionalImages.map((image: any) => image?.imageUrl) : [])].filter((image): image is string => typeof image === 'string').slice(0, 6),

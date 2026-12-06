@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.15.0';
+export const SCHEMA_VERSION = '1.16.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -151,6 +151,34 @@ export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unk
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
 const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
+// Shipping-estimate provenance (#287), additive in schema 1.16.0. `shipping_cost` is always a
+// provider estimate, never a guaranteed landed total (taxes, duties, and the checkout total stay
+// separate). This bounded metadata says how much of that estimate the provider actually grounded in
+// a delivery destination, and is the only place the destination state is disclosed — it carries no
+// country and never the postal code.
+//   `destination`:
+//     - 'none' — no delivery destination configured; the figure is the listing's origin-side estimate.
+//     - 'requested_unverified' — a destination context was sent, but the response does not prove the
+//       figure was recomputed for it (e.g. eBay's shipping type is flat/free, or a provider ignores
+//       the context header).
+//     - 'provider_confirmed' — a destination context was sent AND the provider declared the figure a
+//       calculated rate (`shippingCostType: CALCULATED`), its own statement that the cost is computed
+//       for the supplied destination. Never asserted without that response evidence.
+//   `service`:
+//     - 'none' — the response carried no shipping option.
+//     - 'single' — exactly one option; the figure is that one service.
+//     - 'ambiguous' — the response offered more than one option and does not rank them, so the figure
+//       is one service's cost, not the cheapest or a guaranteed-available one.
+export const shippingEstimateProvenanceSchema = z.enum(['none', 'requested_unverified', 'provider_confirmed']);
+export const shippingServiceCountSchema = z.enum(['none', 'single', 'ambiguous']);
+
+export const shippingEvidenceSchema = z.object({
+  destination: shippingEstimateProvenanceSchema,
+  service: shippingServiceCountSchema
+}).strict();
+
+export type ShippingEvidence = z.infer<typeof shippingEvidenceSchema>;
+
 export const productOfferSchema = z.object({
   provider: z.literal('ebay'),
   id: listingIdSchema,
@@ -163,6 +191,9 @@ export const productOfferSchema = z.object({
   availability: productAvailabilitySchema,
   shipping_cost: z.number().finite().nonnegative().nullable(),
   shipping_currency: currencyCodeSchema.nullable(),
+  // Optional and additive: a backend that predates destination-aware shipping omits it rather than
+  // failing output validation, and the eBay backend always emits it so every estimate is classified.
+  shipping_evidence: shippingEvidenceSchema.optional(),
   location: z.string().max(MAX_LOCATION_LENGTH).nullable(),
   seller: sellerSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),

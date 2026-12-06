@@ -49,7 +49,7 @@ Honest caveats that hold either way:
 
 - **Rate limits**: on the order of thousands of calls/day on default tiers (confirm exact numbers on the developer dashboard; do not trust the research figure).
 - **Quantity/availability divergence**: reported quantities are known to diverge from live state for multi-quantity listings. Treat stock as a fact with a timestamp, not a guarantee.
-- **Shipping figures are not destination-validated.** No `X-EBAY-C-ENDUSERCTX` context is sent, so returned shipping costs reflect the listing's own shipping setup, not a landed-cost quote to the operator's address. Treat `shipping_cost` as an origin-side fact; threading a configured delivery destination is a follow-up, not part of this wave.
+- **Shipping figures are provider estimates, not guaranteed landed totals.** The client can send an operator-configured buyer destination, so the figure can reflect a delivery context — but it is never a checkout total (taxes, duties, and the final price stay separate) and it is never asserted as destination-specific unless the provider proves it. See "Destination-aware shipping (#287)" below.
 - **ToS**: API use for personal tooling is fine; reselling data or building a competing marketplace is not. Direct scraping of ebay.com remains prohibited — API only.
 
 ## What is verified vs assumed
@@ -82,8 +82,12 @@ productOffer = {
   currency: string                  // ISO 4217, 3 chars
   condition: 'new' | 'used' | 'refurbished' | 'unknown'
   availability: 'in_stock' | 'out_of_stock' | 'preorder' | 'unknown'
-  shipping_cost: number | null      // null when the source does not separate it
+  shipping_cost: number | null      // null when the source does not separate it; always an estimate
   shipping_currency: string | null
+  shipping_evidence?: {             // (#287) how much of the estimate the provider grounded in a destination
+    destination: 'none' | 'requested_unverified' | 'provider_confirmed'
+    service: 'none' | 'single' | 'ambiguous'
+  }
   location: string | null
   seller: { id?, name?, url? } | null
   posted_at: string | null          // ISO 8601
@@ -123,9 +127,32 @@ Alternatives considered: a separate `services/shopping` package (rejected for no
 
 - **No Amazon.** Blocked by affiliate-sales prerequisites; revisit only if the operator decides the Keepa/API budget is worth it.
 - **No price history endpoint** in the first slice, and none is planned: Marketplace Insights (sold-item history) is a Limited Release closed to new users, so sold-price benchmarking is not attainable through eBay's sanctioned path for this operator.
-- **Single marketplace locale, hardcoded `EBAY_US`.** The client pins the marketplace id header and the search price-filter currency; multi-locale is a parameter later, not a design change (the code carries a comment marking where to thread it).
+- **Single marketplace locale, hardcoded `EBAY_US`.** The client pins the marketplace id header and the search price-filter currency; multi-locale is a parameter later, not a design change (the code carries a comment marking where to thread it). A configured *delivery* destination (see below) is separate from the seller-side marketplace locale and does not change either.
 - **eBay mapping covers a subset of the `state` vocabulary.** Live eBay responses only ever produce `state: 'active'` or `'unknown'` (an ended item is unknown, never `sold` — these endpoints cannot prove a sale); `sold`/`pending` appear only in the synthetic fixtures. Documented so consumers do not read the enum as a promise.
 - **No comparison logic in Musebridge.** Cross-site ranking/deal scoring is Miso's job; Musebridge returns facts per source.
+
+## Destination-aware shipping (#287)
+
+The original wave shipped origin-side shipping figures with no destination context. This section records the independently supported path and exactly what the implementation does and does not claim.
+
+**Provider contract (verified against the current eBay Browse reference, Dec 2026).**
+
+- The optional-but-recommended `X-EBAY-C-ENDUSERCTX: contextualLocation=...` header improves the estimated delivery window and is *required* for calculated shipping. Its documented form is `contextualLocation=country=CA,zip=T2P1G9`, where the inner `name=value` pairs must be URL-encoded, so the header value is `contextualLocation=country%3DCA%2Czip%3DT2P1G9`. When using it, the country code is always included, plus the postal code where the country uses one.
+- The `filter` parameter supports `deliveryCountry:CA` (items shippable to that ISO 3166-1 alpha-2 country) and `deliveryPostalCode:T2P1G9` (items shippable to that postal code); `deliveryPostalCode` must be used with `deliveryCountry`.
+
+**What the implementation does.**
+
+- An operator may configure a deployment-scoped destination through `EBAY_DELIVERY_COUNTRY` (ISO alpha-2) and optional `EBAY_DELIVERY_POSTAL_CODE` (seams `ebayDeliveryCountry` / `ebayDeliveryPostalCode`). It is explicit operator configuration only — never inferred from a listing or memory, and sent only to eBay's Browse API (never the token exchange, never another provider).
+- When configured, every Browse search and item call carries the encoded contextualLocation header, and search additionally applies `deliveryCountry` (and `deliveryPostalCode` when a postal code is set) as a delivery-eligibility filter. Absent configuration preserves the prior behavior exactly: no header, no delivery filter, no `destination`-specific claim.
+
+**What the implementation never claims.**
+
+- `shipping_cost` remains a provider estimate, never a guaranteed landed total. Taxes, duties, and the checkout total stay entirely out of this surface.
+- The first shipping option is not assumed to be the cheapest or a guaranteed-available one. Each offer carries bounded `shipping_evidence`: `service` is `none`/`single`/`ambiguous` by how many options the response returned, so a lone figure is never silently presented as the best price.
+- The destination is classified honestly, not asserted. `shipping_evidence.destination` is `none` (no destination configured), `requested_unverified` (context sent but the response does not prove the figure was recomputed for it — a flat/free type, or a provider that ignores or rejects the context), or `provider_confirmed` only when the response's own `shippingCostType` is `CALCULATED`, eBay's statement that the rate is computed for the supplied destination.
+- The postal code is PII. It is validated against a static grammar, URL-encoded into the one documented header, and never appears in logs, `marketplace_status`, errors, or tool output. A destination that fails validation is a startup `RangeError`; the message names only the offending variable, never its value.
+
+**Validation status.** Header construction, the delivery filters, the evidence classification, the PII guarantees, and the absent-destination compatibility are all covered by mocked (loopback) Browse responses. Production Browse access remains gated by eBay's Application Growth Check and is validated separately by the operator checklist — this change makes no live-provider call and does not change that gate.
 
 ## Validation plan
 
