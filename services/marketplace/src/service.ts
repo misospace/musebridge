@@ -7,6 +7,7 @@ import { FixtureBackend, type ConversationBackend, type EventsBackend, type Maut
 import { FixtureEventsBackend, FixtureShoppingBackend, FixtureThreadsBackend } from './fixtures.js';
 import { EbayClient } from './ebay.js';
 import { EbayShoppingBackend } from './ebay-backend.js';
+import { ebayMarketplace, parseEbayMarketplaceId, type EbayMarketplaceId } from './ebay-market.js';
 import { TicketmasterClient } from './ticketmaster.js';
 import { TicketmasterEventsBackend } from './ticketmaster-backend.js';
 import { ThreadsClient } from './threads.js';
@@ -51,6 +52,8 @@ export interface ServiceOptions {
   backendKind?: 'fixture' | 'facebook';
   shoppingBackendKind?: 'fixture' | 'ebay';
   shopping?: ShoppingBackend;
+  /** Deployment-scoped eBay Browse marketplace (#286); environment form `EBAY_MARKETPLACE_ID`. Defaults to EBAY_US/USD. */
+  ebayMarketplaceId?: EbayMarketplaceId;
   eventsBackendKind?: 'fixture' | 'ticketmaster';
   events?: EventsBackend;
   threadsBackendKind?: 'fixture' | 'threads';
@@ -169,10 +172,14 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   if (options.shopping !== undefined && options.shoppingBackendKind !== undefined) {
     throw new TypeError('shopping and shoppingBackendKind cannot both select a backend');
   }
+  // The marketplace is resolved even when a host injects the backend, so an invalid
+  // EBAY_MARKETPLACE_ID fails startup the same way regardless of assembly path (#286).
+  const ebayMarketplaceId = options.ebayMarketplaceId ?? parseEbayMarketplaceId(process.env.EBAY_MARKETPLACE_ID);
   const shopping = options.shopping ?? (shoppingBackendKind === 'ebay'
     ? new EbayShoppingBackend(new EbayClient({
       clientId: requiredEnv('EBAY_CLIENT_ID'),
-      clientSecret: requiredEnv('EBAY_CLIENT_SECRET')
+      clientSecret: requiredEnv('EBAY_CLIENT_SECRET'),
+      marketplaceId: ebayMarketplaceId
     }))
     : new FixtureShoppingBackend());
   const eventsBackendKind = options.eventsBackendKind ?? parseEventsBackendKind(process.env.EVENTS_BACKEND);
@@ -554,6 +561,9 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
         metaConversations,
         messengerTransport,
         shopping,
+        ...(shoppingBackendKind === 'ebay' && options.shopping === undefined
+          ? { shoppingMarketplaceCurrency: ebayMarketplace(ebayMarketplaceId).currency }
+          : {}),
         events,
         threads,
         authorizer,

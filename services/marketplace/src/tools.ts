@@ -410,6 +410,8 @@ export interface MarketplaceToolOptions {
   /** The Messenger conversation transport this deployment selected; reported by `marketplace_status` when set. */
   messengerTransport?: 'browser' | 'mautrix-meta';
   shopping?: ShoppingBackend;
+  /** ISO 4217 currency of the configured eBay Browse marketplace (#286); reported on the shopping capability row. */
+  shoppingMarketplaceCurrency?: string;
   events?: EventsBackend;
   threads?: ThreadsBackend;
 }
@@ -744,7 +746,8 @@ export function registerMarketplaceTools(
             ...(messengerSessionAssessment ? { messenger_session: { status: messengerSessionAssessment() } } : {}),
             capabilities: [
               { surface: marketplaceScope.surface, provider: marketplaceScope.provider, backend: backendName },
-              { surface: shoppingScope.surface, provider: shoppingScope.provider, backend: options.shopping?.name ?? null },
+              { surface: shoppingScope.surface, provider: shoppingScope.provider, backend: options.shopping?.name ?? null,
+                ...(options.shoppingMarketplaceCurrency !== undefined ? { currency: options.shoppingMarketplaceCurrency } : {}) },
               { surface: messengerScope.surface, provider: messengerScope.provider, backend: options.conversations?.name ?? null },
               { surface: messengerMetaScope.surface, provider: messengerMetaScope.provider, backend: options.metaConversations?.name ?? null },
               { surface: eventsScope.surface, provider: eventsScope.provider, backend: options.events?.name ?? null },

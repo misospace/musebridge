@@ -10,12 +10,14 @@ let server: Server;
 let origin = '';
 let mode = 'normal';
 let lastPath = '';
+let lastUrl = '';
 let lastMarketplaceId = '';
 
 beforeAll(async () => {
   server = createServer((req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
     lastPath = pathname;
+    lastUrl = req.url ?? '';
     const marketplaceHeader = req.headers['x-ebay-c-marketplace-id'];
     lastMarketplaceId = Array.isArray(marketplaceHeader) ? marketplaceHeader[0] ?? '' : marketplaceHeader ?? '';
     if (pathname.endsWith('/oauth2/token')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(fixture('token.json'))); return; }
@@ -232,6 +234,55 @@ describe('EbayShoppingBackend', () => {
     expect(error.code).toBe('RATE_LIMITED');
     expect(error.metadata.retry_after).toBeUndefined();
     expect('retry_after' in error.metadata).toBe(false);
+  });
+});
+
+describe('EbayShoppingBackend marketplace context (#286)', () => {
+  const caBackend = () => new EbayShoppingBackend({ clientId: 'synthetic', clientSecret: 'synthetic', baseUrl: origin, marketplaceId: 'EBAY_CA' });
+  const pricedInput = shoppingSearchInputSchema.parse({ query: 'synthetic', limit: 10, min_price: 5, max_price: 40 });
+  const lastFilter = () => new URL(lastUrl, origin).searchParams.get('filter');
+
+  it('exposes the configured marketplace on the backend', () => {
+    expect(caBackend().marketplace).toEqual({ id: 'EBAY_CA', currency: 'CAD', country: 'CA' });
+    expect(backend().marketplace).toEqual({ id: 'EBAY_US', currency: 'USD', country: 'US' });
+  });
+  it('sends EBAY_CA on search and on both fetch routes', async () => {
+    mode = 'normal';
+    await caBackend().search(searchInput, signal());
+    expect(lastMarketplaceId).toBe('EBAY_CA');
+    await caBackend().fetch(shoppingFetchInputSchema.parse({ id: 'v1|123456789012|0' }), signal());
+    expect(lastPath).toBe(`/buy/browse/v1/item/${encodeURIComponent('v1|123456789012|0')}`);
+    expect(lastMarketplaceId).toBe('EBAY_CA');
+    await caBackend().fetch(shoppingFetchInputSchema.parse({ id: '123456789012' }), signal());
+    expect(lastPath).toBe('/buy/browse/v1/item/get_item_by_legacy_id');
+    expect(lastMarketplaceId).toBe('EBAY_CA');
+  });
+  it('interprets price bounds in the configured marketplace currency', async () => {
+    mode = 'normal';
+    await caBackend().search(pricedInput, signal());
+    expect(lastFilter()).toBe('price:[5..40],priceCurrency:CAD');
+    await backend().search(pricedInput, signal());
+    expect(lastFilter()).toBe('price:[5..40],priceCurrency:USD');
+  });
+  it('keeps provider-returned offer currencies verbatim regardless of the configured marketplace', async () => {
+    const rows = [
+      { itemId: 'v1|8001|0', itemWebUrl: 'https://www.ebay.com/itm/8001', title: 'Synthetic EUR Row', price: { value: '9.00', currency: 'EUR' } },
+      { itemId: 'v1|8002|0', itemWebUrl: 'https://www.ebay.com/itm/8002', title: 'Synthetic GBP Row', price: { value: '7.00', currency: 'GBP' } },
+      { itemId: 'v1|8003|0', itemWebUrl: 'https://www.ebay.com/itm/8003', title: 'Synthetic Priceless Row' }
+    ];
+    const stub = (marketplaceId?: 'EBAY_US' | 'EBAY_CA') => new EbayShoppingBackend({
+      clientId: 'synthetic',
+      clientSecret: 'synthetic',
+      baseUrl: 'http://127.0.0.1:1',
+      ...(marketplaceId ? { marketplaceId } : {}),
+      fetchImpl: async (input) => Response.json(
+        String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : { itemSummaries: rows, total: rows.length }
+      )
+    });
+    for (const configured of [stub(), stub('EBAY_CA')]) {
+      const offers = await configured.search(searchInput, signal());
+      expect(offers.map((offer) => offer.currency)).toEqual(['EUR', 'GBP', 'USD']);
+    }
   });
 });
 

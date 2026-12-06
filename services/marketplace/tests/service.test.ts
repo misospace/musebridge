@@ -10,7 +10,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { FIXTURE_CONVERSATIONS, FIXTURE_EVENTS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
-import type { ConversationBackend, EventsBackend, MarketplaceBackend } from '../src/backend.js';
+import type { ConversationBackend, EventsBackend, MarketplaceBackend, ShoppingBackend } from '../src/backend.js';
+import { parseEbayMarketplaceId } from '../src/ebay-market.js';
 import { BrowserSessionManager } from '../src/browser.js';
 import { FACEBOOK_MESSENGER_INBOX_PATH } from '../src/facebook.js';
 import { ProviderError } from '../src/index.js';
@@ -781,6 +782,61 @@ describe('fixture MCP service', () => {
     expect(() => createMarketplaceService()).toThrow(/EBAY_CLIENT_ID/);
   });
 
+  it('parses the eBay marketplace setting with an allowlisted default (#286)', () => {
+    expect(parseEbayMarketplaceId(undefined)).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('  ')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('EBAY_US')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId(' EBAY_CA ')).toBe('EBAY_CA');
+    for (const invalid of ['EBAY_UK', 'ebay_us', 'garbage']) {
+      expect(() => parseEbayMarketplaceId(invalid)).toThrow(RangeError);
+      expect(() => parseEbayMarketplaceId(invalid)).toThrow(/EBAY_MARKETPLACE_ID/);
+    }
+  });
+
+  it('fails EBAY_MARKETPLACE_ID startup even with a host-injected shopping backend (#286)', () => {
+    vi.stubEnv('SHOPPING_BACKEND', 'ebay');
+    vi.stubEnv('EBAY_CLIENT_ID', 'synthetic');
+    vi.stubEnv('EBAY_CLIENT_SECRET', 'synthetic');
+    vi.stubEnv('EBAY_MARKETPLACE_ID', 'nope');
+    expect(() => createMarketplaceService()).toThrow(RangeError);
+    expect(() => createMarketplaceService()).toThrow(/EBAY_MARKETPLACE_ID/);
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    expect(() => createMarketplaceService({ shopping: injected })).toThrow(/EBAY_MARKETPLACE_ID/);
+  });
+
+  it('reports the configured eBay marketplace currency on the shopping capability row (#286)', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    vi.stubEnv('SHOPPING_BACKEND', 'ebay');
+    vi.stubEnv('EBAY_CLIENT_ID', 'synthetic');
+    vi.stubEnv('EBAY_CLIENT_SECRET', 'synthetic');
+    vi.stubEnv('EBAY_MARKETPLACE_ID', 'EBAY_CA');
+    service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0 });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const status = structured(await (await connectClient()).callTool({ name: 'marketplace_status', arguments: {} }));
+    expect(status.shopping_backend).toBe('ebay');
+    expect(status.capabilities.find((row: any) => row.surface === 'shopping'))
+      .toEqual({ surface: 'shopping', provider: 'ebay', backend: 'ebay', currency: 'CAD' });
+  });
+
+  it('omits the shopping capability currency for fixture and host-injected shopping backends (#286)', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0, shopping: injected });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const status = structured(await (await connectClient()).callTool({ name: 'marketplace_status', arguments: {} }));
+    expect(status.capabilities.find((row: any) => row.surface === 'shopping'))
+      .toEqual({ surface: 'shopping', provider: 'ebay', backend: 'synthetic-shopping' });
+  });
+
   it('parses events backend selection and requires a Ticketmaster key only when selected', () => {
     expect(parseEventsBackendKind(undefined)).toBe('fixture');
     expect(parseEventsBackendKind('ticketmaster')).toBe('ticketmaster');
@@ -1024,7 +1080,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.15.0',
+      schema_version: '1.16.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1162,7 +1218,7 @@ describe('fixture MCP service', () => {
     expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.15.0');
+    expect(customStatus.schema_version).toBe('1.16.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1443,7 +1499,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.15.0');
+    expect(structured(third).schema_version).toBe('1.16.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {

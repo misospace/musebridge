@@ -1,12 +1,16 @@
 import { ProviderError, type ShoppingBackend } from './backend.js';
 import { productOfferSchema, type ProductOffer } from './domain.js';
 import { EbayClient, EbayHttpError, type EbayClientOptions } from './ebay.js';
+import type { EbayMarketplace } from './ebay-market.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
 export class EbayShoppingBackend implements ShoppingBackend {
   readonly name = 'ebay';
   private readonly client: EbayClient;
   private readonly requestTimeoutMs: number;
+
+  /** The deployment's configured Browse marketplace; its currency is what price bounds mean. */
+  get marketplace(): EbayMarketplace { return this.client.marketplace; }
 
   constructor(client: EbayClient | EbayClientOptions, options: { requestTimeoutMs?: number } = {}) {
     this.client = client instanceof EbayClient ? client : new EbayClient(client);
@@ -96,8 +100,8 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   const price = priceValue === undefined || priceValue === null || priceValue === '' ? null : Number(priceValue);
   const priceCurrency = item.price?.currency;
   // A numeric price without a currency marker cannot be attributed — drop the row rather
-  // than default the currency (the marketplace id is pinned to EBAY_US today; a numeric
-  // price with no currency would be unattributable in any marketplace).
+  // than default it to the configured marketplace currency; a numeric price with no
+  // currency is unattributable in any marketplace (#286).
   if (price !== null && typeof priceCurrency !== 'string') return null;
   const option = Array.isArray(item.shippingOptions) ? item.shippingOptions[0] : undefined;
   const shipping = option?.shippingCost;
@@ -115,6 +119,8 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
+    // A provider-returned currency is always kept as-is; the 'USD' label rides only on an
+    // offer with no price at all, where there is no amount to misread (#286).
     price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : 'USD',
     condition: condition(item.condition),
     availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
