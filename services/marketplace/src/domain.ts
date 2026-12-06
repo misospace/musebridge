@@ -347,7 +347,7 @@ export const capabilitySchema = z.object({
   provider: z.enum(['facebook', 'ebay', 'ticketmaster', 'threads']),
   backend: backendNameSchema.nullable(),
   // The deployment's configured Browse marketplace currency (#286); only the shopping row carries it.
-  currency: z.string().regex(/^[A-Z]{3}$/).optional()
+  currency: currencyCodeSchema.optional()
 }).strict();
 
 export const statusSuccessSchema = z.object({

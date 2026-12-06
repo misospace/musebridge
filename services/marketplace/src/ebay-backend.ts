@@ -25,7 +25,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         if (Array.isArray(payload?.itemSummaries) && payload.itemSummaries.length > 0) {
           const offers: ProductOffer[] = [];
           for (const item of payload.itemSummaries) {
-            const offer = mapOffer(item, false);
+            const offer = mapOffer(item, false, this.client.marketplace.currency);
             // An unmappable row is schema drift, not a result to skip: silently dropping rows
             // turns a nonempty provider page into a partial or empty success indistinguishable
             // from a genuine zero-result search, hiding provider drift from shopping
@@ -58,7 +58,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         const item = restful
           ? await this.client.getItemByRestfulId(id, requestSignal)
           : await this.client.getItemByLegacyId(id, requestSignal);
-        const offer = mapOffer(item, true);
+        const offer = mapOffer(item, true, this.client.marketplace.currency);
         if (!offer) throw new ProviderError('UPSTREAM_ERROR', 'The eBay item could not be mapped to a product offer.');
         return offer;
       } catch (error) {
@@ -83,7 +83,7 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
-function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
+function mapOffer(value: unknown, detail: boolean, configuredCurrency: string): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
   const rawId = typeof item.itemId === 'string' ? item.itemId : '';
@@ -119,9 +119,9 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
-    // A provider-returned currency is always kept as-is; the 'USD' label rides only on an
-    // offer with no price at all, where there is no amount to misread (#286).
-    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : 'USD',
+    // A provider-returned currency is always kept as-is; only an offer with no price at all
+    // takes the deployment's configured marketplace currency, where there is no amount to misread (#286).
+    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : configuredCurrency,
     condition: condition(item.condition),
     availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
     shipping_cost: shipping === undefined ? null : shippingCost,

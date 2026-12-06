@@ -264,7 +264,7 @@ describe('EbayShoppingBackend marketplace context (#286)', () => {
     await backend().search(pricedInput, signal());
     expect(lastFilter()).toBe('price:[5..40],priceCurrency:USD');
   });
-  it('keeps provider-returned offer currencies verbatim regardless of the configured marketplace', async () => {
+  it('keeps provider-returned offer currencies verbatim and labels priceless rows with the configured marketplace currency', async () => {
     const rows = [
       { itemId: 'v1|8001|0', itemWebUrl: 'https://www.ebay.com/itm/8001', title: 'Synthetic EUR Row', price: { value: '9.00', currency: 'EUR' } },
       { itemId: 'v1|8002|0', itemWebUrl: 'https://www.ebay.com/itm/8002', title: 'Synthetic GBP Row', price: { value: '7.00', currency: 'GBP' } },
@@ -279,9 +279,13 @@ describe('EbayShoppingBackend marketplace context (#286)', () => {
         String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : { itemSummaries: rows, total: rows.length }
       )
     });
-    for (const configured of [stub(), stub('EBAY_CA')]) {
+    const expectations: Array<[stub: EbayShoppingBackend, pricelessCurrency: string]> = [
+      [stub(), 'USD'],
+      [stub('EBAY_CA'), 'CAD']
+    ];
+    for (const [configured, pricelessCurrency] of expectations) {
       const offers = await configured.search(searchInput, signal());
-      expect(offers.map((offer) => offer.currency)).toEqual(['EUR', 'GBP', 'USD']);
+      expect(offers.map((offer) => offer.currency)).toEqual(['EUR', 'GBP', pricelessCurrency]);
     }
   });
 });
