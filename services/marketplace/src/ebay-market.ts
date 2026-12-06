@@ -11,6 +11,10 @@ export type EbayMarketplace = { id: EbayMarketplaceId; currency: string; country
 
 export const DEFAULT_EBAY_MARKETPLACE_ID: EbayMarketplaceId = 'EBAY_US';
 
+export function isEbayMarketplaceId(value: unknown): value is EbayMarketplaceId {
+  return typeof value === 'string' && Object.hasOwn(EBAY_MARKETPLACES, value);
+}
+
 /**
  * Resolves the configured marketplace from `EBAY_MARKETPLACE_ID`. An unset or blank value keeps
  * the shipped US default; anything outside the allowlist fails startup naming the variable,
@@ -18,8 +22,8 @@ export const DEFAULT_EBAY_MARKETPLACE_ID: EbayMarketplaceId = 'EBAY_US';
  */
 export function parseEbayMarketplaceId(value: string | undefined): EbayMarketplaceId {
   if (value === undefined || !value.trim()) return DEFAULT_EBAY_MARKETPLACE_ID;
-  const candidate = value.trim() as EbayMarketplaceId;
-  if (!Object.hasOwn(EBAY_MARKETPLACES, candidate)) {
+  const candidate = value.trim();
+  if (!isEbayMarketplaceId(candidate)) {
     throw new RangeError('EBAY_MARKETPLACE_ID must be one of: EBAY_US, EBAY_CA');
   }
   return candidate;

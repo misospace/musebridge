@@ -805,6 +805,16 @@ describe('fixture MCP service', () => {
     expect(() => createMarketplaceService({ shopping: injected })).toThrow(/EBAY_MARKETPLACE_ID/);
   });
 
+  it('rejects an invalid ebayMarketplaceId seam at startup regardless of assembly path (#286)', () => {
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    for (const invalid of ['EBAY_UK', 'ebay_us', 'garbage', '', 42, null]) {
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never })).toThrow(RangeError);
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never })).toThrow(/ebayMarketplaceId/);
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never, shopping: injected })).toThrow(RangeError);
+    }
+    expect(() => createMarketplaceService({ ebayMarketplaceId: 'EBAY_CA', shopping: injected })).not.toThrow();
+  });
+
   it('reports the configured eBay marketplace currency on the shopping capability row (#286)', async () => {
     await Promise.allSettled(clients.splice(0).map((client) => client.close()));
     await service.close();
