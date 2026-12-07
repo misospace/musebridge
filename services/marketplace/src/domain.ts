@@ -151,27 +151,11 @@ export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unk
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
 const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
-// Shipping-estimate provenance (#287), additive in schema 1.17.0. `shipping_cost` is always a
-// provider estimate, never a guaranteed landed total (taxes, duties, and the checkout total stay
-// separate). This bounded metadata says how much of that estimate the provider actually grounded in
-// a delivery destination, and is the only place the destination state is disclosed — it carries no
-// country and never the postal code.
-//   `destination`:
-//     - 'none' — no delivery destination configured; the figure is the listing's origin-side estimate.
-//     - 'requested_unverified' — a destination was configured, but the response does not prove the
-//       figure was recomputed for it (e.g. eBay's shipping type is flat/free, the rate is not a
-//       usable number, the context could not be sent in compliant form, or no matching destination
-//       echo came back).
-//     - 'provider_confirmed' — a compliant destination context was sent AND the selected option
-//       declared the figure a calculated rate (`shippingCostType: CALCULATED`), carried a usable
-//       figure, and echoed the configured destination as the location used for the estimate
-//       (`shipToLocationUsedForEstimate`). CALCULATED alone names only the cost type and never
-//       confirms a destination.
-//   `service`:
-//     - 'none' — the response carried no shipping option.
-//     - 'single' — exactly one option; the figure is that one service.
-//     - 'ambiguous' — the response offered more than one option and does not rank them, so the figure
-//       is one service's cost, not the cheapest or a guaranteed-available one.
+// Shipping-estimate provenance (#287), additive in schema 1.18.0; per-value semantics live in
+// README and docs/provider-architecture.md. Invariants: `shipping_cost` is never a guaranteed landed
+// total; `provider_confirmed` requires the selected option's usable CALCULATED figure AND its own
+// matching `shipToLocationUsedForEstimate` echo (CALCULATED alone names only the cost type); and
+// this disclosure never carries the configured or echoed country or postal code.
 export const shippingEstimateProvenanceSchema = z.enum(['none', 'requested_unverified', 'provider_confirmed']);
 export const shippingServiceCountSchema = z.enum(['none', 'single', 'ambiguous']);
 

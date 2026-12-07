@@ -135,7 +135,7 @@ Alternatives considered: a separate `services/shopping` package (rejected for no
 
 The original wave shipped origin-side shipping figures with no destination context. This section records the independently supported path and exactly what the implementation does and does not claim.
 
-**Provider contract (verified against the current eBay Browse reference, Dec 2026).**
+**Provider contract (verified against the current eBay Browse reference and the Browse API OpenAPI spec (`https://developer.ebay.com/develop/api/spec/browse_api.json`), Dec 2026: it carries the exact encoded header example `contextualLocation=country%3DUS%2Czip%3D19406` and types `ShippingOption.shipToLocationUsedForEstimate` as a `ShipToLocation` `{ country, postalCode }` container echoed from the header).**
 
 - The optional-but-recommended `X-EBAY-C-ENDUSERCTX: contextualLocation=...` header improves the estimated delivery window and is *required* for calculated shipping. Its documented form is `contextualLocation=country=CA,zip=T2P1G9`, where the inner `name=value` pairs must be URL-encoded, so the header value is `contextualLocation=country%3DCA%2Czip%3DT2P1G9`. eBay requires that when the header is used it carries the country code and, where the country uses postal codes, the zip code; no local table settles which countries those are, so the header is emitted only with both parts configured.
 - The `filter` parameter supports `deliveryCountry:CA` (items shippable to that ISO 3166-1 alpha-2 country) and `deliveryPostalCode:T2P1G9` (items shippable to that postal code); `deliveryPostalCode` must be used with `deliveryCountry`.
