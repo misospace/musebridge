@@ -66,7 +66,9 @@ function sortFactObserved(order: MarketplaceSortOrder, listings: readonly Listin
 /** Enforces only the dimensions the backend can prove and reports the rest. A hard filter that a
  * backend cannot observe is reported unapplied instead of dropping the whole window for want of a
  * fact that backend never reads; sort claims `applied` only when at least one surviving row carried
- * the ordering fact, so an empty window never claims an order it did not observe. */
+ * the ordering fact, so an empty window never claims an order it did not observe. `relevance` is
+ * the order-preserving baseline and carries no ordering fact of its own: it is `applied` whenever
+ * the window is non-empty, and never claims the provider's own ranking. */
 export function applyMarketplaceSearchFilters(
   listings: readonly Listing[],
   filters: MarketplaceSearchFilters,

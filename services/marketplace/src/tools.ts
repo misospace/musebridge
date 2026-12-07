@@ -584,7 +584,9 @@ export function registerMarketplaceTools(
           // Requested filters are then enforced over the validated window for the dimensions this
           // backend declares it can prove, and every requested dimension is reported (#280). A filter
           // that dropped an otherwise valid card truncates the window, the rule a price bound already
-          // follows; an unprovable dimension is named in `unapplied`, never silently ignored.
+          // follows; an unprovable dimension is named in `unapplied`, never silently ignored. A
+          // dropped card also voids any provider-exhaustion claim: a window a filter emptied or
+          // trimmed must never read as provider-confirmed absence.
           let filters: MarketplaceSearchFilterReport | undefined;
           if (searchInput.filters !== undefined) {
             const outcome = applyMarketplaceSearchFilters(
@@ -594,7 +596,9 @@ export function registerMarketplaceTools(
               new Date()
             );
             listings = outcome.listings;
-            if (coverage !== undefined && outcome.dropped > 0) coverage = { ...coverage, truncated: true };
+            if (coverage !== undefined && outcome.dropped > 0) {
+              coverage = { ...coverage, truncated: true, completeness: 'unknown' };
+            }
             filters = { scope: 'observed_window', applied: outcome.applied, unapplied: outcome.unapplied };
           }
           output = {

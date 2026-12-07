@@ -51,7 +51,7 @@ async function expectInvalidParams(args: Record<string, unknown>, backend: Marke
 // report and the coverage composition are attributed to dispatch, never to the backend.
 function syntheticPageBackend(
   listings: readonly Listing[],
-  options: { coverage?: boolean; support?: readonly MarketplaceSearchFilterField[] } = {}
+  options: { coverage?: boolean; support?: readonly MarketplaceSearchFilterField[]; completeness?: 'unknown' | 'provider_confirmed' } = {}
 ): MarketplaceBackend & { received: Record<string, unknown>[] } {
   const backend = {
     received: [] as Record<string, unknown>[],
@@ -62,7 +62,15 @@ function syntheticPageBackend(
       const page: Listing[] = [...listings];
       return options.coverage === false
         ? page
-        : { listings: page, coverage: { scope: 'observed_window', observed_cards: listings.length, truncated: false, completeness: 'unknown' } };
+        : {
+          listings: page,
+          coverage: {
+            scope: 'observed_window',
+            observed_cards: listings.length,
+            truncated: false,
+            completeness: options.completeness ?? 'unknown'
+          }
+        };
     },
     fetch: () => null
   };
@@ -208,6 +216,21 @@ describe('marketplace_search filter contract', () => {
     expect((output.listings as Listing[])).toHaveLength(0);
     expect(output.coverage).toMatchObject({ observed_cards: 1, truncated: true, completeness: 'unknown' });
     expect(output.filters).toEqual({ scope: 'observed_window', applied: ['conditions'], unapplied: [] });
+  });
+
+  it('downgrades a provider-confirmed claim whenever a filter drops a card', async () => {
+    // The listing contract allows a coverage-carrying backend to pair provider_confirmed with
+    // non-empty rows. Once a filter drops one of those rows, the provider's exhaustion claim no
+    // longer describes the returned window: the result stays a success but reads as truncated and
+    // unknown, never as provider-confirmed absence (or a provider-confirmed trimmed subset).
+    const backend = syntheticPageBackend(
+      [makeListing('f-confirm-keep', { condition: 'new' }), makeListing('f-confirm-drop', { condition: 'used' })],
+      { support: ['conditions'], completeness: 'provider_confirmed' }
+    );
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect(output.ok).toBe(true);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-confirm-keep']);
+    expect(output.coverage).toMatchObject({ observed_cards: 2, truncated: true, completeness: 'unknown' });
   });
 
   it('never reports sort applied over a window a hard filter emptied', async () => {
