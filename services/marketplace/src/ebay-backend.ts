@@ -1,12 +1,16 @@
 import { ProviderError, type ShoppingBackend } from './backend.js';
 import { productOfferSchema, shippingEvidenceSchema, type ProductOffer } from './domain.js';
 import { EbayClient, EbayHttpError, type EbayClientOptions } from './ebay.js';
+import type { EbayMarketplace } from './ebay-market.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
 export class EbayShoppingBackend implements ShoppingBackend {
   readonly name = 'ebay';
   private readonly client: EbayClient;
   private readonly requestTimeoutMs: number;
+
+  /** The deployment's configured Browse marketplace; its currency is what price bounds mean. */
+  get marketplace(): EbayMarketplace { return this.client.marketplace; }
 
   constructor(client: EbayClient | EbayClientOptions, options: { requestTimeoutMs?: number } = {}) {
     this.client = client instanceof EbayClient ? client : new EbayClient(client);
@@ -79,7 +83,7 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
-function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'destinationRequested' | 'isEstimatedDestinationConfirmed'>): ProductOffer | null {
+function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'destinationRequested' | 'isEstimatedDestinationConfirmed' | 'marketplace'>): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
   const rawId = typeof item.itemId === 'string' ? item.itemId : '';
@@ -96,8 +100,8 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const price = priceValue === undefined || priceValue === null || priceValue === '' ? null : Number(priceValue);
   const priceCurrency = item.price?.currency;
   // A numeric price without a currency marker cannot be attributed — drop the row rather
-  // than default the currency (the marketplace id is pinned to EBAY_US today; a numeric
-  // price with no currency would be unattributable in any marketplace).
+  // than default it to the configured marketplace currency; a numeric price with no
+  // currency is unattributable in any marketplace (#286).
   if (price !== null && typeof priceCurrency !== 'string') return null;
   const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
   const option = options[0];
@@ -129,7 +133,9 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
-    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : 'USD',
+    // A provider-returned currency is always kept as-is; only an offer with no price at all
+    // takes the deployment's configured marketplace currency, where there is no amount to misread (#286).
+    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : client.marketplace.currency,
     condition: condition(item.condition),
     availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
     shipping_cost: shipping === undefined ? null : shippingCost,
@@ -146,10 +152,16 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   return parsed.success ? parsed.data : null;
 }
 
+// eBay's consumer item hosts: ebay.com (EBAY_US) and ebay.ca (EBAY_CA). Search returns
+// itemWebUrl verbatim, so fetch-by-URL must accept the Canadian host a CAD deployment
+// round-trips. Exact host or dotted subdomain only: lookalikes like ebay.ca.evil.example
+// and non-ebay .ca domains stay rejected (#286).
+const EBAY_ITEM_HOSTS = ['ebay.com', 'ebay.ca'];
+
 function legacyIdFromUrl(value: string): string | null {
   try {
     const url = new URL(value);
-    if (url.hostname !== 'ebay.com' && !url.hostname.endsWith('.ebay.com')) return null;
+    if (!EBAY_ITEM_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))) return null;
     const match = url.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{1,32})(?:\/|$)/);
     return match?.[1] ?? null;
   } catch { return null; }

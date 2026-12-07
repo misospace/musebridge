@@ -1,6 +1,7 @@
 import { drainErrorBody } from './error-body.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
 import { resolveCredentialBaseUrl } from './credential-url.js';
+import { EBAY_MARKETPLACES, ebayMarketplace, DEFAULT_EBAY_MARKETPLACE_ID, type EbayMarketplace } from './ebay-market.js';
 
 // An operator-configured buyer destination (#287). Deployment-scoped, never inferred from a listing
 // or memory and never sent to any provider other than eBay. The postal code is PII: it is validated
@@ -65,6 +66,8 @@ export interface EbayClientOptions {
   fetchImpl?: typeof fetch;
   tokenRequestTimeoutMs?: number;
   destination?: EbayDeliveryDestination;
+  /** Deployment-scoped Browse marketplace; allowlisted ids only (#286). Defaults to EBAY_US. */
+  marketplaceId?: EbayMarketplace['id'];
 }
 
 // The shared OAuth refresh runs on its own clock, independent of any caller's deadline, and
@@ -120,6 +123,11 @@ export class EbayClient {
     this.baseUrl = base;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.tokenRequestTimeoutMs = options.tokenRequestTimeoutMs ?? DEFAULT_TOKEN_REQUEST_TIMEOUT_MS;
+    const marketplaceId = options.marketplaceId ?? DEFAULT_EBAY_MARKETPLACE_ID;
+    if (!Object.hasOwn(EBAY_MARKETPLACES, marketplaceId)) {
+      throw new TypeError('marketplaceId must be an allowlisted eBay marketplace id');
+    }
+    this.marketplace = ebayMarketplace(marketplaceId);
     this.clientId = options.clientId;
     this.clientSecret = options.clientSecret;
     this.destination = options.destination === undefined ? undefined : validateEbayDeliveryDestination(options.destination);
@@ -129,6 +137,7 @@ export class EbayClient {
   private readonly clientId: string;
   private readonly clientSecret: string;
   private readonly tokenRequestTimeoutMs: number;
+  readonly marketplace: EbayMarketplace;
   private readonly destination: Readonly<EbayDeliveryDestination> | undefined;
   private readonly endUserContext: string | undefined;
 
@@ -160,11 +169,9 @@ export class EbayClient {
     // supported term and emit it once so price and delivery constraints never overwrite each other.
     const filters: string[] = [];
     if (options.minPrice !== undefined || options.maxPrice !== undefined) {
-      // Browse accepts price constraints as one filter expression; currency is pinned to USD.
-      // The marketplace id header is likewise pinned (EBAY_US): single-locale is a documented
-      // v1 gap (docs/shopping-provider-research.md). Thread a marketplace option through here
-      // before adding any other locale, including the currency fallback in mapOffer.
-      filters.push(`price:[${options.minPrice ?? ''}..${options.maxPrice ?? ''}],priceCurrency:USD`);
+      // Browse accepts price constraints as one filter expression; the numeric bounds are
+      // interpreted in the deployment's configured marketplace currency (#286).
+      filters.push(`price:[${options.minPrice ?? ''}..${options.maxPrice ?? ''}],priceCurrency:${this.marketplace.currency}`);
     }
     // Delivery filters narrow results to items shippable to the configured destination
     // (docs/shopping-provider-research.md, #287). deliveryPostalCode requires deliveryCountry, which
@@ -195,7 +202,7 @@ export class EbayClient {
     const contextHeaders: Record<string, string> = this.endUserContext ? { 'X-EBAY-C-ENDUSERCTX': this.endUserContext } : {};
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US', ...contextHeaders }, signal
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-EBAY-C-MARKETPLACE-ID': this.marketplace.id, ...contextHeaders }, signal
       });
       if (response.status === 401 && attempt === 0) {
         // The discarded 401 also gets its body consumed before the retry, or the dropped
