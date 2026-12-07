@@ -374,7 +374,11 @@ describe('buildEndUserContextHeader (#287)', () => {
 describe('validateEbayDeliveryDestination (#287)', () => {
   it('accepts a valid country with and without a well-formed postal code', () => {
     expect(validateEbayDeliveryDestination({ country: 'CA' })).toEqual({ country: 'CA' });
-    expect(validateEbayDeliveryDestination({ country: 'CA', postalCode: 'T2P 1G9' })).toEqual({ country: 'CA', postalCode: 'T2P 1G9' });
+    expect(validateEbayDeliveryDestination({ country: 'US', postalCode: '19406' })).toEqual({ country: 'US', postalCode: '19406' });
+  });
+  it('canonicalizes a formatted postal code to the compact form eBay documents', () => {
+    expect(validateEbayDeliveryDestination({ country: 'CA', postalCode: 'T2P 1G9' })).toEqual({ country: 'CA', postalCode: 'T2P1G9' });
+    expect(validateEbayDeliveryDestination({ country: 'CA', postalCode: 't2p-1g9' })).toEqual({ country: 'CA', postalCode: 'T2P1G9' });
   });
   // The failure text must stay static: the postal code is PII and never reaches a message.
   const rejections: Array<[string, EbayDeliveryDestination, string]> = [
@@ -387,6 +391,7 @@ describe('validateEbayDeliveryDestination (#287)', () => {
     ['a postal code with a carriage return', { country: 'CA', postalCode: 'T2P\rG9' }, 'T2P\rG9'],
     ['a postal code with =', { country: 'CA', postalCode: 'T2P=G9' }, 'T2P=G9'],
     ['a postal code with &', { country: 'CA', postalCode: 'T2P&G9' }, 'T2P&G9'],
+    ['a postal code with a parenthesis', { country: 'CA', postalCode: 'T2P(G9)' }, 'T2P(G9)'],
     ['a postal code longer than 16 characters', { country: 'CA', postalCode: 'ABCDEFGHIJKLMNOPQ' }, 'ABCDEFGHIJKLMNOPQ'],
     ['a postal code with a leading space', { country: 'CA', postalCode: ' T2P1G9' }, 'T2P1G9'],
     ['an empty postal code', { country: 'CA', postalCode: '' }, '']
@@ -420,6 +425,16 @@ describe('EbayClient destination context (#287)', () => {
     const filter = new URL(request!.url).searchParams.get('filter');
     expect(filter).toContain('deliveryCountry:CA');
     expect(filter).toContain('deliveryPostalCode:T2P1G9');
+  });
+
+  it('canonicalizes a formatted configured postal code before it reaches the wire', async () => {
+    const { client, api } = recorder({ country: 'CA', postalCode: 't2p 1g-9' });
+    await client.searchItems('synthetic', { limit: 1 });
+    const [request] = api();
+    expect(request?.headers.get('X-EBAY-C-ENDUSERCTX')).toBe(CA_CONTEXT);
+    // Raw URL assertion: a separator surviving to the wire would show as `+` or `%20`, which no
+    // documented eBay example carries.
+    expect(request!.url).toContain('deliveryPostalCode%3AT2P1G9');
   });
 
   it('sends the context header on item fetch without delivery filters', async () => {

@@ -12,11 +12,14 @@ export interface EbayDeliveryDestination {
 }
 
 // ISO 3166-1 alpha-2, uppercase (eBay treats the deliveryCountry filter and the contextualLocation
-// country as case-sensitive). Postal codes are validated only for wire safety (no control chars or
-// header-breaking bytes) and length, never format per country: eBay accepts many national shapes and
-// an over-strict local grammar would reject a real address the provider supports.
+// country as case-sensitive). Postal-code input is never format-checked per country — national shapes
+// differ — but accepts only characters national codes actually contain: digits, Latin letters, and the
+// formatting separators space and hyphen (parentheses appear in none).
+// The accepted value is canonicalized before storage, so the wire carries only the compact uppercase
+// form every eBay example uses (`zip=19406`, `deliveryPostalCode:95125`) and never a separator whose
+// acceptance the provider docs leave open.
 const COUNTRY_PATTERN = /^[A-Z]{2}$/;
-const POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ()-]{0,15}$/;
+const POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 -]{0,15}$/;
 const MAX_POSTAL_CODE_LENGTH = 16;
 
 // A static message per failure: never interpolate the country or postal code, which would leak a
@@ -31,7 +34,7 @@ export function validateEbayDeliveryDestination(destination: EbayDeliveryDestina
     if (typeof postalCode !== 'string' || postalCode.length > MAX_POSTAL_CODE_LENGTH || !POSTAL_CODE_PATTERN.test(postalCode)) {
       throw new TypeError('destination.postalCode must be a 1-16 character alphanumeric postal code');
     }
-    return Object.freeze({ country: destination.country, postalCode });
+    return Object.freeze({ country: destination.country, postalCode: normalizePostalCode(postalCode) });
   }
   return Object.freeze({ country: destination.country });
 }
@@ -48,8 +51,9 @@ export function buildEndUserContextHeader(destination: EbayDeliveryDestination |
   return `contextualLocation=${encodeURIComponent(`country=${destination.country},zip=${destination.postalCode}`)}`;
 }
 
-// Echo/postal comparison folds case and the separators the accepted grammar permits (space, hyphen)
-// so `T2P 1G9`, `t2p-1g9`, and `T2P1G9` settle to one value. Deliberately not a full canonicalizer.
+// Folds case and the accepted formatting separators (space, hyphen) so `T2P 1G9`, `t2p-1g9`, and
+// `T2P1G9` settle to one value: canonical form for the configured code before the wire, and the fold
+// comparing a provider `shipToLocationUsedForEstimate` echo against it. Deliberately not a full canonicalizer.
 function normalizePostalCode(value: string): string {
   return value.toUpperCase().replace(/[ -]/g, '');
 }
