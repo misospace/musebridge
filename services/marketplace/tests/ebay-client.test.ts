@@ -392,6 +392,8 @@ describe('validateEbayDeliveryDestination (#287)', () => {
     ['a postal code with =', { country: 'CA', postalCode: 'T2P=G9' }, 'T2P=G9'],
     ['a postal code with &', { country: 'CA', postalCode: 'T2P&G9' }, 'T2P&G9'],
     ['a postal code with a parenthesis', { country: 'CA', postalCode: 'T2P(G9)' }, 'T2P(G9)'],
+    // A pasted encoded form must never reach the wire: `+` is the percent-encoding of a space.
+    ['a postal code with +', { country: 'CA', postalCode: 'T2P+G9' }, 'T2P+G9'],
     ['a postal code longer than 16 characters', { country: 'CA', postalCode: 'ABCDEFGHIJKLMNOPQ' }, 'ABCDEFGHIJKLMNOPQ'],
     ['a postal code with a leading space', { country: 'CA', postalCode: ' T2P1G9' }, 'T2P1G9'],
     ['an empty postal code', { country: 'CA', postalCode: '' }, '']
