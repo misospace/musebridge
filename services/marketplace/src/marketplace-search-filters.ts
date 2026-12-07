@@ -57,6 +57,7 @@ export function sortListingsForSearchOrder(order: MarketplaceSortOrder, listings
 }
 
 function sortFactObserved(order: MarketplaceSortOrder, listings: readonly Listing[]): boolean {
+  if (listings.length === 0) return false;
   if (order === 'relevance') return true;
   if (order === 'newest') return listings.some((listing) => postedAtMs(listing) !== null);
   return listings.some((listing) => listing.price !== null);
@@ -64,8 +65,8 @@ function sortFactObserved(order: MarketplaceSortOrder, listings: readonly Listin
 
 /** Enforces only the dimensions the backend can prove and reports the rest. A hard filter that a
  * backend cannot observe is reported unapplied instead of dropping the whole window for want of a
- * fact that backend never reads; sort claims `applied` only when at least one row carried the
- * ordering fact (an empty window has nothing to contradict the claim). */
+ * fact that backend never reads; sort claims `applied` only when at least one surviving row carried
+ * the ordering fact, so an empty window never claims an order it did not observe. */
 export function applyMarketplaceSearchFilters(
   listings: readonly Listing[],
   filters: MarketplaceSearchFilters,
@@ -108,7 +109,7 @@ export function applyMarketplaceSearchFilters(
   if (filters.sort !== undefined) {
     const order = filters.sort;
     request('sort', () => {
-      if (kept.length === 0 || sortFactObserved(order, kept)) {
+      if (sortFactObserved(order, kept)) {
         kept = sortListingsForSearchOrder(order, kept);
         applied.push('sort');
       } else {

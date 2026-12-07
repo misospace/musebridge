@@ -162,9 +162,13 @@ describe('applyMarketplaceSearchFilters', () => {
     }
   });
 
-  it('reports sort applied on an empty window: nothing contradicts the order', () => {
-    const outcome = applyMarketplaceSearchFilters([], { sort: 'price_asc' }, ['sort'], NOW);
-    expect(outcome).toMatchObject({ listings: [], dropped: 0, applied: ['sort'], unapplied: [] });
+  it('reports sort unapplied on an empty window: no row carried an ordering fact', () => {
+    for (const sort of ['newest', 'price_asc', 'price_desc', 'relevance'] as const) {
+      const outcome = applyMarketplaceSearchFilters([], { sort }, ['sort'], NOW);
+      expect(outcome.listings).toEqual([]);
+      expect(outcome.applied).toEqual([]);
+      expect(outcome.unapplied).toEqual(['sort']);
+    }
   });
 
   it('treats relevance as always observed: applied and order-preserving without any ordering fact', () => {

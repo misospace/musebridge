@@ -87,9 +87,11 @@ describe('marketplace_search filter contract', () => {
   });
 
   it('reports which requested dimensions the fixture backend enforced', async () => {
+    // The fixture catalog is historically dated, so the schema-max age keeps a non-empty window;
+    // a short bound would empty it and sort would truthfully report unapplied (see below).
     const output = await callSearch({
       ...baseArgs,
-      filters: { conditions: ['used_good'], max_age_days: 30, delivery: 'shipping', sort: 'price_asc' }
+      filters: { conditions: ['used_good'], max_age_days: 3650, delivery: 'shipping', sort: 'price_asc' }
     });
     expect(output.filters).toEqual({
       scope: 'observed_window',
@@ -206,5 +208,15 @@ describe('marketplace_search filter contract', () => {
     expect((output.listings as Listing[])).toHaveLength(0);
     expect(output.coverage).toMatchObject({ observed_cards: 1, truncated: true, completeness: 'unknown' });
     expect(output.filters).toEqual({ scope: 'observed_window', applied: ['conditions'], unapplied: [] });
+  });
+
+  it('never reports sort applied over a window a hard filter emptied', async () => {
+    // The report must reflect what rows proved, not what was requested: an empty window has no
+    // ordering fact, so the supported sort is named unapplied even though it was supported.
+    const backend = syntheticPageBackend([makeListing('f-drained', { condition: 'used_good', price: 5 })], { support: ['conditions', 'sort'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'], sort: 'price_asc' } }, backend);
+    expect(output.ok).toBe(true);
+    expect((output.listings as Listing[])).toHaveLength(0);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['conditions'], unapplied: ['sort'] });
   });
 });
