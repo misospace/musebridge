@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.16.0';
+export const SCHEMA_VERSION = '1.17.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -479,9 +479,9 @@ export const eventsFetchOutputSchema = z.union([eventsFetchSuccessSchema, runtim
 // Cross-site Threads (Meta) social contract. Read-only sibling of `productOffer` and
 // `eventAvailability`: facts only, mirroring the documented endpoints
 // (`GET /{threads-user-id}/threads`, `GET /{media-id}/replies`,
-// `GET /{threads-user-id}/mentions`). Own posts, reply trees for verified media ids, and
-// own mentions (#189) — no DMs, no saved items, no keyword search,
-// no external profile discovery, no publishing (#84/#46).
+// `GET /{threads-user-id}/mentions`, `GET /{threads-user-id}`). Own posts, reply trees for
+// verified media ids, own mentions (#189), and the configured account's own profile (#283) —
+// no DMs, no saved items, no keyword search, no external profile discovery, no publishing (#84/#46).
 //
 // `media_type` maps the API's documented enum one-to-one and falls through to `UNKNOWN`
 // for anything else. Counts (`reply_count`, `like_count`) stay `null` when the API
@@ -663,6 +663,43 @@ export const threadsMentionsListSuccessSchema = z.object({
 export const threadsMentionsListOutputSchema = z.union([threadsMentionsListSuccessSchema, runtimeFailureSchema]);
 
 export type ThreadsMentionsListInput = z.infer<typeof threadsMentionsListInputSchema>;
+
+// Own-account profile (#283): `GET /{threads-user-id}?fields=id,username,name,
+// threads_profile_picture_url,threads_biography,is_verified` over the existing `threads_basic`
+// scope. The endpoint can only serve the token's own app-scoped account, and the connector keeps
+// it that way: the input takes no arguments, so no caller can select another account's id or
+// username, and the live mapper refuses a response whose `id` is not the configured user id.
+// `id` and `username` are the stable account anchor; `display_name`, `biography`, and
+// `is_verified` are optional provider metadata — a field the provider did not return (or sent in
+// an unreadable shape, including text past its length bound) is `null` (unknown), never invented
+// and never truncated. The live mapper calls the exported bounds directly so schema and mapper
+// cannot drift on what "unreadable" means. `profile_picture_url` is a display artifact like post
+// media: it passes only the media-URL allowlist over HTTPS and is dropped to `null` when the
+// provider returns a URL outside it — never rewritten, never substituted.
+export const MAX_THREADS_PROFILE_NAME_LENGTH = 200;
+export const MAX_THREADS_BIOGRAPHY_LENGTH = 2000;
+
+export const threadsProfileSchema = z.object({
+  provider: z.literal('threads'),
+  id: z.string().min(1).max(64),
+  username: z.string().min(1).max(64),
+  display_name: z.string().min(1).max(MAX_THREADS_PROFILE_NAME_LENGTH).nullable(),
+  biography: z.string().min(1).max(MAX_THREADS_BIOGRAPHY_LENGTH).nullable(),
+  profile_picture_url: threadsMediaUrlSchema.nullable(),
+  is_verified: z.boolean().nullable()
+}).strict();
+
+export type ThreadsProfile = z.infer<typeof threadsProfileSchema>;
+
+export const threadsProfileGetInputSchema = z.object({}).strict();
+
+export const threadsProfileGetSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  profile: threadsProfileSchema
+}).strict();
+
+export const threadsProfileGetOutputSchema = z.union([threadsProfileGetSuccessSchema, runtimeFailureSchema]);
 
 export const statusOutputSchema = statusSuccessSchema;
 export const threadsListOutputSchema = z.union([

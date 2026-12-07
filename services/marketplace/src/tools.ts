@@ -51,6 +51,8 @@ import {
   eventsFetchOutputSchema,
   threadsMentionsListInputSchema,
   threadsMentionsListOutputSchema,
+  threadsProfileGetInputSchema,
+  threadsProfileGetOutputSchema,
   threadsPostsListInputSchema,
   threadsRepliesListInputSchema,
   threadsPostsListOutputSchema,
@@ -103,12 +105,22 @@ type MarketplaceBackendMethod = {
 }[keyof MarketplaceBackend];
 
 /**
+ * The Threads backend methods a tool may require (#283). Same mapped-type rule as the other
+ * requirement types: naming a method that does not exist on `ThreadsBackend` is a compile error,
+ * so a capability no Threads backend serves cannot advertise a tool that would fail at call time.
+ */
+type ThreadsBackendMethod = {
+  [K in keyof ThreadsBackend]: NonNullable<ThreadsBackend[K]> extends (...args: never[]) => unknown ? K : never;
+}[keyof ThreadsBackend];
+
+/**
  * A backend capability a tool needs before it may be registered. The requirement rides on the
  * tool entry itself, so a gated tool cannot be forgotten by a separate gate list. Today the
- * capability is a conversation backend method, a `mautrix-meta` boundary method, or a primary
- * marketplace backend method (#279) — the only surfaces that are gated per method — so a
- * requirement naming another surface's method is a compile error rather than a tool that
- * silently never registers.
+ * capability is a conversation backend method, a `mautrix-meta` boundary method, a primary
+ * marketplace backend method (#279), or a Threads backend method (#283) — the only surfaces
+ * gated per method — so every variant denies the other surfaces' keys and a requirement
+ * naming two surfaces' methods is a compile error rather than a tool whose gate silently
+ * prefers one key.
  */
 type ToolRequirement =
   | {
@@ -116,18 +128,28 @@ type ToolRequirement =
     readonly method: ConversationBackendMethod;
     readonly metaMethod?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The `mautrix-meta` boundary method that must exist for the tool to be usable (#195). */
     readonly metaMethod: MautrixMetaBackendMethod;
     readonly method?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The primary marketplace backend method that must exist for the tool to be usable (#279). */
     readonly marketplaceMethod: MarketplaceBackendMethod;
     readonly method?: never;
     readonly metaMethod?: never;
+    readonly threadsMethod?: never;
+  }
+  | {
+    /** The Threads social backend method that must exist for the tool to be usable (#283). */
+    readonly threadsMethod: ThreadsBackendMethod;
+    readonly method?: never;
+    readonly metaMethod?: never;
+    readonly marketplaceMethod?: never;
   };
 
 /** The shape every TOOLS entry declares. */
@@ -358,6 +380,14 @@ export const TOOLS = [
     description: 'List public Threads posts by other profiles that mentioned the operator via the official Threads Graph API. Read-only; posts by private users are never returned, and before the mentions permission is approved only mentions by app testers appear.',
     inputSchema: threadsMentionsListInputSchema,
     outputSchema: threadsMentionsListOutputSchema,
+    definition: { riskClass: 'read', scope: socialScope }
+  },
+  {
+    name: 'threads_profile_get',
+    description: 'Read the configured operator account\'s own Threads profile via the official Threads Graph API. Read-only; no caller-selected account, no external profile discovery.',
+    inputSchema: threadsProfileGetInputSchema,
+    outputSchema: threadsProfileGetOutputSchema,
+    requires: { threadsMethod: 'getOwnProfile' },
     definition: { riskClass: 'read', scope: socialScope }
   }
 ] as const satisfies ReadonlyArray<ToolDeclaration>;
@@ -728,6 +758,14 @@ export function registerMarketplaceTools(
           const threads = requireBackend(options.threads, 'The Threads social surface is not configured on this deployment.');
           const result = await runOperation((signal) => threads.listMentions(parsed.data as z.infer<typeof threadsMentionsListInputSchema>, signal));
           output = { ok: true, backend: threads.name, mentions: result.mentions, truncated: result.truncated };
+        } else if (name === 'threads_profile_get') {
+          const threads = requireBackend(options.threads, 'The Threads social surface is not configured on this deployment.');
+          const getOwnProfile = threads.getOwnProfile;
+          if (!getOwnProfile) throw new ProviderError('UPSTREAM_ERROR', 'The Threads social surface is not configured on this deployment.');
+          const profile = await runOperation((signal) => getOwnProfile.call(threads, signal));
+          output = profile === null
+            ? runtimeFailure('NOT_FOUND', 'No Threads profile matched the configured account.')
+            : { ok: true, backend: threads.name, profile };
         } else {
           const sessionAssessment = options.sessionAssessment;
           const marketplaceSessionAssessment = options.marketplaceSessionAssessment;
@@ -795,6 +833,7 @@ function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions,
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
   if ('marketplaceMethod' in requires) return typeof backend[requires.marketplaceMethod] === 'function';
+  if ('threadsMethod' in requires) return typeof options.threads?.[requires.threadsMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
 }
 
