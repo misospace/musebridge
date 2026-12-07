@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.16.0';
+export const SCHEMA_VERSION = '1.17.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -336,7 +336,7 @@ export const marketplaceSearchCoverageSchema = z.object({
 
 export type MarketplaceSearchCoverage = z.infer<typeof marketplaceSearchCoverageSchema>;
 
-// Filter enforcement report (#280, additive in schema 1.16.0). Presence mirrors the request: a
+// Filter enforcement report (#280, additive in schema 1.17.0). Presence mirrors the request: a
 // caller that asked for `filters` gets back which requested dimensions were enforced against the
 // observed window and which this backend cannot observe at all. An unapplied dimension is reported,
 // never silently ignored, and never quietly downgraded to a weaker filter. `scope` restates that a

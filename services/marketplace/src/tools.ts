@@ -28,6 +28,7 @@ import {
   SCHEMA_VERSION,
   searchInputSchema,
   searchOutputSchema,
+  searchSuccessSchema,
   SERVICE_VERSION,
   statusInputSchema,
   statusOutputSchema,
@@ -565,11 +566,22 @@ export function registerMarketplaceTools(
           // A coverage-carrying page reports its observed-window scope; a host-injected backend that
           // predates #277 returns a bare array, and its result omits `coverage` rather than inheriting
           // a scope, count, or exhaustion claim the backend never made.
-          let listings = Array.isArray(page) ? page : page.listings;
-          let coverage: MarketplaceSearchCoverage | undefined = Array.isArray(page) ? undefined : page.coverage;
-          // Requested filters are enforced over the returned window for the dimensions this backend
-          // declares it can prove, and every requested dimension is reported (#280). A filter that
-          // dropped an otherwise valid card truncates the window, the rule a price bound already
+          const returnedListings = Array.isArray(page) ? page : page.listings;
+          const returnedCoverage: MarketplaceSearchCoverage | undefined = Array.isArray(page) ? undefined : page.coverage;
+          // Validate the backend's own returned window against the success contract before any local
+          // filtering. A filter must never hide a malformed row or an over-bound page by dropping it
+          // first: schema drift fails closed as INTERNAL_ERROR exactly as an unfiltered search does.
+          const validatedPage = searchSuccessSchema.parse({
+            ok: true,
+            backend: backendName,
+            listings: returnedListings,
+            ...(returnedCoverage !== undefined ? { coverage: returnedCoverage } : {})
+          });
+          let listings = validatedPage.listings;
+          let coverage = validatedPage.coverage;
+          // Requested filters are then enforced over the validated window for the dimensions this
+          // backend declares it can prove, and every requested dimension is reported (#280). A filter
+          // that dropped an otherwise valid card truncates the window, the rule a price bound already
           // follows; an unprovable dimension is named in `unapplied`, never silently ignored.
           let filters: MarketplaceSearchFilterReport | undefined;
           if (searchInput.filters !== undefined) {

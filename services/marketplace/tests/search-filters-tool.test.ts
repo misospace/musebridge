@@ -163,4 +163,48 @@ describe('marketplace_search filter contract', () => {
     expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-aged-keep']);
     expect(output.filters).toEqual({ scope: 'observed_window', applied: ['max_age_days'], unapplied: [] });
   });
+
+  it('fails closed when a filter would hide a malformed row instead of returning an empty success', async () => {
+    // A host backend declaring conditions support returns a row that breaks the listing contract
+    // (no title) while carrying a condition value. A `conditions: ['new']` request must not drop the
+    // invalid row before validation and report an empty success: the malformed window fails closed.
+    const malformedRow = {
+      id: 'f-drift-title',
+      url: 'https://example.com/marketplace/listing/f-drift-title',
+      price: 5,
+      currency: 'USD',
+      location: 'Portland, OR',
+      posted_at: '2025-06-14T12:00:00.000Z',
+      updated_at: null,
+      description: 'Deliberately missing a title.',
+      images: [],
+      seller: null,
+      state: 'active',
+      condition: 'used_good'
+    } as unknown as Listing;
+    const backend = syntheticPageBackend([malformedRow], { support: ['conditions'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect(output).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+
+  it('fails closed when a filter would hide an over-bound page instead of returning a trimmed success', async () => {
+    // A backend returns one row past the 20-row window bound. Even though `conditions: ['new']`
+    // would trim the window under the bound, the original page is validated first and rejected.
+    const rows: Listing[] = [];
+    for (let i = 0; i < 21; i += 1) rows.push(makeListing(`f-over-${i}`, { condition: i < 5 ? 'new' : 'used' }));
+    const backend = syntheticPageBackend(rows, { support: ['conditions'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect(output).toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } });
+  });
+
+  it('still returns a legitimate empty window when valid rows simply do not match', async () => {
+    // The same filter that must fail on drift still succeeds when every row is valid and none match:
+    // an empty observed window, truncated because a valid card was dropped, never provider-confirmed.
+    const backend = syntheticPageBackend([makeListing('f-valid-used', { condition: 'used_good' })], { support: ['conditions'] });
+    const output = await callSearch({ ...baseArgs, filters: { conditions: ['new'] } }, backend);
+    expect(output.ok).toBe(true);
+    expect((output.listings as Listing[])).toHaveLength(0);
+    expect(output.coverage).toMatchObject({ observed_cards: 1, truncated: true, completeness: 'unknown' });
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['conditions'], unapplied: [] });
+  });
 });
