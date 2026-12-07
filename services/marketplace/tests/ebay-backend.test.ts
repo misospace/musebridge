@@ -288,6 +288,55 @@ describe('EbayShoppingBackend marketplace context (#286)', () => {
       expect(offers.map((offer) => offer.currency)).toEqual(['EUR', 'GBP', pricelessCurrency]);
     }
   });
+  it('accepts ebay.com and ebay.ca item URLs on the legacy fetch route', async () => {
+    mode = 'normal';
+    const caOffer = await caBackend().fetch(shoppingFetchInputSchema.parse({ url: 'https://www.ebay.ca/itm/123456789012' }), signal());
+    expect(lastPath).toBe('/buy/browse/v1/item/get_item_by_legacy_id');
+    expect(lastMarketplaceId).toBe('EBAY_CA');
+    expect(caOffer).toMatchObject({ id: 'v1|123456789012|0' });
+    const usOffer = await backend().fetch(shoppingFetchInputSchema.parse({ url: 'https://ebay.com/itm/123456789012' }), signal());
+    expect(lastMarketplaceId).toBe('EBAY_US');
+    expect(usOffer).toMatchObject({ id: 'v1|123456789012|0' });
+  });
+  it('round-trips a Canadian item URL from search into a legacy-id fetch under EBAY_CA', async () => {
+    const requests: string[] = [];
+    const stub = new EbayShoppingBackend({
+      clientId: 'synthetic',
+      clientSecret: 'synthetic',
+      baseUrl: origin,
+      marketplaceId: 'EBAY_CA',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        requests.push(url);
+        return Response.json(
+          url.includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 }
+          : url.includes('get_item_by_legacy_id') ? fixture('item-success.json')
+          : { itemSummaries: [{ itemId: 'v1|911223344556|0', itemWebUrl: 'https://www.ebay.ca/itm/911223344556', title: 'Synthetic Canadian Widget', price: { value: '19.99', currency: 'CAD' } }], total: 1 }
+        );
+      }
+    });
+    const [row] = await stub.search(searchInput, signal());
+    expect(row?.url).toBe('https://www.ebay.ca/itm/911223344556');
+    const offer = await stub.fetch(shoppingFetchInputSchema.parse({ url: row!.url }), signal());
+    const fetchRequest = requests[requests.length - 1]!;
+    expect(fetchRequest).toContain('/buy/browse/v1/item/get_item_by_legacy_id');
+    expect(new URL(fetchRequest).searchParams.get('legacy_item_id')).toBe('911223344556');
+    expect(productOfferSchema.parse(offer)).toMatchObject({ id: 'v1|123456789012|0' });
+  });
+  it('rejects item URLs outside the ebay.com and ebay.ca hosts', async () => {
+    mode = 'normal';
+    const rejected = [
+      'https://ebay.ca.evil.example/itm/123456789012',
+      'https://ebay.com.evil.example/itm/123456789012',
+      'https://notebay.ca/itm/123456789012',
+      'https://evil.example/itm/123456789012'
+    ];
+    for (const url of rejected) {
+      await expect(caBackend().fetch(shoppingFetchInputSchema.parse({ url }), signal())).rejects.toMatchObject({
+        code: 'UPSTREAM_ERROR', message: 'The eBay item URL does not contain a legacy item id.'
+      });
+    }
+  });
 });
 
 describe('EbayShoppingBackend unmappable search rows (#236)', () => {

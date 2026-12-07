@@ -137,10 +137,16 @@ function mapOffer(value: unknown, detail: boolean, configuredCurrency: string): 
   return parsed.success ? parsed.data : null;
 }
 
+// eBay's consumer item hosts: ebay.com (EBAY_US) and ebay.ca (EBAY_CA). Search returns
+// itemWebUrl verbatim, so fetch-by-URL must accept the Canadian host a CAD deployment
+// round-trips. Exact host or dotted subdomain only: lookalikes like ebay.ca.evil.example
+// and non-ebay .ca domains stay rejected (#286).
+const EBAY_ITEM_HOSTS = ['ebay.com', 'ebay.ca'];
+
 function legacyIdFromUrl(value: string): string | null {
   try {
     const url = new URL(value);
-    if (url.hostname !== 'ebay.com' && !url.hostname.endsWith('.ebay.com')) return null;
+    if (!EBAY_ITEM_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))) return null;
     const match = url.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{1,32})(?:\/|$)/);
     return match?.[1] ?? null;
   } catch { return null; }
