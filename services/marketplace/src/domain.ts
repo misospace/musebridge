@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.16.0';
+export const SCHEMA_VERSION = '1.17.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -345,7 +345,9 @@ export const surfaceSessionSchema = z.object({
 export const capabilitySchema = z.object({
   surface: z.enum(['marketplace', 'shopping', 'messenger', 'messenger_meta', 'events', 'social']),
   provider: z.enum(['facebook', 'ebay', 'ticketmaster', 'threads']),
-  backend: backendNameSchema.nullable()
+  backend: backendNameSchema.nullable(),
+  // The deployment's configured Browse marketplace currency (#286); only the shopping row carries it.
+  currency: currencyCodeSchema.optional()
 }).strict();
 
 export const statusSuccessSchema = z.object({

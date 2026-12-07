@@ -357,4 +357,62 @@ describe('EbayClient', () => {
     expect(() => new EbayClient({ ...options, baseUrl: 'http://api.ebay.com' })).toThrow(TypeError);
     expect(EbayHttpError).toBeDefined();
   });
+
+  it('rejects an unknown marketplaceId at construction (#286)', () => {
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_UK' as 'EBAY_US' })).toThrow(TypeError);
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_US' })).not.toThrow();
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_CA' })).not.toThrow();
+  });
+
+  it('sends the configured marketplace header and price currency on every API request, never on the token exchange (#286)', async () => {
+    const apiRequests: { url: string; marketplaceId: string | null }[] = [];
+    let tokenMarketplaceHeader: string | null | undefined;
+    let searchUrl = '';
+    const client = new EbayClient({ ...options, marketplaceId: 'EBAY_CA', fetchImpl: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      if (String(input).includes('/oauth2/token')) {
+        tokenMarketplaceHeader = headers.get('X-EBAY-C-MARKETPLACE-ID');
+        return ok({ access_token: 'synthetic', expires_in: 3600 });
+      }
+      const marketplaceId = headers.get('X-EBAY-C-MARKETPLACE-ID');
+      apiRequests.push({ url: String(input), marketplaceId });
+      if (String(input).includes('/search')) searchUrl = String(input);
+      return ok({ itemSummaries: [] });
+    } });
+    await client.searchItems('synthetic', { limit: 5, minPrice: 10, maxPrice: 50 });
+    await client.getItemByRestfulId('v1|123|4');
+    await client.getItemByLegacyId('123');
+    expect(client.marketplace).toEqual({ id: 'EBAY_CA', currency: 'CAD', country: 'CA' });
+    expect(apiRequests).toHaveLength(3);
+    expect(apiRequests.every((request) => request.marketplaceId === 'EBAY_CA')).toBe(true);
+    expect(new URL(searchUrl).searchParams.get('filter')).toBe('price:[10..50],priceCurrency:CAD');
+    // The token flow is marketplace-independent: application credentials, not a marketplace call.
+    expect(tokenMarketplaceHeader).toBeNull();
+  });
+
+  it('carries the configured marketplace header on the 401 token-refresh retry (#286)', async () => {
+    const apiMarketplaceIds: (string | null)[] = [];
+    const client = new EbayClient({ ...options, marketplaceId: 'EBAY_CA', fetchImpl: async (input, init) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      apiMarketplaceIds.push(new Headers(init?.headers).get('X-EBAY-C-MARKETPLACE-ID'));
+      return apiMarketplaceIds.length === 1 ? new Response('', { status: 401 }) : ok({ itemSummaries: [] });
+    } });
+    await client.getItemByLegacyId('123');
+    expect(apiMarketplaceIds).toEqual(['EBAY_CA', 'EBAY_CA']);
+  });
+
+  it('defaults to EBAY_US with USD price bounds when no marketplace is configured (#286)', async () => {
+    let apiMarketplaceId: string | null = null;
+    let searchUrl = '';
+    const client = new EbayClient({ ...options, fetchImpl: async (input, init) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      apiMarketplaceId = new Headers(init?.headers).get('X-EBAY-C-MARKETPLACE-ID');
+      searchUrl = String(input);
+      return ok({ itemSummaries: [] });
+    } });
+    await client.searchItems('synthetic', { limit: 1, minPrice: 10 });
+    expect(client.marketplace).toEqual({ id: 'EBAY_US', currency: 'USD', country: 'US' });
+    expect(apiMarketplaceId).toBe('EBAY_US');
+    expect(new URL(searchUrl).searchParams.get('filter')).toBe('price:[10..],priceCurrency:USD');
+  });
 });
