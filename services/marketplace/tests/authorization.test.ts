@@ -339,10 +339,11 @@ describe('registered tool action boundaries', () => {
       // are not live, so the live listing is the declaration map minus every conversation-gated
       // tool (each of their entries requires a backend method this registration does not wire).
       // The messenger_meta_* tools (#195) are gated the same way on the mautrix-meta boundary,
-      // which this registration does not wire either.
+      // which this registration does not wire either, as is threads_profile_get (#283) on the
+      // Threads backend.
       expect(registeredNames).toEqual(
         Object.keys(TOOL_DEFINITIONS)
-          .filter((name) => !['messenger_send', 'messenger_prepare', 'consumer_threads_list', 'consumer_threads_search', 'messenger_meta_threads_list', 'messenger_meta_thread_read', 'messenger_meta_thread_backfill'].includes(name))
+          .filter((name) => !['messenger_send', 'messenger_prepare', 'consumer_threads_list', 'consumer_threads_search', 'messenger_meta_threads_list', 'messenger_meta_thread_read', 'messenger_meta_thread_backfill', 'threads_profile_get'].includes(name))
           .sort()
       );
     } finally {

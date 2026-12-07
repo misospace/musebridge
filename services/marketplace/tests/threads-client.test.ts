@@ -32,6 +32,35 @@ describe('ThreadsClient', () => {
     expect(seenHeaders?.get('accept')).toBe('application/json');
   });
 
+  it('requests the own profile on the configured account path with the exact documented field projection', async () => {
+    let seenUrl = '';
+    let seenHeaders: Headers | undefined;
+    const client = new ThreadsClient({ ...options, fetchImpl: async (input, init) => {
+      seenUrl = String(input);
+      seenHeaders = new Headers(init?.headers);
+      return ok({ id: 'synthetic-user-id', username: 'synth_user' });
+    } });
+    await client.getOwnProfile();
+    const url = new URL(seenUrl);
+    expect(url.pathname).toBe('/synthetic-user-id');
+    // Exact documented projection for #283: only what the mapper interprets, and never the
+    // also-retrievable `recently_searched_keywords` field.
+    expect(url.searchParams.get('fields')).toBe('id,username,name,threads_profile_picture_url,threads_biography,is_verified');
+    expect(seenHeaders?.get('authorization')).toBe('Bearer synthetic-token');
+    expect(seenHeaders?.get('accept')).toBe('application/json');
+  });
+
+  it('forwards the abort signal on the profile request', async () => {
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const client = new ThreadsClient({ ...options, fetchImpl: async (_input, init) => {
+      seenSignal = init?.signal ?? undefined;
+      return ok({ id: 'synthetic-user-id', username: 'synth_user' });
+    } });
+    await client.getOwnProfile(controller.signal);
+    expect(seenSignal).toBe(controller.signal);
+  });
+
   it('forwards the optional since calendar date verbatim', async () => {
     let seenUrl = '';
     const client = new ThreadsClient({ ...options, fetchImpl: async (input) => { seenUrl = String(input); return ok({ data: [] }); } });
