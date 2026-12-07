@@ -324,7 +324,7 @@ describe('fixture MCP service', () => {
     expect(client.getServerVersion()).toEqual({ name: 'marketplace', version: SERVICE_VERSION });
     const tools = await client.listTools();
     expect(tools.tools.map(({ name }) => name)).toEqual([
-      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
+      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list', 'threads_profile_get'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
       'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned. Optional filters (conditions, max_age_days, delivery, sort) apply to that observed window only, never to the whole-market search or the provider ranking. The result reports which requested dimensions were applied and which this backend cannot observe. A filter never matches a listing whose fact was not observed, and no filter adds a provider request or a provider-side parameter.',
@@ -343,7 +343,8 @@ describe('fixture MCP service', () => {
       'List recent personal Messenger conversations from the Facebook homepage header chats menu. Loads the Facebook homepage and opens the Messenger menu once; by design it never opens a conversation. If the load unexpectedly navigates into one, the call aborts and whether a read receipt was emitted in that case is unknown. The load may clear your own unread badge. Results cover only the observed recent menu window, not full history.',
       'Search recent personal Messenger conversations by matching a query in memory against provider-supplied participant labels and message snippets; the query is never typed into Facebook. One homepage load and menu open per call; by design it never opens a conversation — if the load unexpectedly navigates into one, the call aborts and whether a read receipt was emitted in that case is unknown. The load may clear your own unread badge. Results cover only the observed recent menu window: an empty result means no match in that window, not that a conversation does not exist.',
       'List the operator\'s own published Threads posts via the official Threads Graph API. Read-only; no DMs, no saved items, no keyword search, no external profile discovery.',
-      'List the public reply tree for one verified Threads media (post) id via the official Threads Graph API. Read-only.', 'List public Threads posts by other profiles that mentioned the operator via the official Threads Graph API. Read-only; posts by private users are never returned, and before the mentions permission is approved only mentions by app testers appear.'
+      'List the public reply tree for one verified Threads media (post) id via the official Threads Graph API. Read-only.', 'List public Threads posts by other profiles that mentioned the operator via the official Threads Graph API. Read-only; posts by private users are never returned, and before the mentions permission is approved only mentions by app testers appear.',
+      'Read the configured operator account\'s own Threads profile via the official Threads Graph API. Read-only; no caller-selected account, no external profile discovery.'
     ]);
     for (const tool of tools.tools) {
       expect(tool.outputSchema).toBeDefined();
@@ -443,7 +444,8 @@ describe('fixture MCP service', () => {
       { name: 'consumer_threads_search', arguments: { query: 'bike' } },
       { name: 'threads_posts_list', arguments: {} },
     { name: 'threads_replies_list', arguments: { media_id: 'synth-thread-001' } },
-    { name: 'threads_mentions_list', arguments: {} }
+    { name: 'threads_mentions_list', arguments: {} },
+    { name: 'threads_profile_get', arguments: {} }
   ];
     const client = await connectClient();
     const advertised = await client.listTools();
@@ -902,6 +904,24 @@ describe('fixture MCP service', () => {
     expect(postsEarliest.backend).toBe('fixture');
   });
 
+  it('round-trips the fixture own-account profile anchored to the operator id', async () => {
+    const client = await connectClient();
+    const result = structured(await client.callTool({ name: 'threads_profile_get', arguments: {} }));
+    expect(result.backend).toBe('fixture');
+    expect(result.profile).toEqual({
+      provider: 'threads',
+      id: 'synth-owner-id-1001',
+      username: 'synth_user',
+      display_name: 'Synthetic Fixture User',
+      biography: 'Synthetic fixture profile biography for the own-account lookup.',
+      profile_picture_url: 'https://www.threads.net/synth-profile-picture.jpg',
+      is_verified: false
+    });
+    // The profile id is the same stable anchor the fixture posts carry as `threads_user_id`.
+    const posts = structured(await client.callTool({ name: 'threads_posts_list', arguments: {} }));
+    for (const post of posts.posts) expect(post.threads_user_id).toBe(result.profile.id);
+  });
+
   it('serves read-only event availability through the fixture backend', async () => {
     const client = await connectClient();
     const search = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic' } }));
@@ -1342,7 +1362,12 @@ describe('fixture MCP service', () => {
     ['threads_mentions_list', { limit: 1.5 }],
     ['threads_mentions_list', { since: 'not-a-date' }],
     ['threads_mentions_list', { since: '2025-02-30' }],
-    ['threads_mentions_list', { extra: true }]
+    ['threads_mentions_list', { extra: true }],
+    // The own-profile input is empty by contract: no argument — least of all an account
+    // selector — may be passed. (Omitting `arguments` entirely stays valid: it is `{}`.)
+    ['threads_profile_get', { extra: true }],
+    ['threads_profile_get', { id: 'synthetic-user-id' }],
+    ['threads_profile_get', { threads_user_id: 'synthetic-user-id' }]
     ];
     for (const [name, argumentsValue] of invalidArguments) {
       let response: { status: number; body: any };
