@@ -382,7 +382,9 @@ export const surfaceSessionSchema = z.object({
 export const capabilitySchema = z.object({
   surface: z.enum(['marketplace', 'shopping', 'messenger', 'messenger_meta', 'events', 'social']),
   provider: z.enum(['facebook', 'ebay', 'ticketmaster', 'threads']),
-  backend: backendNameSchema.nullable()
+  backend: backendNameSchema.nullable(),
+  // The deployment's configured Browse marketplace currency (#286); only the shopping row carries it.
+  currency: currencyCodeSchema.optional()
 }).strict();
 
 export const statusSuccessSchema = z.object({
