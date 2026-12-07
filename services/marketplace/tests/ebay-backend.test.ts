@@ -304,6 +304,7 @@ describe('EbayShoppingBackend requestTimeoutMs validation', () => {
 
 describe('EbayShoppingBackend shipping evidence (#287)', () => {
   const DESTINATION: EbayDeliveryDestination = { country: 'CA', postalCode: 'T2P1G9' };
+  const ECHO = { shipToLocationUsedForEstimate: { country: 'CA', postalCode: 'T2P1G9' } };
   const row = (itemId: string, extra: Record<string, unknown> = {}) => ({
     itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`,
     price: { value: '10.00', currency: 'USD' }, ...extra
@@ -327,13 +328,53 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
     expect(parsed.shipping_evidence).toEqual({ destination: 'none', service: 'single' });
   });
 
-  it('confirms a CALCULATED rate as provider provenance under a configured destination', async () => {
+  it('confirms a CALCULATED rate only when its own destination echo matches the configured one', async () => {
     const offers = await stub(page(row('v1|8102|0', {
-      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } }]
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO }]
     })), DESTINATION).search(searchInput, signal());
     const parsed = productOfferSchema.parse(offers[0]);
     expect(parsed.shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'single' });
     expect(parsed.shipping_cost).toBe(7.5);
+  });
+
+  it('keeps a CALCULATED rate unverified when the echo names a different destination', async () => {
+    const offers = await stub(page(row('v1|8110|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' },
+        shipToLocationUsedForEstimate: { country: 'US', postalCode: '19406' } }]
+    })), DESTINATION).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence?.destination).toBe('requested_unverified');
+  });
+
+  it('keeps a CALCULATED rate unverified when the postal code differs', async () => {
+    const offers = await stub(page(row('v1|8111|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' },
+        shipToLocationUsedForEstimate: { country: 'CA', postalCode: 'V6B 1A1' } }]
+    })), DESTINATION).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence?.destination).toBe('requested_unverified');
+  });
+
+  it('keeps a CALCULATED rate unverified when the response carries no destination echo', async () => {
+    const offers = await stub(page(row('v1|8112|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } }]
+    })), DESTINATION).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence?.destination).toBe('requested_unverified');
+  });
+
+  it('keeps a CALCULATED marker unverified without a usable estimate', async () => {
+    const offers = await stub(page(row('v1|8113|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { currency: 'USD' }, ...ECHO }]
+    })), DESTINATION).search(searchInput, signal());
+    const parsed = productOfferSchema.parse(offers[0]);
+    expect(parsed.shipping_cost).toBeNull();
+    expect(parsed.shipping_evidence?.destination).toBe('requested_unverified');
+  });
+
+  it('never confirms under a country-only destination even with CALCULATED and a country echo', async () => {
+    const offers = await stub(page(row('v1|8114|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' },
+        shipToLocationUsedForEstimate: { country: 'CA' } }]
+    })), { country: 'CA' }).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).shipping_evidence?.destination).toBe('requested_unverified');
   });
 
   it('keeps a flat rate requested_unverified even with a destination configured', async () => {
@@ -346,7 +387,7 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
   it('reports ambiguous service when several options ride one estimate', async () => {
     const offers = await stub(page(row('v1|8104|0', {
       shippingOptions: [
-        { shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } },
+        { shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO },
         { shippingCostType: 'FIXED', shippingCost: { value: '12.00', currency: 'USD' } }
       ]
     })), DESTINATION).search(searchInput, signal());
@@ -394,12 +435,30 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
     expect(parsed[1]!.shipping_currency).toBeNull();
   });
 
+  it('confirms the destination echo on the fetch path too', async () => {
+    const offer = await stub(row('v1|8115|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO }]
+    }), DESTINATION).fetch(shoppingFetchInputSchema.parse({ id: 'v1|8115|0' }), signal());
+    expect(productOfferSchema.parse(offer!).shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'single' });
+  });
+
   it('never echoes the configured postal code in mapped output', async () => {
     const offers = await stub(page(row('v1|8109|0', {
-      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' } }]
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO }]
     })), DESTINATION).search(searchInput, signal());
     const parsed = productOfferSchema.parse(offers[0]);
+    expect(parsed.shipping_evidence?.destination).toBe('provider_confirmed');
     expect(JSON.stringify(parsed)).not.toContain('T2P1G9');
     expect(Object.keys(parsed.shipping_evidence!).sort()).toEqual(['destination', 'service']);
+  });
+
+  it('never echoes a returned postal code the destination did not match', async () => {
+    const offers = await stub(page(row('v1|8116|0', {
+      shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' },
+        shipToLocationUsedForEstimate: { country: 'CA', postalCode: 'V6B 1A1' } }]
+    })), DESTINATION).search(searchInput, signal());
+    const parsed = productOfferSchema.parse(offers[0]);
+    expect(parsed.shipping_evidence?.destination).toBe('requested_unverified');
+    expect(JSON.stringify(parsed)).not.toContain('V6B');
   });
 });

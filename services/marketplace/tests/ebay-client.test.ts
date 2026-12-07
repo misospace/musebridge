@@ -363,8 +363,8 @@ describe('buildEndUserContextHeader (#287)', () => {
   it('encodes the documented CA contextualLocation value exactly', () => {
     expect(buildEndUserContextHeader({ country: 'CA', postalCode: 'T2P1G9' })).toBe('contextualLocation=country%3DCA%2Czip%3DT2P1G9');
   });
-  it('emits a country-only value when no postal code is configured', () => {
-    expect(buildEndUserContextHeader({ country: 'US' })).toBe('contextualLocation=country%3DUS');
+  it('omits the value when no postal code is configured: eBay requires country plus zip where the country uses one', () => {
+    expect(buildEndUserContextHeader({ country: 'US' })).toBeUndefined();
   });
   it('returns undefined without a destination so the header is omitted', () => {
     expect(buildEndUserContextHeader(undefined)).toBeUndefined();
@@ -447,6 +447,14 @@ describe('EbayClient destination context (#287)', () => {
     expect(request!.url).not.toContain('deliveryCountry');
   });
 
+  it('applies the country delivery filter but sends no incomplete context header for a country-only destination', async () => {
+    const { client, api } = recorder({ country: 'CA' });
+    await client.searchItems('synthetic', { limit: 1 });
+    const [request] = api();
+    expect(request?.headers.has('X-EBAY-C-ENDUSERCTX')).toBe(false);
+    expect(new URL(request!.url).searchParams.get('filter')).toContain('deliveryCountry:CA');
+  });
+
   it('combines price and delivery into one comma-joined filter', async () => {
     const { client, api } = recorder({ country: 'CA', postalCode: 'T2P1G9' });
     await client.searchItems('synthetic', { limit: 1, minPrice: 5, maxPrice: 100 });
@@ -468,5 +476,29 @@ describe('EbayClient destination context (#287)', () => {
     try { new EbayClient({ ...options, destination: { country: 'CA', postalCode } }); } catch (error) { thrown = error; }
     expect(thrown).toBeInstanceOf(TypeError);
     expect((thrown as TypeError).message).not.toContain(postalCode);
+  });
+});
+
+describe('EbayClient destination echo confirmation (#287)', () => {
+  it('confirms only when the echo carries the configured country and postal code', () => {
+    const client = new EbayClient({ ...options, destination: { country: 'CA', postalCode: 'T2P1G9' }, fetchImpl: async () => ok({}) });
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P1G9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 't2p 1g9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P-1G9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'US', postalCode: 'T2P1G9' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'V6B1A1' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ postalCode: 'T2P1G9' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed(undefined)).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed(null)).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed('T2P1G9')).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed([])).toBe(false);
+  });
+
+  it('confirms nothing when no compliant context could have been sent', () => {
+    const countryOnly = new EbayClient({ ...options, destination: { country: 'CA' }, fetchImpl: async () => ok({}) });
+    expect(countryOnly.isEstimatedDestinationConfirmed({ country: 'CA' })).toBe(false);
+    const none = new EbayClient({ ...options, fetchImpl: async () => ok({}) });
+    expect(none.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P1G9' })).toBe(false);
   });
 });

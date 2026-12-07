@@ -158,12 +158,15 @@ const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 c
 // country and never the postal code.
 //   `destination`:
 //     - 'none' — no delivery destination configured; the figure is the listing's origin-side estimate.
-//     - 'requested_unverified' — a destination context was sent, but the response does not prove the
-//       figure was recomputed for it (e.g. eBay's shipping type is flat/free, or a provider ignores
-//       the context header).
-//     - 'provider_confirmed' — a destination context was sent AND the provider declared the figure a
-//       calculated rate (`shippingCostType: CALCULATED`), its own statement that the cost is computed
-//       for the supplied destination. Never asserted without that response evidence.
+//     - 'requested_unverified' — a destination was configured, but the response does not prove the
+//       figure was recomputed for it (e.g. eBay's shipping type is flat/free, the rate is not a
+//       usable number, the context could not be sent in compliant form, or no matching destination
+//       echo came back).
+//     - 'provider_confirmed' — a compliant destination context was sent AND the selected option
+//       declared the figure a calculated rate (`shippingCostType: CALCULATED`), carried a usable
+//       figure, and echoed the configured destination as the location used for the estimate
+//       (`shipToLocationUsedForEstimate`). CALCULATED alone names only the cost type and never
+//       confirms a destination.
 //   `service`:
 //     - 'none' — the response carried no shipping option.
 //     - 'single' — exactly one option; the figure is that one service.

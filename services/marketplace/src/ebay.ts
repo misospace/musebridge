@@ -38,14 +38,20 @@ export function validateEbayDeliveryDestination(destination: EbayDeliveryDestina
 
 // The X-EBAY-C-ENDUSERCTX contextualLocation value. eBay's documented form is
 // `contextualLocation=country=CA,zip=T2P1G9` where the inner `name=value` pairs must be URL-encoded,
-// yielding `contextualLocation=country%3DCA%2Czip%3DT2P1G9`. Country-only is emitted when no postal
-// code is configured. Returns undefined when there is no destination so the header is omitted.
+// yielding `contextualLocation=country%3DCA%2Czip%3DT2P1G9`. eBay requires the country code plus the
+// zip code whenever the country uses one, and no local table settles which countries do, so the
+// header is emitted only when both are configured — an incomplete context is non-compliant and can
+// never be confirmed. Country-only configuration still applies the delivery filters. Returns
+// undefined otherwise so the header is omitted.
 export function buildEndUserContextHeader(destination: EbayDeliveryDestination | undefined): string | undefined {
-  if (!destination) return undefined;
-  const pairs = destination.postalCode !== undefined
-    ? `country=${destination.country},zip=${destination.postalCode}`
-    : `country=${destination.country}`;
-  return `contextualLocation=${encodeURIComponent(pairs)}`;
+  if (!destination?.postalCode) return undefined;
+  return `contextualLocation=${encodeURIComponent(`country=${destination.country},zip=${destination.postalCode}`)}`;
+}
+
+// Echo/postal comparison folds case and the separators the accepted grammar permits (space, hyphen)
+// so `T2P 1G9`, `t2p-1g9`, and `T2P1G9` settle to one value. Deliberately not a full canonicalizer.
+function normalizePostalCode(value: string): string {
+  return value.toUpperCase().replace(/[ -]/g, '');
 }
 
 export interface EbayClientOptions {
@@ -127,6 +133,21 @@ export class EbayClient {
    * boolean; the country and postal code stay private to the client. */
   get destinationRequested(): boolean {
     return this.destination !== undefined;
+  }
+
+  /** Whether one shipping option's own `shipToLocationUsedForEstimate` echo proves the provider
+   * recomputed its rate for the configured destination (#287). A compliant contextualLocation
+   * (country + zip) must have been sent, and the echo must carry that same country and a postal
+   * code equal to the configured one after separator/case folding. The echo is untrusted provider
+   * data: it is compared here and discarded, never stored, logged, or returned. */
+  isEstimatedDestinationConfirmed(echo: unknown): boolean {
+    const destination = this.destination;
+    if (!this.endUserContext || !destination?.postalCode) return false;
+    if (!echo || typeof echo !== 'object') return false;
+    const value = echo as Record<string, unknown>;
+    if (value.country !== destination.country) return false;
+    return typeof value.postalCode === 'string'
+      && normalizePostalCode(value.postalCode) === normalizePostalCode(destination.postalCode);
   }
 
   async searchItems(query: string, options: EbaySearchOptions, signal?: AbortSignal): Promise<unknown> {
