@@ -480,6 +480,21 @@ describe('EbayClient destination context (#287)', () => {
     expect(filters[0]).toBe('price:[5..100],priceCurrency:USD,deliveryCountry:CA,deliveryPostalCode:T2P1G9');
   });
 
+  // Acceptance case from #287: the provider rejects the destination filters (documented 400 on an
+  // invalid deliveryPostalCode/deliveryCountry combination). The rejection stays typed and PII-free.
+  it('surfaces a provider rejection of a destination-filtered search without the postal code', async () => {
+    const postalCode = 'T2P1G9';
+    const client = new EbayClient({ ...options, destination: { country: 'CA', postalCode }, fetchImpl: async (input) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      return new Response('{"error":"INVALID_INPUT","message":"synthetic filter rejection"}', { status: 400 });
+    } });
+    let thrown: unknown;
+    try { await client.searchItems('synthetic', { limit: 1 }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(EbayHttpError);
+    expect((thrown as EbayHttpError).status).toBe(400);
+    expect((thrown as Error).message).not.toContain(postalCode);
+  });
+
   it('exposes destinationRequested only as a boolean', () => {
     expect(new EbayClient({ ...options, destination: { country: 'CA' } }).destinationRequested).toBe(true);
     expect(new EbayClient(options).destinationRequested).toBe(false);
