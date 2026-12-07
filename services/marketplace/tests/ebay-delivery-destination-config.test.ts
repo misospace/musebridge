@@ -21,6 +21,13 @@ describe('resolveEbayDestination (#287)', () => {
     expect(resolveEbayDestination({ ebayDeliveryCountry: 'CA' }, { EBAY_DELIVERY_COUNTRY: 'US' })).toEqual({ country: 'CA' });
   });
 
+  it('falls back to the environment when a seam value is blank, instead of masking it', () => {
+    expect(resolveEbayDestination({ ebayDeliveryCountry: '', ebayDeliveryPostalCode: '  ' }, { EBAY_DELIVERY_COUNTRY: 'CA', EBAY_DELIVERY_POSTAL_CODE: 'T2P1G9' }))
+      .toEqual({ country: 'CA', postalCode: 'T2P1G9' });
+    expect(resolveEbayDestination({ ebayDeliveryCountry: 'CA', ebayDeliveryPostalCode: '' }, { EBAY_DELIVERY_POSTAL_CODE: 'T2P1G9' }))
+      .toEqual({ country: 'CA', postalCode: 'T2P1G9' });
+  });
+
   it('refuses a postal code with no country, naming only the variable', () => {
     expect(() => resolveEbayDestination({}, { EBAY_DELIVERY_POSTAL_CODE: 'T2P1G9' })).toThrow(RangeError);
     expect(() => resolveEbayDestination({}, { EBAY_DELIVERY_POSTAL_CODE: 'T2P1G9' })).toThrow(/EBAY_DELIVERY_POSTAL_CODE requires EBAY_DELIVERY_COUNTRY/);

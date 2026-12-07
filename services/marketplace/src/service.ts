@@ -676,7 +676,8 @@ export function parseShoppingBackendKind(value: string | undefined): 'fixture' |
   throw new RangeError('SHOPPING_BACKEND must be either "fixture" or "ebay"');
 }
 
-// Resolve the optional eBay buyer destination (#287) from seams or environment. A postal code
+// Resolve the optional eBay buyer destination (#287) from seams or environment; a blank seam
+// falls back to the environment instead of masking it. A postal code
 // without a country is refused (eBay's deliveryPostalCode filter requires deliveryCountry), and any
 // value that fails the shared grammar fails at startup. Error text names only the variable, never
 // the address material, so a misconfiguration cannot leak a postal code into logs.
@@ -684,8 +685,8 @@ export function resolveEbayDestination(
   options: Pick<ServiceOptions, 'ebayDeliveryCountry' | 'ebayDeliveryPostalCode'>,
   env: NodeJS.ProcessEnv = process.env
 ): EbayDeliveryDestination | undefined {
-  const country = (options.ebayDeliveryCountry ?? env.EBAY_DELIVERY_COUNTRY)?.trim() || undefined;
-  const postalCode = (options.ebayDeliveryPostalCode ?? env.EBAY_DELIVERY_POSTAL_CODE)?.trim() || undefined;
+  const country = options.ebayDeliveryCountry?.trim() || env.EBAY_DELIVERY_COUNTRY?.trim() || undefined;
+  const postalCode = options.ebayDeliveryPostalCode?.trim() || env.EBAY_DELIVERY_POSTAL_CODE?.trim() || undefined;
   if (country === undefined) {
     if (postalCode !== undefined) {
       throw new RangeError('EBAY_DELIVERY_POSTAL_CODE requires EBAY_DELIVERY_COUNTRY (a two-letter ISO 3166-1 alpha-2 code)');
