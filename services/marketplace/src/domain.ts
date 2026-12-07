@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.17.0';
+export const SCHEMA_VERSION = '1.18.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -151,6 +151,21 @@ export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unk
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
 const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
+// Shipping-estimate provenance (#287), additive in schema 1.18.0; per-value semantics live in
+// README and docs/provider-architecture.md. Invariants: `shipping_cost` is never a guaranteed landed
+// total; `provider_confirmed` requires the selected option's usable CALCULATED figure AND its own
+// matching `shipToLocationUsedForEstimate` echo (CALCULATED alone names only the cost type); and
+// this disclosure never carries the configured or echoed country or postal code.
+export const shippingEstimateProvenanceSchema = z.enum(['none', 'requested_unverified', 'provider_confirmed']);
+export const shippingServiceCountSchema = z.enum(['none', 'single', 'ambiguous']);
+
+export const shippingEvidenceSchema = z.object({
+  destination: shippingEstimateProvenanceSchema,
+  service: shippingServiceCountSchema
+}).strict();
+
+export type ShippingEvidence = z.infer<typeof shippingEvidenceSchema>;
+
 export const productOfferSchema = z.object({
   provider: z.literal('ebay'),
   id: listingIdSchema,
@@ -163,6 +178,9 @@ export const productOfferSchema = z.object({
   availability: productAvailabilitySchema,
   shipping_cost: z.number().finite().nonnegative().nullable(),
   shipping_currency: currencyCodeSchema.nullable(),
+  // Optional and additive: a backend that predates destination-aware shipping omits it rather than
+  // failing output validation, and the eBay backend always emits it so every estimate is classified.
+  shipping_evidence: shippingEvidenceSchema.optional(),
   location: z.string().max(MAX_LOCATION_LENGTH).nullable(),
   seller: sellerSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
