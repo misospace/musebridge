@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.18.0';
+export const SCHEMA_VERSION = '1.19.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -232,11 +232,34 @@ export const shoppingFetchInputSchema = fetchByReferenceInput(
 export type ShoppingSearchInput = z.infer<typeof shoppingSearchInputSchema>;
 export type ShoppingFetchInput = z.infer<typeof shoppingFetchInputSchema>;
 
+// Evidence-backed search filters (#280). A filter dimension is enforced only where the configured
+// backend structurally observes the underlying fact; the result report names what was applied to the
+// observed window instead of implying provider-side filtering or provider-wide ranking. The condition
+// vocabulary is #276 without 'unknown': a demanded filter value must be one a listing can be proven
+// to hold. `max_age_days` is measured against `posted_at` only, so a listing without an observed
+// posting time never satisfies it. `delivery` has no structured observation on any Phase 1 backend,
+// so it is always reported unapplied rather than inferred from seller prose.
+export const FILTERABLE_LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fair', 'used', 'refurbished'] as const;
+export const MARKETPLACE_DELIVERY_MODES = ['pickup', 'shipping', 'either'] as const;
+export const MARKETPLACE_SORT_ORDERS = ['relevance', 'newest', 'price_asc', 'price_desc'] as const;
+export const MARKETPLACE_SEARCH_FILTER_FIELDS = ['conditions', 'max_age_days', 'delivery', 'sort'] as const;
+export type MarketplaceSearchFilterField = typeof MARKETPLACE_SEARCH_FILTER_FIELDS[number];
+export type MarketplaceSortOrder = typeof MARKETPLACE_SORT_ORDERS[number];
+
+export const marketplaceSearchFiltersSchema = z.object({
+  conditions: z.array(z.enum(FILTERABLE_LISTING_CONDITIONS)).min(1).max(FILTERABLE_LISTING_CONDITIONS.length).optional(),
+  max_age_days: z.number().int().min(1).max(3650).optional(),
+  delivery: z.enum(MARKETPLACE_DELIVERY_MODES).optional(),
+  sort: z.enum(MARKETPLACE_SORT_ORDERS).optional()
+}).strict();
+export type MarketplaceSearchFilters = z.infer<typeof marketplaceSearchFiltersSchema>;
+
 export const searchInputSchema = z.object({
   query: z.string().trim().min(1).max(MAX_QUERY_LENGTH).regex(/\S/),
   location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/),
   min_price: z.number().finite().nonnegative().optional(),
   max_price: z.number().finite().nonnegative().optional(),
+  filters: marketplaceSearchFiltersSchema.optional(),
   limit: z.number().int().min(1).max(20).default(5)
 }).strict().refine((input) => {
   return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price;
@@ -346,11 +369,25 @@ export const marketplaceSearchCoverageSchema = z.object({
 
 export type MarketplaceSearchCoverage = z.infer<typeof marketplaceSearchCoverageSchema>;
 
+// Filter enforcement report (#280, additive in schema 1.19.0). Presence mirrors the request: a
+// caller that asked for `filters` gets back which requested dimensions were enforced against the
+// observed window and which this backend cannot observe at all. An unapplied dimension is reported,
+// never silently ignored, and never quietly downgraded to a weaker filter. `scope` restates that a
+// local filter or sort covers the observed window only, not the whole-market search or the
+// provider's own ranking.
+export const marketplaceSearchFilterReportSchema = z.object({
+  scope: z.literal('observed_window'),
+  applied: z.array(z.enum(MARKETPLACE_SEARCH_FILTER_FIELDS)).max(MARKETPLACE_SEARCH_FILTER_FIELDS.length),
+  unapplied: z.array(z.enum(MARKETPLACE_SEARCH_FILTER_FIELDS)).max(MARKETPLACE_SEARCH_FILTER_FIELDS.length)
+}).strict();
+export type MarketplaceSearchFilterReport = z.infer<typeof marketplaceSearchFilterReportSchema>;
+
 export const searchSuccessSchema = z.object({
   ok: z.literal(true),
   backend: backendNameSchema,
   listings: z.array(listingSchema).max(20),
-  coverage: marketplaceSearchCoverageSchema.optional()
+  coverage: marketplaceSearchCoverageSchema.optional(),
+  filters: marketplaceSearchFilterReportSchema.optional()
 }).strict();
 
 export const fetchSuccessSchema = z.object({
