@@ -40,7 +40,15 @@ export const PROVIDER_ERROR_CODES = [
 
 export const backendNameSchema = z.string().min(1).max(MAX_BACKEND_NAME_LENGTH).regex(/\S/);
 
-const httpUrlSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' }).refine((value) => {
+// The wire-URL shape every URL-bearing field shares: bounded length, parseable as an absolute
+// URL, HTTP(S)-scheme-looking, no userinfo admitted by the syntax check itself. Each schema
+// layers its own policy refinement (transport, host allowlist) on top of this one chain, so
+// the shared checks cannot drift apart between fields.
+const wireHttpUrlSchema = (maxLength: number) => z.string().max(maxLength).url()
+  .regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/)
+  .meta({ format: 'uri' });
+
+const httpUrlSchema = wireHttpUrlSchema(2048).refine((value) => {
   try {
     const url = new URL(value);
     return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
@@ -48,6 +56,21 @@ const httpUrlSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\
     return false;
   }
 }, 'Must be an HTTP(S) URL');
+
+// Fetch-by-reference inputs all carry the same contract: a provider item id or the item's
+// provider URL, exactly one of the two, never both and never neither. The id grammar differs
+// per provider surface; the surrounding shape and its arity rule are stated once here.
+const fetchByReferenceInput = (idSchema: z.ZodString) => z.object({
+  id: idSchema.optional(),
+  url: httpUrlSchema.optional()
+}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
+  message: 'Provide exactly one of id or url'
+});
+
+// The provider-item-id grammar shared by the surfaces whose ids are plain opaque tokens
+// (Facebook listing, Ticketmaster event, seller lookup). eBay's fetch grammar is its own
+// because Browse also issues RESTful `v1|...|...` ids.
+const providerItemIdSchema = z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
 const isoDateTimeSchema = z.string().datetime({ offset: true });
 
@@ -200,14 +223,11 @@ export const shoppingSearchInputSchema = z.object({
   return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price;
 }, { message: 'min_price must be less than or equal to max_price', path: ['max_price'] });
 
-export const shoppingFetchInputSchema = z.object({
+export const shoppingFetchInputSchema = fetchByReferenceInput(
   // A legacy item id, or eBay's RESTful item id (v1|legacy|variation) exactly as Browse
   // search returns it — the only form that addresses a specific variation.
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^(?:v1\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}|[A-Za-z0-9][A-Za-z0-9._-]*)$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+  z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^(?:v1\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}|[A-Za-z0-9][A-Za-z0-9._-]*)$/)
+);
 
 export type ShoppingSearchInput = z.infer<typeof shoppingSearchInputSchema>;
 export type ShoppingFetchInput = z.infer<typeof shoppingFetchInputSchema>;
@@ -222,12 +242,7 @@ export const searchInputSchema = z.object({
   return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price;
 }, { message: 'min_price must be less than or equal to max_price', path: ['max_price'] });
 
-export const fetchInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+export const fetchInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export const statusInputSchema = z.object({}).strict();
 
@@ -477,10 +492,7 @@ export const eventsSearchInputSchema = z.object({
   .refine((input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date, { message: 'start_date must be on or before end_date', path: ['end_date'] })
   .refine((input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH, { message: 'Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000', path: ['page'] });
 
-export const eventsFetchInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, { message: 'Provide exactly one of id or url' });
+export const eventsFetchInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export type EventsSearchInput = z.infer<typeof eventsSearchInputSchema>;
 export type EventsSearchCoverage = z.infer<typeof eventsSearchCoverageSchema>;
@@ -527,10 +539,10 @@ const threadsDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYY
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }, 'Must be a valid calendar date');
 
-const threadsMediaUrlSchema = z.string().max(MAX_THREADS_MEDIA_URL_LENGTH).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' })
+const threadsMediaUrlSchema = wireHttpUrlSchema(MAX_THREADS_MEDIA_URL_LENGTH)
   .refine(isOfficialThreadsMediaUrl, 'Must be an https URL on threads.net, threads.com, or an official Meta media CDN host');
 
-const threadsPermalinkSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' }).refine((value) => {
+const threadsPermalinkSchema = wireHttpUrlSchema(2048).refine((value) => {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:') return false;
@@ -1055,12 +1067,7 @@ export const sellerReputationSchema = z.object({
 
 export type SellerReputation = z.infer<typeof sellerReputationSchema>;
 
-export const sellerInfoInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+export const sellerInfoInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export type SellerInfoInput = z.infer<typeof sellerInfoInputSchema>;
 
