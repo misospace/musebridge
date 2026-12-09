@@ -13,6 +13,7 @@
     "build": "npm run build --workspace=services/marketplace",
     "typecheck": "npm run typecheck --workspace=services/marketplace",
     "test": "npm run test --workspace=services/marketplace --",
+    "test:coverage": "npm run test:coverage --workspace=services/marketplace --",
     "lint": "npm run lint --workspace=services/marketplace",
     "start": "npm run start --workspace=services/marketplace"
   }
