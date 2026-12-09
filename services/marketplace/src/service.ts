@@ -36,16 +36,6 @@ import { createReauthAdminServer, type ReauthAdminServer } from './admin.js';
 const MAX_REQUEST_BODY_SIZE = 64 * 1024;
 const REAUTH_SHUTDOWN_TIMEOUT_MS = 10_000;
 const BODY_ERROR = Symbol('body-error');
-const HOST = parseHost(process.env.HOST);
-const PORT = parsePort(process.env.PORT);
-const BACKEND_TIMEOUT_MS = parseBackendTimeout(process.env.BACKEND_TIMEOUT_MS);
-const REAUTH_ADMIN_PORT = parseConfiguredPort(process.env.REAUTH_ADMIN_PORT, 'REAUTH_ADMIN_PORT', 8787);
-const REAUTH_VIEWER_PORT = parseConfiguredPort(process.env.REAUTH_VIEWER_PORT, 'REAUTH_VIEWER_PORT', 6080);
-const REAUTH_LEASE_MS = parseReauthLease(process.env.REAUTH_LEASE_MS);
-// The messenger scope's interactive reauth loop binds its own loopback admin port, distinct from
-// the marketplace loop, and (when configured) its own viewer port. Both default to ephemeral.
-const MESSENGER_REAUTH_ADMIN_PORT = parseConfiguredPort(process.env.MESSENGER_REAUTH_ADMIN_PORT, 'MESSENGER_REAUTH_ADMIN_PORT', 8788);
-const MESSENGER_REAUTH_VIEWER_PORT = parseConfiguredPort(process.env.MESSENGER_REAUTH_VIEWER_PORT, 'MESSENGER_REAUTH_VIEWER_PORT', 0);
 
 export interface ServiceOptions {
   backend?: MarketplaceBackend;
@@ -169,6 +159,15 @@ export interface MarketplaceService {
 }
 
 export function createMarketplaceService(options: ServiceOptions = {}): MarketplaceService {
+  // Read here at assembly time rather than at module load: a malformed value fails this call, not the import (#298).
+  const host = options.host ?? parseHost(process.env.HOST);
+  const port = options.port ?? parsePort(process.env.PORT);
+  const backendTimeoutMs = options.backendTimeoutMs ?? parseBackendTimeout(process.env.BACKEND_TIMEOUT_MS);
+  const adminPort = options.adminPort ?? parseConfiguredPort(process.env.REAUTH_ADMIN_PORT, 'REAUTH_ADMIN_PORT', 8787);
+  const viewerPort = options.reauthViewerPort ?? parseConfiguredPort(process.env.REAUTH_VIEWER_PORT, 'REAUTH_VIEWER_PORT', 6080);
+  const leaseMs = options.reauthLeaseMs ?? parseReauthLease(process.env.REAUTH_LEASE_MS);
+  const messengerReauthAdminPort = options.messengerReauthAdminPort ?? parseConfiguredPort(process.env.MESSENGER_REAUTH_ADMIN_PORT, 'MESSENGER_REAUTH_ADMIN_PORT', 8788);
+  const messengerReauthViewerPort = options.messengerReauthViewerPort ?? parseConfiguredPort(process.env.MESSENGER_REAUTH_VIEWER_PORT, 'MESSENGER_REAUTH_VIEWER_PORT', 0);
   if (options.backend !== undefined && options.backendKind === 'facebook') {
     throw new TypeError('backend and backendKind cannot both select a backend');
   }
@@ -276,13 +275,10 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   if (!Number.isSafeInteger(loginWaitMs) || loginWaitMs <= 0) {
     throw new RangeError('facebookLoginWaitMs must be a positive safe integer');
   }
-  const host = options.host ?? HOST;
-  const port = options.port ?? PORT;
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     throw new RangeError('port must be an integer between 0 and 65535');
   }
   if (!host.trim()) throw new Error('host must not be empty');
-  const backendTimeoutMs = options.backendTimeoutMs ?? BACKEND_TIMEOUT_MS;
   if (!Number.isSafeInteger(backendTimeoutMs) || backendTimeoutMs <= 0 || backendTimeoutMs >= 60_000) {
     throw new RangeError('backendTimeoutMs must be a positive integer below 60000');
   }
@@ -379,9 +375,6 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
     : options.backend === undefined && selectedBackendKind === 'facebook'
       ? undefined
       : isConversationBackend(backend) ? backend : undefined;
-  const adminPort = options.adminPort ?? REAUTH_ADMIN_PORT;
-  const viewerPort = options.reauthViewerPort ?? REAUTH_VIEWER_PORT;
-  const leaseMs = options.reauthLeaseMs ?? REAUTH_LEASE_MS;
   validateServicePort(adminPort, 'adminPort');
   validateServicePort(viewerPort, 'reauthViewerPort');
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > REAUTH_LEASE_MAX_MS) {
@@ -407,8 +400,6 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   // challenge is still resolved interactively without touching the marketplace session.
   // messengerReauthTargetUrl is an opt-in override whose side effects are the operator's
   // responsibility.
-  const messengerReauthAdminPort = options.messengerReauthAdminPort ?? MESSENGER_REAUTH_ADMIN_PORT;
-  const messengerReauthViewerPort = options.messengerReauthViewerPort ?? MESSENGER_REAUTH_VIEWER_PORT;
   validateServicePort(messengerReauthAdminPort, 'messengerReauthAdminPort');
   validateServicePort(messengerReauthViewerPort, 'messengerReauthViewerPort');
   const messengerReauth = messengerBrowser === undefined
