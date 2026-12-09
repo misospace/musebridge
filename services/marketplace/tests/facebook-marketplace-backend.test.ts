@@ -68,10 +68,12 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
   it('searches using canonical loopback URLs and applies the result limit', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput({ limit: 1 }), new AbortController().signal);
+    const page = await backend.search(searchInput({ limit: 1 }), new AbortController().signal);
 
-    expect(listings).toHaveLength(1);
-    expect(listings[0]).toMatchObject({
+    expect(page.listings).toHaveLength(1);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
+    expect(page.listings[0]).toMatchObject({
       id: '100000000000001',
       url: `${synthetic.origin}/marketplace/item/100000000000001/`,
       title: 'Trek Marlin 5 mountain bike',
@@ -147,17 +149,48 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
     await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
   });
 
-  it('returns an empty list for a recognized no-results page', async () => {
+  it.each([
+    ['an empty body', ''],
+    ['a localized body', '<!doctype html><html><body><main><p>Acceso temporalmente bloqueado. Inténtalo más tarde.</p></main></body></html>'],
+    // A body that would parse into listings must still short-circuit on the navigation status.
+    ['a parseable listings body', '<!doctype html><html><body><main><div class="grid"><div class="card"><a href="/marketplace/item/100000000000001/"><h3>Bike</h3></a><div>$450</div><div>Brooklyn, NY</div></div></div></main></body></html>']
+  ] as const)('maps a main-navigation 429 with %s to RATE_LIMITED before extraction, with no retry', async (_label, body) => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveSearchStatus(429, { body });
+    const { backend } = createBackend();
+    await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
+    expect(synthetic.requests).toEqual(['/marketplace/', '/marketplace/nyc/search/?query=bike']);
+  });
+
+  it('carries a valid normalized Retry-After and drops an invalid one on a navigation 429', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveSearchStatus(429, { body: '', retryAfter: '7' });
+    const { backend } = createBackend();
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 7 }
+    });
+
+    synthetic.serveSearchStatus(429, { body: '', retryAfter: 'later' });
+    const { backend: invalidBackend } = createBackend();
+    const error = await invalidBackend.search(searchInput(), new AbortController().signal).catch((caught) => caught);
+    expect(error).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
+    expect('retry_after' in error.metadata).toBe(false);
+  });
+
+  it('returns a provider-confirmed empty window for a recognized no-results page', async () => {
     synthetic.configure('results-normal.html', 'no-results.html');
     const { backend } = createBackend();
-    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toEqual([]);
+    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toEqual({
+      listings: [],
+      coverage: { scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' }
+    });
   });
 
   it('waits for the exact empty notice after DOMContentLoaded without logging content', async () => {
     synthetic.configure('results-normal.html', 'no-listings-delayed.html');
     const logger = { error: vi.fn() };
     const { backend } = createBackend({ settleTimeoutMs: 1_000, logger });
-    await expect(backend.search(searchInput({ query: 'sensitive-query' }), new AbortController().signal)).resolves.toEqual([]);
+    await expect(backend.search(searchInput({ query: 'sensitive-query' }), new AbortController().signal)).resolves.toEqual({ listings: [], coverage: { scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' } });
     expect(logger.error).toHaveBeenCalledTimes(2);
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search diagnostics:', expect.objectContaining({firstKind: 'unknown', finalKind: 'no_results', samples: expect.any(Number), hasNoResultsNotice: true, itemAnchorCount: 0, sameOrigin: true, samePath: true, queryMatches: true, settleExpired: false}));
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search parse diagnostics:', expect.objectContaining({cardsSeen: 0, structurallyValid: 0, ambiguousPrices: 0, cardPriceTokens: []}));
@@ -182,33 +215,41 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
 
     synthetic.configure('results-normal.html', 'results-malformed.html');
     const { backend: mixedBackend } = createBackend();
-    const listings = await mixedBackend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id }) => id)).toEqual(['100000000000022', '100000000000023']);
+    const page = await mixedBackend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id }) => id)).toEqual(['100000000000022', '100000000000023']);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('deduplicates cards with the same canonical item id', async () => {
     synthetic.configure('results-normal.html', 'results-duplicate.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id }) => id)).toEqual(['100000000000020', '100000000000021']);
+    const page = await backend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id }) => id)).toEqual(['100000000000020', '100000000000021']);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('applies price bounds and excludes listings with a null price', async () => {
     synthetic.configure('results-normal.html', 'results-missing-price.html');
     const { backend } = createBackend();
-    const listings = await backend.search(searchInput({ min_price: 100, max_price: 200 }), new AbortController().signal);
-    expect(listings.map(({ id, price }) => ({ id, price }))).toEqual([{ id: '100000000000014', price: 175 }]);
+    const page = await backend.search(searchInput({ min_price: 100, max_price: 200 }), new AbortController().signal);
+    expect(page.listings.map(({ id, price }) => ({ id, price }))).toEqual([{ id: '100000000000014', price: 175 }]);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
   });
 
   it('reports conflicting card prices as null and counts the ambiguity (#182)', async () => {
     synthetic.configure('results-normal.html', 'results-ambiguous-price.html');
     const logger = { error: vi.fn() };
     const { backend } = createBackend({ logger });
-    const listings = await backend.search(searchInput(), new AbortController().signal);
-    expect(listings.map(({ id, price }) => ({ id, price }))).toEqual([
+    const page = await backend.search(searchInput(), new AbortController().signal);
+    expect(page.listings.map(({ id, price }) => ({ id, price }))).toEqual([
       { id: '100000000000024', price: null },
       { id: '100000000000025', price: 180 }
     ]);
+    expect(page.coverage.scope).toBe('observed_window');
+    expect(page.coverage.completeness).toBe('unknown');
     expect(logger.error).toHaveBeenCalledWith('Facebook Marketplace search parse diagnostics:', expect.objectContaining({
       cardsSeen: 2,
       structurallyValid: 2,
@@ -334,5 +375,66 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     const assess = vi.spyOn(browser, 'assessSession');
     await expectProviderError(backend.search(searchInput(), new AbortController().signal), 'RATE_LIMITED');
     expect(assess).not.toHaveBeenCalled();
+  });
+
+  it('aborts on a main-navigation 429 before extraction and carries a normalized Retry-After (#285)', async () => {
+    const { backend } = createBackend();
+    const evaluate = vi.fn(async () => { throw new Error('extraction must not run after a 429'); });
+    const page = { goto: async () => ({ status: () => 429, headerValue: async () => '9' }), evaluate };
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 9 }
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a probe navigation rate limit as RATE_LIMITED without touching the session or gate (#312 review)', async () => {
+    const { backend, browser } = createBackend();
+    vi.spyOn(backend['probe'], 'probeSession').mockRejectedValue(
+      new ProviderError('RATE_LIMITED', 'Facebook Marketplace temporarily limited this request.', { retry_after: 4 })
+    );
+    const runExclusive = vi.spyOn(browser, 'runExclusive');
+    const assess = vi.spyOn(browser, 'assessSession');
+    const challenge = vi.spyOn(backend.loginGate, 'recordChallenge');
+    await expect(backend.search(searchInput(), new AbortController().signal)).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 4 }
+    });
+    expect(runExclusive).not.toHaveBeenCalled();
+    expect(assess).not.toHaveBeenCalled();
+    expect(challenge).not.toHaveBeenCalled();
+  });
+
+  it('treats a null navigation response as no status and proceeds to extraction (#285)', async () => {
+    const { backend } = createBackend();
+    const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/?query=bike`, signals: signals({ hasNoResultsNotice: true }), cards: [] };
+    const evaluate = vi.fn(async () => extraction);
+    const page = { goto: async () => null, evaluate };
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    await expect(backend.search(searchInput(), new AbortController().signal)).resolves.toMatchObject({ listings: [] });
+    expect(evaluate).toHaveBeenCalled();
+  });
+
+  // #280 Phase 1: filters are enforced over the observed window only, so the provider request stays
+  // byte-identical to the unfiltered one. A speculative filter parameter would be an unverified claim.
+  it('navigates the same search URL with and without requested filters', async () => {
+    const navigated: string[] = [];
+    const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/`, signals: signals({ hasNoResultsNotice: true }), cards: [] };
+    const page = { goto: async (url: string) => { navigated.push(url); return null; }, evaluate: async () => extraction };
+    const { backend } = createBackend();
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    const filters = { conditions: ['new'], max_age_days: 7, delivery: 'shipping', sort: 'newest' };
+
+    await backend.search(searchInput(), new AbortController().signal);
+    await backend.search(searchInput({ filters }), new AbortController().signal);
+    await backend.search(searchInput({ min_price: 5, max_price: 40, filters }), new AbortController().signal);
+
+    expect(navigated).toHaveLength(3);
+    expect(navigated[1]).toBe(navigated[0]);
+    const priced = new URL(navigated[2]!);
+    expect([...priced.searchParams.keys()].sort()).toEqual(['maxPrice', 'minPrice', 'query']);
+    expect(navigated.join('&').toLowerCase()).not.toMatch(/condition|age|delivery|sort|shipping/);
   });
 });

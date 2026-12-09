@@ -9,8 +9,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
-import type { ConversationBackend, MarketplaceBackend } from '../src/backend.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_EVENTS, FIXTURE_LISTINGS, FIXTURE_OFFERS } from '../src/fixtures.js';
+import type { ConversationBackend, EventsBackend, MarketplaceBackend, ShoppingBackend } from '../src/backend.js';
+import { parseEbayMarketplaceId } from '../src/ebay-market.js';
 import { BrowserSessionManager } from '../src/browser.js';
 import { FACEBOOK_MESSENGER_INBOX_PATH } from '../src/facebook.js';
 import { ProviderError } from '../src/index.js';
@@ -324,16 +325,17 @@ describe('fixture MCP service', () => {
     expect(client.getServerVersion()).toEqual({ name: 'marketplace', version: SERVICE_VERSION });
     const tools = await client.listTools();
     expect(tools.tools.map(({ name }) => name)).toEqual([
-      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list'
+      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list', 'threads_profile_get'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
-      'Search marketplace listings.',
+      'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned. Optional filters (conditions, max_age_days, delivery, sort) apply to that observed window only, never to the whole-market search or the provider ranking. The result reports which requested dimensions were applied and which this backend cannot observe. A filter never matches a listing whose fact was not observed, and no filter adds a provider request or a provider-side parameter.',
       'Fetch one marketplace listing by ID or canonical URL. Does not fetch remote URLs.',
       'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, coverage says whether the provider set was exhausted, and a saved bookmark whose record cannot be read is named in unavailable_ids instead of vanishing. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
+      'Look up bounded seller reputation for one marketplace listing by ID or canonical URL: rating on a pinned 0-5 scale, rating count, and feedback attributes, all attributed to that listing\'s own seller. Read-only and data-minimized: nulls distinguish unobserved from verified-empty, and there is no profile URL, contact field, people search, or inferred trust score. Registered only when the configured backend implements a validated seller-reputation read path; a caller-supplied URL is resolved to its item id and never fetched from the supplied origin.',
       'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
       'Search one configured shopping source for products with prices, availability, and provenance. Read-only.',
       'Fetch one product offer by canonical ID or URL from the configured shopping source. Read-only.',
-      'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Read-only.',
+      'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Filter by city, country, state or province, and classification; sort by date or relevance; page through results with validated coverage. Read-only.',
       "Fetch one event's read-only availability by canonical ID or URL from the configured events source. Read-only.",
       'List recent seller conversation threads from the Facebook Marketplace inbox. Read-only.',
       'Read the messages of one marketplace conversation thread by ID. Read-only, but opening the thread marks it "Seen" for the other participant.',
@@ -342,7 +344,8 @@ describe('fixture MCP service', () => {
       'List recent personal Messenger conversations from the Facebook homepage header chats menu. Loads the Facebook homepage and opens the Messenger menu once; by design it never opens a conversation. If the load unexpectedly navigates into one, the call aborts and whether a read receipt was emitted in that case is unknown. The load may clear your own unread badge. Results cover only the observed recent menu window, not full history.',
       'Search recent personal Messenger conversations by matching a query in memory against provider-supplied participant labels and message snippets; the query is never typed into Facebook. One homepage load and menu open per call; by design it never opens a conversation — if the load unexpectedly navigates into one, the call aborts and whether a read receipt was emitted in that case is unknown. The load may clear your own unread badge. Results cover only the observed recent menu window: an empty result means no match in that window, not that a conversation does not exist.',
       'List the operator\'s own published Threads posts via the official Threads Graph API. Read-only; no DMs, no saved items, no keyword search, no external profile discovery.',
-      'List the public reply tree for one verified Threads media (post) id via the official Threads Graph API. Read-only.', 'List public Threads posts by other profiles that mentioned the operator via the official Threads Graph API. Read-only; posts by private users are never returned, and before the mentions permission is approved only mentions by app testers appear.'
+      'List the public reply tree for one verified Threads media (post) id via the official Threads Graph API. Read-only.', 'List public Threads posts by other profiles that mentioned the operator via the official Threads Graph API. Read-only; posts by private users are never returned, and before the mentions permission is approved only mentions by app testers appear.',
+      'Read the configured operator account\'s own Threads profile via the official Threads Graph API. Read-only; no caller-selected account, no external profile discovery.'
     ]);
     for (const tool of tools.tools) {
       expect(tool.outputSchema).toBeDefined();
@@ -446,6 +449,7 @@ describe('fixture MCP service', () => {
       { name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } },
       { name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } },
       { name: 'marketplace_saved_listings', arguments: {} },
+      { name: 'marketplace_seller_info', arguments: { id: 'fixture-bike-001' } },
       { name: 'marketplace_status', arguments: {} },
       { name: 'shopping_search', arguments: { query: 'solar' } },
       { name: 'shopping_fetch', arguments: { id: 'synth-meter-003' } },
@@ -458,7 +462,8 @@ describe('fixture MCP service', () => {
       { name: 'consumer_threads_search', arguments: { query: 'bike' } },
       { name: 'threads_posts_list', arguments: {} },
     { name: 'threads_replies_list', arguments: { media_id: 'synth-thread-001' } },
-    { name: 'threads_mentions_list', arguments: {} }
+    { name: 'threads_mentions_list', arguments: {} },
+    { name: 'threads_profile_get', arguments: {} }
   ];
     const client = await connectClient();
     const advertised = await client.listTools();
@@ -796,6 +801,71 @@ describe('fixture MCP service', () => {
     expect(() => createMarketplaceService()).toThrow(/EBAY_CLIENT_ID/);
   });
 
+  it('parses the eBay marketplace setting with an allowlisted default (#286)', () => {
+    expect(parseEbayMarketplaceId(undefined)).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('  ')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId('EBAY_US')).toBe('EBAY_US');
+    expect(parseEbayMarketplaceId(' EBAY_CA ')).toBe('EBAY_CA');
+    for (const invalid of ['EBAY_UK', 'ebay_us', 'garbage']) {
+      expect(() => parseEbayMarketplaceId(invalid)).toThrow(RangeError);
+      expect(() => parseEbayMarketplaceId(invalid)).toThrow(/EBAY_MARKETPLACE_ID/);
+    }
+  });
+
+  it('fails EBAY_MARKETPLACE_ID startup even with a host-injected shopping backend (#286)', () => {
+    vi.stubEnv('SHOPPING_BACKEND', 'ebay');
+    vi.stubEnv('EBAY_CLIENT_ID', 'synthetic');
+    vi.stubEnv('EBAY_CLIENT_SECRET', 'synthetic');
+    vi.stubEnv('EBAY_MARKETPLACE_ID', 'nope');
+    expect(() => createMarketplaceService()).toThrow(RangeError);
+    expect(() => createMarketplaceService()).toThrow(/EBAY_MARKETPLACE_ID/);
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    expect(() => createMarketplaceService({ shopping: injected })).toThrow(/EBAY_MARKETPLACE_ID/);
+  });
+
+  it('rejects an invalid ebayMarketplaceId seam at startup regardless of assembly path (#286)', () => {
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    for (const invalid of ['EBAY_UK', 'ebay_us', 'garbage', '', 42, null]) {
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never })).toThrow(RangeError);
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never })).toThrow(/ebayMarketplaceId/);
+      expect(() => createMarketplaceService({ ebayMarketplaceId: invalid as never, shopping: injected })).toThrow(RangeError);
+    }
+    expect(() => createMarketplaceService({ ebayMarketplaceId: 'EBAY_CA', shopping: injected })).not.toThrow();
+  });
+
+  it('reports the configured eBay marketplace currency on the shopping capability row (#286)', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    vi.stubEnv('SHOPPING_BACKEND', 'ebay');
+    vi.stubEnv('EBAY_CLIENT_ID', 'synthetic');
+    vi.stubEnv('EBAY_CLIENT_SECRET', 'synthetic');
+    vi.stubEnv('EBAY_MARKETPLACE_ID', 'EBAY_CA');
+    service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0 });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const status = structured(await (await connectClient()).callTool({ name: 'marketplace_status', arguments: {} }));
+    expect(status.shopping_backend).toBe('ebay');
+    expect(status.capabilities.find((row: any) => row.surface === 'shopping'))
+      .toEqual({ surface: 'shopping', provider: 'ebay', backend: 'ebay', currency: 'CAD' });
+  });
+
+  it('omits the shopping capability currency for fixture and host-injected shopping backends (#286)', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    const injected: ShoppingBackend = { name: 'synthetic-shopping', search: () => [], fetch: () => null };
+    service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0, shopping: injected });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const status = structured(await (await connectClient()).callTool({ name: 'marketplace_status', arguments: {} }));
+    expect(status.capabilities.find((row: any) => row.surface === 'shopping'))
+      .toEqual({ surface: 'shopping', provider: 'ebay', backend: 'synthetic-shopping' });
+  });
+
   it('parses events backend selection and requires a Ticketmaster key only when selected', () => {
     expect(parseEventsBackendKind(undefined)).toBe('fixture');
     expect(parseEventsBackendKind('ticketmaster')).toBe('ticketmaster');
@@ -917,6 +987,24 @@ describe('fixture MCP service', () => {
     expect(postsEarliest.backend).toBe('fixture');
   });
 
+  it('round-trips the fixture own-account profile anchored to the operator id', async () => {
+    const client = await connectClient();
+    const result = structured(await client.callTool({ name: 'threads_profile_get', arguments: {} }));
+    expect(result.backend).toBe('fixture');
+    expect(result.profile).toEqual({
+      provider: 'threads',
+      id: 'synth-owner-id-1001',
+      username: 'synth_user',
+      display_name: 'Synthetic Fixture User',
+      biography: 'Synthetic fixture profile biography for the own-account lookup.',
+      profile_picture_url: 'https://www.threads.net/synth-profile-picture.jpg',
+      is_verified: false
+    });
+    // The profile id is the same stable anchor the fixture posts carry as `threads_user_id`.
+    const posts = structured(await client.callTool({ name: 'threads_posts_list', arguments: {} }));
+    for (const post of posts.posts) expect(post.threads_user_id).toBe(result.profile.id);
+  });
+
   it('serves read-only event availability through the fixture backend', async () => {
     const client = await connectClient();
     const search = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic' } }));
@@ -928,10 +1016,67 @@ describe('fixture MCP service', () => {
     }
     const filtered = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra', city: 'portland' } }));
     expect(filtered.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
+    // The fixture holds its whole list, so it always grounds coverage (#281).
+    expect(search.coverage).toEqual({ page: 0, page_size: 10, total_results: 6, total_pages: 1, has_more: false });
     const fetched = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-001' } }));
     expect(fetched.event.name).toBe('SYNTHETIC Evening Orchestra');
     const missing = structured(await client.callTool({ name: 'events_fetch', arguments: { id: 'synth-event-missing' } }));
     expect(missing).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No event matched the supplied identifier.' } });
+  });
+
+  it('filters, sorts, and pages event search with grounded coverage on the fixture backend', async () => {
+    const client = await connectClient();
+    const regional = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', state_code: 'OR' } }));
+    expect(regional.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-004']);
+    // `page` is 0-based, matching the Muse caller and the provider (#281): page 0 is served, not rejected.
+    const pageOne = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 0 } }));
+    expect(pageOne.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001', 'synth-event-002']);
+    expect(pageOne.coverage).toEqual({ page: 0, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    const pageTwo = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'US', limit: 2, page: 1 } }));
+    expect(pageTwo.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-003', 'synth-event-004']);
+    expect(pageTwo.coverage).toEqual({ page: 1, page_size: 2, total_results: 5, total_pages: 3, has_more: true });
+    const sorted = structured(await client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'date_asc', start_date: '2000-01-01' } }));
+    expect(sorted.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-006', 'synth-event-001', 'synth-event-003', 'synth-event-005']);
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', sort: 'price_asc' } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', country_code: 'usa' } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+    await expect(client.callTool({ name: 'events_search', arguments: { query: 'synthetic', limit: 20, page: 51 } })).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams
+    });
+  });
+
+  it('tolerates a host-injected events backend that predates the page contract', async () => {
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    await service.close();
+    const legacyEvent = FIXTURE_EVENTS.find(({ id }) => id === 'synth-event-001');
+    if (legacyEvent === undefined) throw new Error('missing fixture event');
+    const legacy: EventsBackend = {
+      name: 'legacy-events',
+      search: () => [legacyEvent],
+      fetch: () => null
+    };
+    service = createMarketplaceService({
+      host: '127.0.0.1',
+      port: 0,
+      adminPort: 0,
+      backend: { name: 'fixture', search: () => [], fetch: () => null },
+      events: legacy,
+      logger: { error: vi.fn() }
+    });
+    await packageEntry.listen(service);
+    const address = service.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    const client = await connectClient();
+    const search = structured(await client.callTool({ name: 'events_search', arguments: { query: 'orchestra' } }));
+    expect(search.ok).toBe(true);
+    expect(search.backend).toBe('legacy-events');
+    expect(search.events.map((event: { id: string }) => event.id)).toEqual(['synth-event-001']);
+    // A bare array reports no coverage: the result omits `coverage`, never a fabricated page claim.
+    expect(search).not.toHaveProperty('coverage');
   });
 
   it('excludes null starts_at events from date-bounded searches while keeping them in unbounded results', async () => {
@@ -982,7 +1127,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.13.0',
+      schema_version: '1.20.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1116,9 +1261,11 @@ describe('fixture MCP service', () => {
     const customFetch = structured(await customClient.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
     const customStatus = structured(await customClient.callTool({ name: 'marketplace_status', arguments: {} }));
     expect(customSearch.backend).toBe('consumer-test');
+    // A bare-array host backend predates #277: the result omits coverage rather than fabricating a claim.
+    expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.13.0');
+    expect(customStatus.schema_version).toBe('1.20.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1143,6 +1290,33 @@ describe('fixture MCP service', () => {
     expect(crossBoundary.listings).toEqual([]);
     const sameField = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'road bike', location: 'portland' } }));
     expect(sameField.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-bike-001']);
+  });
+
+  it('reports grounded search-window coverage on fixture searches (#277)', async () => {
+    const client = await connectClient();
+    // A non-empty window is never provider-confirmed, even when the limit cut nothing: the fixture
+    // holds its set in full, but the contract reserves `provider_confirmed` for a confirmed no-results.
+    const fullWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland' } }));
+    expect(fullWindow.listings).toHaveLength(3);
+    expect(fullWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: false, completeness: 'unknown' });
+    const truncatedWindow = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', limit: 1 } }));
+    expect(truncatedWindow.listings).toHaveLength(1);
+    expect(truncatedWindow.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+    const singleMatch = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'sofa', location: 'eugene' } }));
+    expect(singleMatch.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: false, completeness: 'unknown' });
+    // A price bound that drops text/location matches is withheld rows: they stay counted in
+    // `observed_cards` and the window reports `truncated: true` with `unknown` completeness.
+    const priceDropped = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'synthetic', location: 'portland', max_price: 100 } }));
+    expect(priceDropped.listings.map((listing: { id: string }) => listing.id)).toEqual(['fixture-lamp-004']);
+    expect(priceDropped.coverage).toEqual({ scope: 'observed_window', observed_cards: 3, truncated: true, completeness: 'unknown' });
+    const priceEmptied = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'camera', location: 'portland', min_price: 0 } }));
+    expect(priceEmptied.listings).toEqual([]);
+    expect(priceEmptied.coverage).toEqual({ scope: 'observed_window', observed_cards: 1, truncated: true, completeness: 'unknown' });
+    // A window that observed zero cards is the fixture's recognized no-results page: the only fixture
+    // window that confirms exhaustion.
+    const exhaustiveEmpty = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'helicopter', location: 'portland' } }));
+    expect(exhaustiveEmpty.listings).toEqual([]);
+    expect(exhaustiveEmpty.coverage).toEqual({ scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' });
   });
 
   it('fetches by ID and canonical URL without visiting remote URLs', async () => {
@@ -1362,7 +1536,12 @@ describe('fixture MCP service', () => {
     ['threads_mentions_list', { limit: 1.5 }],
     ['threads_mentions_list', { since: 'not-a-date' }],
     ['threads_mentions_list', { since: '2025-02-30' }],
-    ['threads_mentions_list', { extra: true }]
+    ['threads_mentions_list', { extra: true }],
+    // The own-profile input is empty by contract: no argument — least of all an account
+    // selector — may be passed. (Omitting `arguments` entirely stays valid: it is `{}`.)
+    ['threads_profile_get', { extra: true }],
+    ['threads_profile_get', { id: 'synthetic-user-id' }],
+    ['threads_profile_get', { threads_user_id: 'synthetic-user-id' }]
     ];
     for (const [name, argumentsValue] of invalidArguments) {
       let response: { status: number; body: any };
@@ -1463,7 +1642,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.13.0');
+    expect(structured(third).schema_version).toBe('1.20.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {

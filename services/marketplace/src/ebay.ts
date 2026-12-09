@@ -1,6 +1,63 @@
 import { drainErrorBody } from './error-body.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
 import { resolveCredentialBaseUrl } from './credential-url.js';
+import { EBAY_MARKETPLACES, ebayMarketplace, DEFAULT_EBAY_MARKETPLACE_ID, type EbayMarketplace } from './ebay-market.js';
+
+// An operator-configured buyer destination (#287). Deployment-scoped, never inferred from a listing
+// or memory and never sent to any provider other than eBay. The postal code is PII: it is validated
+// against a static grammar, encoded into the one documented Browse header, and never echoed in an
+// error message, log, status, or public output.
+export interface EbayDeliveryDestination {
+  country: string;
+  postalCode?: string;
+}
+
+// ISO 3166-1 alpha-2, uppercase (eBay treats the deliveryCountry filter and the contextualLocation
+// country as case-sensitive). Postal-code input is never format-checked per country — national shapes
+// differ — but accepts only characters national codes actually contain: digits, Latin letters, and the
+// formatting separators space and hyphen (parentheses appear in none).
+// The accepted value is canonicalized before storage, so the wire carries only the compact uppercase
+// form every eBay example uses (`zip=19406`, `deliveryPostalCode:95125`) and never a separator whose
+// acceptance the provider docs leave open.
+const COUNTRY_PATTERN = /^[A-Z]{2}$/;
+const POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 -]{0,15}$/;
+const MAX_POSTAL_CODE_LENGTH = 16;
+
+// A static message per failure: never interpolate the country or postal code, which would leak a
+// buyer's address into logs and error surfaces.
+export function validateEbayDeliveryDestination(destination: EbayDeliveryDestination): Readonly<EbayDeliveryDestination> {
+  if (!destination || typeof destination !== 'object') throw new TypeError('destination must be an object');
+  if (typeof destination.country !== 'string' || !COUNTRY_PATTERN.test(destination.country)) {
+    throw new TypeError('destination.country must be a two-letter ISO 3166-1 alpha-2 code');
+  }
+  const postalCode = destination.postalCode;
+  if (postalCode !== undefined) {
+    if (typeof postalCode !== 'string' || postalCode.length > MAX_POSTAL_CODE_LENGTH || !POSTAL_CODE_PATTERN.test(postalCode)) {
+      throw new TypeError('destination.postalCode must be a 1-16 character alphanumeric postal code');
+    }
+    return Object.freeze({ country: destination.country, postalCode: normalizePostalCode(postalCode) });
+  }
+  return Object.freeze({ country: destination.country });
+}
+
+// The X-EBAY-C-ENDUSERCTX contextualLocation value. eBay's documented form is
+// `contextualLocation=country=CA,zip=T2P1G9` where the inner `name=value` pairs must be URL-encoded,
+// yielding `contextualLocation=country%3DCA%2Czip%3DT2P1G9`. eBay requires the country code plus the
+// zip code whenever the country uses one, and no local table settles which countries do, so the
+// header is emitted only when both are configured — an incomplete context is non-compliant and can
+// never be confirmed. Country-only configuration still applies the delivery filters. Returns
+// undefined otherwise so the header is omitted.
+export function buildEndUserContextHeader(destination: EbayDeliveryDestination | undefined): string | undefined {
+  if (!destination?.postalCode) return undefined;
+  return `contextualLocation=${encodeURIComponent(`country=${destination.country},zip=${destination.postalCode}`)}`;
+}
+
+// Folds case and the accepted formatting separators (space, hyphen) so `T2P 1G9`, `t2p-1g9`, and
+// `T2P1G9` settle to one value: canonical form for the configured code before the wire, and the fold
+// comparing a provider `shipToLocationUsedForEstimate` echo against it. Deliberately not a full canonicalizer.
+function normalizePostalCode(value: string): string {
+  return value.toUpperCase().replace(/[ -]/g, '');
+}
 
 export interface EbayClientOptions {
   clientId: string;
@@ -8,6 +65,9 @@ export interface EbayClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   tokenRequestTimeoutMs?: number;
+  destination?: EbayDeliveryDestination;
+  /** Deployment-scoped Browse marketplace; allowlisted ids only (#286). Defaults to EBAY_US. */
+  marketplaceId?: EbayMarketplace['id'];
 }
 
 // The shared OAuth refresh runs on its own clock, independent of any caller's deadline, and
@@ -63,23 +123,64 @@ export class EbayClient {
     this.baseUrl = base;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.tokenRequestTimeoutMs = options.tokenRequestTimeoutMs ?? DEFAULT_TOKEN_REQUEST_TIMEOUT_MS;
+    const marketplaceId = options.marketplaceId ?? DEFAULT_EBAY_MARKETPLACE_ID;
+    if (!Object.hasOwn(EBAY_MARKETPLACES, marketplaceId)) {
+      throw new TypeError('marketplaceId must be an allowlisted eBay marketplace id');
+    }
+    this.marketplace = ebayMarketplace(marketplaceId);
     this.clientId = options.clientId;
     this.clientSecret = options.clientSecret;
+    this.destination = options.destination === undefined ? undefined : validateEbayDeliveryDestination(options.destination);
+    this.endUserContext = buildEndUserContextHeader(this.destination);
   }
 
   private readonly clientId: string;
   private readonly clientSecret: string;
   private readonly tokenRequestTimeoutMs: number;
+  readonly marketplace: EbayMarketplace;
+  private readonly destination: Readonly<EbayDeliveryDestination> | undefined;
+  private readonly endUserContext: string | undefined;
+
+  /** True when a buyer destination is configured, so a mapped estimate can be classified as
+   * destination-context-requested rather than an origin-side figure (#287). Exposes only the
+   * boolean; the country and postal code stay private to the client. */
+  get destinationRequested(): boolean {
+    return this.destination !== undefined;
+  }
+
+  /** Whether one shipping option's own `shipToLocationUsedForEstimate` echo proves the provider
+   * recomputed its rate for the configured destination (#287). A compliant contextualLocation
+   * (country + zip) must have been sent, and the echo must carry that same country and a postal
+   * code equal to the configured one after separator/case folding. The echo is untrusted provider
+   * data: it is compared here and discarded, never stored, logged, or returned. */
+  isEstimatedDestinationConfirmed(echo: unknown): boolean {
+    const destination = this.destination;
+    if (!this.endUserContext || !destination?.postalCode) return false;
+    if (!echo || typeof echo !== 'object') return false;
+    const value = echo as Record<string, unknown>;
+    if (value.country !== destination.country) return false;
+    return typeof value.postalCode === 'string'
+      && normalizePostalCode(value.postalCode) === normalizePostalCode(destination.postalCode);
+  }
 
   async searchItems(query: string, options: EbaySearchOptions, signal?: AbortSignal): Promise<unknown> {
     const params = new URLSearchParams({ q: query, limit: String(options.limit) });
+    // eBay takes all browse filters as one comma-separated `filter` expression; collect every
+    // supported term and emit it once so price and delivery constraints never overwrite each other.
+    const filters: string[] = [];
     if (options.minPrice !== undefined || options.maxPrice !== undefined) {
-      // Browse accepts price constraints as one filter expression; currency is pinned to USD.
-      // The marketplace id header is likewise pinned (EBAY_US): single-locale is a documented
-      // v1 gap (docs/shopping-provider-research.md). Thread a marketplace option through here
-      // before adding any other locale, including the currency fallback in mapOffer.
-      params.set('filter', `price:[${options.minPrice ?? ''}..${options.maxPrice ?? ''}],priceCurrency:USD`);
+      // Browse accepts price constraints as one filter expression; the numeric bounds are
+      // interpreted in the deployment's configured marketplace currency (#286).
+      filters.push(`price:[${options.minPrice ?? ''}..${options.maxPrice ?? ''}],priceCurrency:${this.marketplace.currency}`);
     }
+    // Delivery filters narrow results to items shippable to the configured destination
+    // (docs/shopping-provider-research.md, #287). deliveryPostalCode requires deliveryCountry, which
+    // the client guarantees whenever a postal code is configured.
+    if (this.destination) {
+      filters.push(`deliveryCountry:${this.destination.country}`);
+      if (this.destination.postalCode !== undefined) filters.push(`deliveryPostalCode:${this.destination.postalCode}`);
+    }
+    if (filters.length > 0) params.set('filter', filters.join(','));
     return this.apiRequest(`/buy/browse/v1/item_summary/search?${params}`, signal);
   }
 
@@ -96,9 +197,12 @@ export class EbayClient {
 
   private async apiRequest(path: string, signal?: AbortSignal): Promise<unknown> {
     let token = await this.getToken(signal);
+    // The destination context rides only on Browse calls, never the token POST: it carries the
+    // buyer's configured location and belongs solely to the fixed eBay API destination (#287).
+    const contextHeaders: Record<string, string> = this.endUserContext ? { 'X-EBAY-C-ENDUSERCTX': this.endUserContext } : {};
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US' }, signal
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-EBAY-C-MARKETPLACE-ID': this.marketplace.id, ...contextHeaders }, signal
       });
       if (response.status === 401 && attempt === 0) {
         // The discarded 401 also gets its body consumed before the retry, or the dropped

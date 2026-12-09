@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -238,6 +238,25 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
     expect(listingSchema.parse(listing)).toEqual(listing);
   });
 
+  it('fetches a listing whose description mentions a rate-limit phrase as a normal listing (#285)', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-description-rate-phrase.html');
+    const { backend } = createBackend();
+
+    const listing = await backend.fetch(fetchInput({ id: itemId }), signal());
+
+    expect(listingSchema.parse(listing)).toMatchObject({ id: itemId, price: 180, condition: 'used_good' });
+    expect(listing?.description).toContain('try again later');
+  });
+
+  it('maps a 200-rendered item rate-limit interstitial to RATE_LIMITED (#285)', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.configureItem('item-rate-limited.html');
+    const { backend } = createBackend();
+
+    await expectProviderError(backend.fetch(fetchInput({ id: itemId }), signal()), 'RATE_LIMITED');
+  });
+
   it('uses an explicit USD price instead of the first configured CAD market', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
     synthetic.configureItem('item-usd-marker.html');
@@ -344,6 +363,35 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
     const operation = backend.fetch(fetchInput({ id: itemId }), signal());
     await waitForRequest(`/marketplace/item/${itemId}/`);
     await expectProviderError(operation, 'TIMEOUT');
+  });
+
+  it.each([
+    ['an empty body', ''],
+    ['a localized body', '<!doctype html><html><body><main><p>Acceso temporalmente bloqueado. Inténtalo más tarde.</p></main></body></html>'],
+    // A complete listing body must still short-circuit on the navigation status before extraction.
+    ['a complete listing body', readFileSync(new URL('./fixtures/facebook-marketplace/item-normal.html', import.meta.url), 'utf8')]
+  ] as const)('maps a main-navigation item 429 with %s to RATE_LIMITED before extraction, with no retry', async (_label, body) => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveItemStatus(429, { body });
+    const { backend } = createBackend();
+
+    await expectProviderError(backend.fetch(fetchInput({ id: itemId }), signal()), 'RATE_LIMITED');
+    expect(synthetic.requests).toEqual(['/marketplace/', `/marketplace/item/${itemId}/`]);
+  });
+
+  it('carries a valid normalized Retry-After and drops an invalid one on an item navigation 429', async () => {
+    synthetic.configure('results-normal.html', 'results-normal.html');
+    synthetic.serveItemStatus(429, { retryAfter: '12' });
+    const { backend } = createBackend();
+    await expect(backend.fetch(fetchInput({ id: itemId }), signal())).rejects.toMatchObject({
+      name: 'ProviderError', code: 'RATE_LIMITED', metadata: { retry_after: 12 }
+    });
+
+    synthetic.serveItemStatus(429, { retryAfter: '1e21' });
+    const { backend: invalidBackend } = createBackend();
+    const error = await invalidBackend.fetch(fetchInput({ id: itemId }), signal()).catch((caught) => caught);
+    expect(error).toMatchObject({ name: 'ProviderError', code: 'RATE_LIMITED' });
+    expect('retry_after' in error.metadata).toBe(false);
   });
 
   it('uses the shared credential recovery path after a login probe', async () => {

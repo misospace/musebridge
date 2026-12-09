@@ -13,12 +13,19 @@ const fixtures = new Map<FixtureName, string>(fixtureNames.map((name) => [
   readFileSync(new URL(`../fixtures/facebook-marketplace/${name}`, import.meta.url), 'utf8')
 ]));
 
+// A synthetic status response for the search/item navigation route, used to exercise navigation
+// handling (for example an HTTP 429) before any body is parsed. `retryAfter` is sent verbatim so a
+// test can pin a valid, invalid, or absent Retry-After hint.
+type StatusRoute = { status: number; body: string; retryAfter?: string };
+
 export type SyntheticServer = {
   server: Server;
   origin: string;
   requests: string[];
   configure(probeFile: FixtureName, searchFile: FixtureName, hangSearch?: boolean, probeHtml?: string): void;
   configureItem(fixtureFile: string, hang?: boolean): void;
+  serveSearchStatus(status: number, options?: { body?: string; retryAfter?: string }): void;
+  serveItemStatus(status: number, options?: { body?: string; retryAfter?: string }): void;
   close(): Promise<void>;
 };
 
@@ -30,23 +37,37 @@ export async function startSyntheticServer(): Promise<SyntheticServer> {
   let probeHtml: string | undefined;
   let searchFile: FixtureName = 'results-normal.html';
   let hangSearch = false;
+  let searchStatusRoute: StatusRoute | undefined;
   let itemHtml: string | undefined;
   let hangItem = false;
+  let itemStatusRoute: StatusRoute | undefined;
   const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
     requests.push(request.url ?? pathname);
     if (hangSearch && /^\/marketplace\/[^/]+\/search\/$/.test(pathname)) return;
     if (hangItem && /^\/marketplace\/item\/[^/]+\/$/.test(pathname)) return;
-    let fixture: string | undefined;
-    if (pathname === '/marketplace/') fixture = probeHtml ?? fixtures.get(probeFile);
-    else if (/^\/marketplace\/[^/]+\/search\/$/.test(pathname)) fixture = fixtures.get(searchFile);
-    else if (/^\/marketplace\/item\/[^/]+\/$/.test(pathname)) fixture = itemHtml;
-    if (!fixture) {
-      response.writeHead(404, { 'content-type': 'text/plain' }).end('missing synthetic route');
+    const writeHtml = (status: number, body: string, retryAfter?: string): void => {
+      const headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+      if (retryAfter !== undefined) headers['retry-after'] = retryAfter;
+      response.writeHead(status, headers);
+      response.end(body);
+    };
+    if (pathname === '/marketplace/') {
+      writeHtml(200, probeHtml ?? fixtures.get(probeFile) ?? '');
       return;
     }
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    response.end(fixture);
+    if (/^\/marketplace\/[^/]+\/search\/$/.test(pathname)) {
+      if (searchStatusRoute) writeHtml(searchStatusRoute.status, searchStatusRoute.body, searchStatusRoute.retryAfter);
+      else writeHtml(200, fixtures.get(searchFile) ?? '');
+      return;
+    }
+    if (/^\/marketplace\/item\/[^/]+\/$/.test(pathname)) {
+      if (itemStatusRoute) writeHtml(itemStatusRoute.status, itemStatusRoute.body, itemStatusRoute.retryAfter);
+      else if (itemHtml !== undefined) writeHtml(200, itemHtml);
+      else response.writeHead(404, { 'content-type': 'text/plain' }).end('missing synthetic route');
+      return;
+    }
+    response.writeHead(404, { 'content-type': 'text/plain' }).end('missing synthetic route');
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -63,11 +84,23 @@ export async function startSyntheticServer(): Promise<SyntheticServer> {
       probeHtml = nextProbeHtml;
       searchFile = nextSearchFile;
       hangSearch = nextHangSearch;
+      searchStatusRoute = undefined;
       requests.length = 0;
     },
     configureItem: (fixtureFile, nextHang = false) => {
       itemHtml = readFileSync(new URL(`../fixtures/facebook-marketplace/${fixtureFile}`, import.meta.url), 'utf8');
       hangItem = nextHang;
+      itemStatusRoute = undefined;
+      requests.length = 0;
+    },
+    serveSearchStatus: (status, options = {}) => {
+      searchStatusRoute = { status, body: options.body ?? '', ...(options.retryAfter !== undefined ? { retryAfter: options.retryAfter } : {}) };
+      hangSearch = false;
+      requests.length = 0;
+    },
+    serveItemStatus: (status, options = {}) => {
+      itemStatusRoute = { status, body: options.body ?? '', ...(options.retryAfter !== undefined ? { retryAfter: options.retryAfter } : {}) };
+      hangItem = false;
       requests.length = 0;
     },
     close: async () => {

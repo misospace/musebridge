@@ -28,14 +28,19 @@ import {
   SCHEMA_VERSION,
   searchInputSchema,
   searchOutputSchema,
+  searchSuccessSchema,
   SERVICE_VERSION,
   statusInputSchema,
   statusOutputSchema,
+  type MarketplaceSearchCoverage,
+  type MarketplaceSearchFilterReport,
   type SurfaceSessionStatus,
   providerErrorSchema,
   runtimeFailureSchema,
   savedListingsInputSchema,
   savedListingsOutputSchema,
+  sellerInfoInputSchema,
+  sellerInfoOutputSchema,
   type RuntimeFailure,
   type ThreadSendInput,
   type ConversationThreadMessages,
@@ -49,6 +54,8 @@ import {
   eventsFetchOutputSchema,
   threadsMentionsListInputSchema,
   threadsMentionsListOutputSchema,
+  threadsProfileGetInputSchema,
+  threadsProfileGetOutputSchema,
   threadsPostsListInputSchema,
   threadsRepliesListInputSchema,
   threadsPostsListOutputSchema,
@@ -58,6 +65,7 @@ import {
   consumerThreadsSearchInputSchema,
   consumerThreadsSearchOutputSchema
 } from './domain.js';
+import { applyMarketplaceSearchFilters } from './marketplace-search-filters.js';
 
 const marketplaceScope = { provider: 'facebook', account: 'default', surface: 'marketplace' } as const;
 const messengerScope = { provider: 'facebook', account: 'default', surface: 'messenger' } as const;
@@ -101,12 +109,22 @@ type MarketplaceBackendMethod = {
 }[keyof MarketplaceBackend];
 
 /**
+ * The Threads backend methods a tool may require (#283). Same mapped-type rule as the other
+ * requirement types: naming a method that does not exist on `ThreadsBackend` is a compile error,
+ * so a capability no Threads backend serves cannot advertise a tool that would fail at call time.
+ */
+type ThreadsBackendMethod = {
+  [K in keyof ThreadsBackend]: NonNullable<ThreadsBackend[K]> extends (...args: never[]) => unknown ? K : never;
+}[keyof ThreadsBackend];
+
+/**
  * A backend capability a tool needs before it may be registered. The requirement rides on the
  * tool entry itself, so a gated tool cannot be forgotten by a separate gate list. Today the
- * capability is a conversation backend method, a `mautrix-meta` boundary method, or a primary
- * marketplace backend method (#279) — the only surfaces that are gated per method — so a
- * requirement naming another surface's method is a compile error rather than a tool that
- * silently never registers.
+ * capability is a conversation backend method, a `mautrix-meta` boundary method, a primary
+ * marketplace backend method (#279), or a Threads backend method (#283) — the only surfaces
+ * gated per method — so every variant denies the other surfaces' keys and a requirement
+ * naming two surfaces' methods is a compile error rather than a tool whose gate silently
+ * prefers one key.
  */
 type ToolRequirement =
   | {
@@ -114,18 +132,28 @@ type ToolRequirement =
     readonly method: ConversationBackendMethod;
     readonly metaMethod?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The `mautrix-meta` boundary method that must exist for the tool to be usable (#195). */
     readonly metaMethod: MautrixMetaBackendMethod;
     readonly method?: never;
     readonly marketplaceMethod?: never;
+    readonly threadsMethod?: never;
   }
   | {
     /** The primary marketplace backend method that must exist for the tool to be usable (#279). */
     readonly marketplaceMethod: MarketplaceBackendMethod;
     readonly method?: never;
     readonly metaMethod?: never;
+    readonly threadsMethod?: never;
+  }
+  | {
+    /** The Threads social backend method that must exist for the tool to be usable (#283). */
+    readonly threadsMethod: ThreadsBackendMethod;
+    readonly method?: never;
+    readonly metaMethod?: never;
+    readonly marketplaceMethod?: never;
   };
 
 /** The shape every TOOLS entry declares. */
@@ -204,7 +232,7 @@ export function assertUniqueToolNames<T extends readonly { readonly name: string
 export const TOOLS = [
   {
     name: 'marketplace_search',
-    description: 'Search marketplace listings.',
+    description: 'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned. Optional filters (conditions, max_age_days, delivery, sort) apply to that observed window only, never to the whole-market search or the provider ranking. The result reports which requested dimensions were applied and which this backend cannot observe. A filter never matches a listing whose fact was not observed, and no filter adds a provider request or a provider-side parameter.',
     inputSchema: searchInputSchema,
     outputSchema: searchOutputSchema,
     definition: { riskClass: 'read', scope: marketplaceScope }
@@ -222,6 +250,14 @@ export const TOOLS = [
     inputSchema: savedListingsInputSchema,
     outputSchema: savedListingsOutputSchema,
     requires: { marketplaceMethod: 'listSavedListings' },
+    definition: { riskClass: 'read', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_seller_info',
+    description: 'Look up bounded seller reputation for one marketplace listing by ID or canonical URL: rating on a pinned 0-5 scale, rating count, and feedback attributes, all attributed to that listing\'s own seller. Read-only and data-minimized: nulls distinguish unobserved from verified-empty, and there is no profile URL, contact field, people search, or inferred trust score. Registered only when the configured backend implements a validated seller-reputation read path; a caller-supplied URL is resolved to its item id and never fetched from the supplied origin.',
+    inputSchema: sellerInfoInputSchema,
+    outputSchema: sellerInfoOutputSchema,
+    requires: { marketplaceMethod: 'getSellerReputation' },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -247,7 +283,7 @@ export const TOOLS = [
   },
   {
     name: 'events_search',
-    description: 'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Read-only.',
+    description: 'Search one configured events source for read-only availability: on-sale status, date/time, price ranges, and venue. Filter by city, country, state or province, and classification; sort by date or relevance; page through results with validated coverage. Read-only.',
     inputSchema: eventsSearchInputSchema,
     outputSchema: eventsSearchOutputSchema,
     definition: { riskClass: 'read', scope: eventsScope }
@@ -349,6 +385,14 @@ export const TOOLS = [
     inputSchema: threadsMentionsListInputSchema,
     outputSchema: threadsMentionsListOutputSchema,
     definition: { riskClass: 'read', scope: socialScope }
+  },
+  {
+    name: 'threads_profile_get',
+    description: 'Read the configured operator account\'s own Threads profile via the official Threads Graph API. Read-only; no caller-selected account, no external profile discovery.',
+    inputSchema: threadsProfileGetInputSchema,
+    outputSchema: threadsProfileGetOutputSchema,
+    requires: { threadsMethod: 'getOwnProfile' },
+    definition: { riskClass: 'read', scope: socialScope }
   }
 ] as const satisfies ReadonlyArray<ToolDeclaration>;
 
@@ -400,6 +444,8 @@ export interface MarketplaceToolOptions {
   /** The Messenger conversation transport this deployment selected; reported by `marketplace_status` when set. */
   messengerTransport?: 'browser' | 'mautrix-meta';
   shopping?: ShoppingBackend;
+  /** ISO 4217 currency of the configured eBay Browse marketplace (#286); reported on the shopping capability row. */
+  shoppingMarketplaceCurrency?: string;
   events?: EventsBackend;
   threads?: ThreadsBackend;
 }
@@ -517,8 +563,51 @@ export function registerMarketplaceTools(
       try {
         let output: unknown;
         if (name === 'marketplace_search') {
-          const listings = await runOperation((signal) => backend.search(parsed.data as z.infer<typeof searchInputSchema>, signal));
-          output = { ok: true, backend: backendName, listings };
+          const searchInput = parsed.data as z.infer<typeof searchInputSchema>;
+          const page = await runOperation((signal) => backend.search(searchInput, signal));
+          // A coverage-carrying page reports its observed-window scope; a host-injected backend that
+          // predates #277 returns a bare array, and its result omits `coverage` rather than inheriting
+          // a scope, count, or exhaustion claim the backend never made.
+          const returnedListings = Array.isArray(page) ? page : page.listings;
+          const returnedCoverage: MarketplaceSearchCoverage | undefined = Array.isArray(page) ? undefined : page.coverage;
+          // Validate the backend's own returned window against the success contract before any local
+          // filtering. A filter must never hide a malformed row or an over-bound page by dropping it
+          // first: schema drift fails closed as INTERNAL_ERROR exactly as an unfiltered search does.
+          const validatedPage = searchSuccessSchema.parse({
+            ok: true,
+            backend: backendName,
+            listings: returnedListings,
+            ...(returnedCoverage !== undefined ? { coverage: returnedCoverage } : {})
+          });
+          let listings = validatedPage.listings;
+          let coverage = validatedPage.coverage;
+          // Requested filters are then enforced over the validated window for the dimensions this
+          // backend declares it can prove, and every requested dimension is reported (#280). A filter
+          // that dropped an otherwise valid card truncates the window, the rule a price bound already
+          // follows; an unprovable dimension is named in `unapplied`, never silently ignored. A
+          // dropped card also voids any provider-exhaustion claim: a window a filter emptied or
+          // trimmed must never read as provider-confirmed absence.
+          let filters: MarketplaceSearchFilterReport | undefined;
+          if (searchInput.filters !== undefined) {
+            const outcome = applyMarketplaceSearchFilters(
+              listings,
+              searchInput.filters,
+              backend.searchFilterSupport ?? [],
+              new Date()
+            );
+            listings = outcome.listings;
+            if (coverage !== undefined && outcome.dropped > 0) {
+              coverage = { ...coverage, truncated: true, completeness: 'unknown' };
+            }
+            filters = { scope: 'observed_window', applied: outcome.applied, unapplied: outcome.unapplied };
+          }
+          output = {
+            ok: true,
+            backend: backendName,
+            listings,
+            ...(coverage !== undefined ? { coverage } : {}),
+            ...(filters !== undefined ? { filters } : {})
+          };
         } else if (name === 'marketplace_fetch') {
           const listing = await runOperation((signal) => backend.fetch(parsed.data as z.infer<typeof fetchInputSchema>, signal));
           output = listing === null
@@ -538,6 +627,24 @@ export function registerMarketplaceTools(
             throw new TypeError('The saved-listings page exceeds the requested window bound.');
           }
           output = { ok: true, backend: backendName, listings: page.listings, unavailable_ids: page.unavailable_ids, next_cursor: page.next_cursor, coverage: page.coverage };
+        } else if (name === 'marketplace_seller_info') {
+          // The registration gate already withheld this tool when the backend lacks the method;
+          // this check keeps a directly-invoked dispatch path honest about the same boundary.
+          const getSellerReputation = backend.getSellerReputation;
+          if (!getSellerReputation) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a seller-reputation read path.');
+          const sellerInput = parsed.data as z.infer<typeof sellerInfoInputSchema>;
+          const reputation = await runOperation((signal) => getSellerReputation.call(backend, sellerInput, signal));
+          if (reputation === null) {
+            output = runtimeFailure('NOT_FOUND', 'No seller reputation observation matched the supplied listing.');
+          } else {
+            // The result must answer the listing that was asked about. With a URL input the
+            // backend owns canonicalization; with an id the echo is checkable right here, and a
+            // backend answering for another listing is rejected rather than passed through.
+            if (sellerInput.id !== undefined && reputation.listing_id !== sellerInput.id) {
+              throw new TypeError('The seller-reputation result names a different listing than the request.');
+            }
+            output = { ok: true, backend: backendName, reputation };
+          }
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
@@ -666,8 +773,12 @@ export function registerMarketplaceTools(
             : { ok: true, backend: shopping.name, offer };
         } else if (name === 'events_search') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
-          const results = await runOperation((signal) => events.search(parsed.data as z.infer<typeof eventsSearchInputSchema>, signal));
-          output = { ok: true, backend: events.name, events: results };
+          const page = await runOperation((signal) => events.search(parsed.data as z.infer<typeof eventsSearchInputSchema>, signal));
+          // A host-injected backend that predates the #281 page contract returns a bare array;
+          // its result omits `coverage` rather than inheriting a claim the backend never made.
+          output = Array.isArray(page)
+            ? { ok: true, backend: events.name, events: page }
+            : { ok: true, backend: events.name, events: page.events, ...(page.coverage ? { coverage: page.coverage } : {}) };
         } else if (name === 'events_fetch') {
           const events = requireBackend(options.events, 'The events surface is not configured on this deployment.');
           const event = await runOperation((signal) => events.fetch(parsed.data as z.infer<typeof eventsFetchInputSchema>, signal));
@@ -689,6 +800,14 @@ export function registerMarketplaceTools(
           const threads = requireBackend(options.threads, 'The Threads social surface is not configured on this deployment.');
           const result = await runOperation((signal) => threads.listMentions(parsed.data as z.infer<typeof threadsMentionsListInputSchema>, signal));
           output = { ok: true, backend: threads.name, mentions: result.mentions, truncated: result.truncated };
+        } else if (name === 'threads_profile_get') {
+          const threads = requireBackend(options.threads, 'The Threads social surface is not configured on this deployment.');
+          const getOwnProfile = threads.getOwnProfile;
+          if (!getOwnProfile) throw new ProviderError('UPSTREAM_ERROR', 'The Threads social surface is not configured on this deployment.');
+          const profile = await runOperation((signal) => getOwnProfile.call(threads, signal));
+          output = profile === null
+            ? runtimeFailure('NOT_FOUND', 'No Threads profile matched the configured account.')
+            : { ok: true, backend: threads.name, profile };
         } else {
           const sessionAssessment = options.sessionAssessment;
           const marketplaceSessionAssessment = options.marketplaceSessionAssessment;
@@ -707,7 +826,8 @@ export function registerMarketplaceTools(
             ...(messengerSessionAssessment ? { messenger_session: { status: messengerSessionAssessment() } } : {}),
             capabilities: [
               { surface: marketplaceScope.surface, provider: marketplaceScope.provider, backend: backendName },
-              { surface: shoppingScope.surface, provider: shoppingScope.provider, backend: options.shopping?.name ?? null },
+              { surface: shoppingScope.surface, provider: shoppingScope.provider, backend: options.shopping?.name ?? null,
+                ...(options.shoppingMarketplaceCurrency !== undefined ? { currency: options.shoppingMarketplaceCurrency } : {}) },
               { surface: messengerScope.surface, provider: messengerScope.provider, backend: options.conversations?.name ?? null },
               { surface: messengerMetaScope.surface, provider: messengerMetaScope.provider, backend: options.metaConversations?.name ?? null },
               { surface: eventsScope.surface, provider: eventsScope.provider, backend: options.events?.name ?? null },
@@ -755,6 +875,7 @@ function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions,
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
   if ('marketplaceMethod' in requires) return typeof backend[requires.marketplaceMethod] === 'function';
+  if ('threadsMethod' in requires) return typeof options.threads?.[requires.threadsMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
 }
 

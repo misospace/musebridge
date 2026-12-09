@@ -6,7 +6,7 @@ import {
   searchInputSchema,
   type Listing,
 } from './domain.js';
-import { ProviderError, type MarketplaceBackend } from './backend.js';
+import { ProviderError, type MarketplaceBackend, type MarketplaceSearchPage } from './backend.js';
 import {
   extractMarketplaceItem,
   extractMarketplacePage,
@@ -30,7 +30,7 @@ import {
   resolveMarketplaceItemInput,
   type FacebookMarket
 } from './facebook-marketplace-url.js';
-import { assertFacebookOrigin, FacebookSessionProbe } from './facebook.js';
+import { assertFacebookOrigin, assertNavigationNotRateLimited, FacebookSessionProbe } from './facebook.js';
 import { FacebookCredentialLogin } from './facebook-login.js';
 import { FacebookLoginCircuitBreaker, type FacebookLoginScope } from './facebook-login-circuit-breaker.js';
 import { FacebookCredentialRecovery } from './facebook-credential-recovery.js';
@@ -42,6 +42,12 @@ import { validateTimeout } from './timeout.js';
  * penalty; the Messenger scope keeps its own.
  */
 const LOGIN_SCOPE: FacebookLoginScope = 'marketplace';
+
+// Rate-limit wording kept identical to the DOM classification in `facebook-marketplace-parse.ts`,
+// so a caller sees the same failure whether the limit is observed on the navigation response or on
+// a rendered interstitial.
+const RATE_LIMITED_SEARCH_MESSAGE = 'Facebook Marketplace temporarily limited this search.';
+const RATE_LIMITED_FETCH_MESSAGE = 'Facebook Marketplace temporarily limited this request.';
 
 export interface FacebookMarketplaceBackendOptions {
   browser: BrowserSessionManager;
@@ -61,6 +67,10 @@ export interface FacebookMarketplaceBackendOptions {
 
 export class FacebookMarketplaceBackend implements MarketplaceBackend {
   readonly name = 'facebook';
+  // Search cards carry an explicit posting time only when they render a `time[datetime]` (relative
+  // labels stay unconverted) and a price only when every price token agrees, so those two dimensions
+  // are provable over the observed window. Cards never observe a condition row or a delivery fact.
+  readonly searchFilterSupport = ['max_age_days', 'sort'] as const;
   private readonly browser: BrowserSessionManager;
   private readonly probe: FacebookSessionProbe;
   private readonly login: FacebookCredentialLogin | undefined;
@@ -126,7 +136,7 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     return this.credentialRecovery.close();
   }
 
-  async search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> {
+  async search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<MarketplaceSearchPage> {
     if (signal.aborted) throw signal.reason ?? new Error('Browser operation aborted');
 
     const resolution = resolveFacebookMarket(input.location, this.markets);
@@ -149,11 +159,12 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     try {
       extracted = await this.browser.runExclusive(signal, async (page, taskSignal) => {
         const startedAt = Date.now();
-        await page.goto(searchUrl, {
+        const navigation = await page.goto(searchUrl, {
           waitUntil: 'domcontentloaded',
           timeout: this.navigationTimeoutMs,
           signal: taskSignal
         });
+        await assertNavigationNotRateLimited(navigation, RATE_LIMITED_SEARCH_MESSAGE);
 
         const navigationMs = Date.now() - startedAt;
         const extractOptions = {
@@ -208,8 +219,9 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     }
     // Structural parse evidence for the search (#182): counts only, never card text or prices.
     this.logger.error('Facebook Marketplace search parse diagnostics:', marketplaceSearchParseDiagnostic(outcome.stats));
-    if (outcome.kind === 'empty') return [];
-    return [...outcome.listings];
+    // Coverage is composed by the pure interpreter (`searchCoverageOf`), unit-tested without a browser.
+    // `outcome` is already narrowed to listings-or-empty (the error branch threw above).
+    return { listings: outcome.kind === 'listings' ? [...outcome.listings] : [], coverage: outcome.coverage };
   }
 
   async fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> {
@@ -223,11 +235,12 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     let extracted: ExtractedMarketplaceItem;
     try {
       extracted = await this.browser.runExclusive(signal, async (page, taskSignal) => {
-        await page.goto(resolved.url, {
+        const navigation = await page.goto(resolved.url, {
           waitUntil: 'domcontentloaded',
           timeout: this.navigationTimeoutMs,
           signal: taskSignal
         });
+        await assertNavigationNotRateLimited(navigation, RATE_LIMITED_FETCH_MESSAGE);
 
         const extractOptions = {
           limits: MARKETPLACE_ITEM_EXTRACT_LIMITS

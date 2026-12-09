@@ -1,12 +1,16 @@
 import { ProviderError, type ShoppingBackend } from './backend.js';
-import { productOfferSchema, type ProductOffer } from './domain.js';
+import { productOfferSchema, shippingEvidenceSchema, type ProductOffer } from './domain.js';
 import { EbayClient, EbayHttpError, type EbayClientOptions } from './ebay.js';
+import type { EbayMarketplace } from './ebay-market.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
 export class EbayShoppingBackend implements ShoppingBackend {
   readonly name = 'ebay';
   private readonly client: EbayClient;
   private readonly requestTimeoutMs: number;
+
+  /** The deployment's configured Browse marketplace; its currency is what price bounds mean. */
+  get marketplace(): EbayMarketplace { return this.client.marketplace; }
 
   constructor(client: EbayClient | EbayClientOptions, options: { requestTimeoutMs?: number } = {}) {
     this.client = client instanceof EbayClient ? client : new EbayClient(client);
@@ -21,7 +25,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         if (Array.isArray(payload?.itemSummaries) && payload.itemSummaries.length > 0) {
           const offers: ProductOffer[] = [];
           for (const item of payload.itemSummaries) {
-            const offer = mapOffer(item, false);
+            const offer = mapOffer(item, false, this.client);
             // An unmappable row is schema drift, not a result to skip: silently dropping rows
             // turns a nonempty provider page into a partial or empty success indistinguishable
             // from a genuine zero-result search, hiding provider drift from shopping
@@ -54,7 +58,7 @@ export class EbayShoppingBackend implements ShoppingBackend {
         const item = restful
           ? await this.client.getItemByRestfulId(id, requestSignal)
           : await this.client.getItemByLegacyId(id, requestSignal);
-        const offer = mapOffer(item, true);
+        const offer = mapOffer(item, true, this.client);
         if (!offer) throw new ProviderError('UPSTREAM_ERROR', 'The eBay item could not be mapped to a product offer.');
         return offer;
       } catch (error) {
@@ -79,7 +83,7 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
-function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
+function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'destinationRequested' | 'isEstimatedDestinationConfirmed' | 'marketplace'>): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
   const rawId = typeof item.itemId === 'string' ? item.itemId : '';
@@ -96,10 +100,11 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   const price = priceValue === undefined || priceValue === null || priceValue === '' ? null : Number(priceValue);
   const priceCurrency = item.price?.currency;
   // A numeric price without a currency marker cannot be attributed — drop the row rather
-  // than default the currency (the marketplace id is pinned to EBAY_US today; a numeric
-  // price with no currency would be unattributable in any marketplace).
+  // than default it to the configured marketplace currency; a numeric price with no
+  // currency is unattributable in any marketplace (#286).
   if (price !== null && typeof priceCurrency !== 'string') return null;
-  const option = Array.isArray(item.shippingOptions) ? item.shippingOptions[0] : undefined;
+  const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
+  const option = options[0];
   const shipping = option?.shippingCost;
   const shippingValue = typeof shipping?.value === 'string' ? shipping.value : undefined;
   // eBay marks free shipping with shippingCostType on the option, not a field on the cost.
@@ -109,19 +114,35 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
     : freeShipping || shippingValue === '0' || shippingValue === '0.00'
       ? 0
       : shippingValue !== undefined && shippingValue.trim() !== '' ? Number(shippingValue) : null;
+  // Bounded shipping provenance (#287). `service` says how many options the response carried — the
+  // first is reported as the figure but is never claimed to be the cheapest or a guaranteed option.
+  // `destination` classifies the cost against a configured destination. CALCULATED alone only names
+  // the cost type; confirmation additionally requires a usable (finite) figure and the selected
+  // option's own `shipToLocationUsedForEstimate` echo matching the configured destination, so a
+  // rate computed for a different — or unstated — destination stays requested_unverified.
+  // Taxes, duties, and checkout totals stay out.
+  const service = options.length === 0 ? 'none' : options.length === 1 ? 'single' : 'ambiguous';
+  const calculated = option?.shippingCostType === 'CALCULATED' && Number.isFinite(shippingCost);
+  const destination = !client.destinationRequested
+    ? 'none'
+    : calculated && client.isEstimatedDestinationConfirmed(option?.shipToLocationUsedForEstimate)
+      ? 'provider_confirmed' : 'requested_unverified';
   const city = item.itemLocation?.city;
   const country = item.itemLocation?.country;
   const location = typeof city === 'string' && city ? `${city}${typeof country === 'string' && country ? `, ${country}` : ''}` : typeof country === 'string' && country ? country : null;
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
-    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : 'USD',
+    // A provider-returned currency is always kept as-is; only an offer with no price at all
+    // takes the deployment's configured marketplace currency, where there is no amount to misread (#286).
+    price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : client.marketplace.currency,
     condition: condition(item.condition),
     availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
     shipping_cost: shipping === undefined ? null : shippingCost,
     // Currency is only meaningful paired with a numeric cost — a currency without a cost
     // (unspecified value, free shipping) is not interpretable.
     shipping_currency: typeof shippingCost === 'number' ? typeof shipping.currency === 'string' ? shipping.currency : null : null,
+    shipping_evidence: shippingEvidenceSchema.parse({ destination, service }),
     location, seller: typeof item.seller?.username === 'string' && item.seller.username ? { name: item.seller.username } : null,
     posted_at: null, updated_at: null,
     images: [item.image?.imageUrl, ...(Array.isArray(item.additionalImages) ? item.additionalImages.map((image: any) => image?.imageUrl) : [])].filter((image): image is string => typeof image === 'string').slice(0, 6),
@@ -131,10 +152,16 @@ function mapOffer(value: unknown, detail: boolean): ProductOffer | null {
   return parsed.success ? parsed.data : null;
 }
 
+// eBay's consumer item hosts: ebay.com (EBAY_US) and ebay.ca (EBAY_CA). Search returns
+// itemWebUrl verbatim, so fetch-by-URL must accept the Canadian host a CAD deployment
+// round-trips. Exact host or dotted subdomain only: lookalikes like ebay.ca.evil.example
+// and non-ebay .ca domains stay rejected (#286).
+const EBAY_ITEM_HOSTS = ['ebay.com', 'ebay.ca'];
+
 function legacyIdFromUrl(value: string): string | null {
   try {
     const url = new URL(value);
-    if (url.hostname !== 'ebay.com' && !url.hostname.endsWith('.ebay.com')) return null;
+    if (!EBAY_ITEM_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))) return null;
     const match = url.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{1,32})(?:\/|$)/);
     return match?.[1] ?? null;
   } catch { return null; }

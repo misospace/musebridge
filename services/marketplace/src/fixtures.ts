@@ -1,5 +1,5 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_LISTING_DESCRIPTION_LENGTH, MAX_THREADS_REPLY_COUNT, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type Listing, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
-import type { EventsBackend, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_LISTING_DESCRIPTION_LENGTH, MAX_THREADS_REPLY_COUNT, sellerSchema, threadsPostSchema, threadsProfileSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type ProductOffer, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
+import type { EventsBackend, EventsSearchPage, SellerReputationObservation, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
 export const FIXTURE_CONVERSATIONS: readonly {
@@ -163,25 +163,58 @@ export const FIXTURE_EVENTS: readonly EventAvailability[] = [
   }
 ].map((event) => eventAvailabilitySchema.parse(event));
 
+// Synthetic search-filter metadata for events whose public location string may be null.
+// City matching stays on the public location string; this table carries only the region codes.
+const FIXTURE_EVENT_REGIONS = new Map<string, { state?: string; country?: string }>([
+  ['synth-event-001', { state: 'OR', country: 'US' }],
+  ['synth-event-002', { state: 'WA', country: 'US' }],
+  ['synth-event-003', { state: 'NJ', country: 'US' }],
+  ['synth-event-004', { state: 'OR', country: 'US' }],
+  ['synth-event-005', { state: 'IL', country: 'US' }],
+  ['synth-event-006', { country: 'GB' }]
+]);
+
+// Undated (TBD/TBA) rows sort last in either direction; starts_at is schema-validated ISO with an offset.
+// Compare parsed instants, not the ISO strings, so rows with unequal offsets still order correctly.
+function sortFixtureEvents(events: EventAvailability[], sort: EventsSearchSort | undefined): EventAvailability[] {
+  if (sort !== 'date_asc' && sort !== 'date_desc') return events;
+  const direction = sort === 'date_asc' ? 1 : -1;
+  return [...events].sort((a, b) => {
+    if (a.starts_at === null || b.starts_at === null) return a.starts_at === b.starts_at ? 0 : a.starts_at === null ? 1 : -1;
+    return (Date.parse(a.starts_at) - Date.parse(b.starts_at)) * direction;
+  });
+}
+
 export class FixtureEventsBackend implements EventsBackend {
   readonly name = 'fixture';
 
-  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, _signal: AbortSignal): EventAvailability[] {
+  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, _signal: AbortSignal): EventsSearchPage {
     const query = input.query.toLowerCase();
     const city = input.city?.toLowerCase();
-    return FIXTURE_EVENTS.filter((event) => {
+    const classification = input.classification?.toLowerCase();
+    const matching = FIXTURE_EVENTS.filter((event) => {
       const matchesText = event.name.toLowerCase().includes(query);
       const matchesCity = city === undefined || (event.location !== null && event.location.toLowerCase().includes(city));
-      // The slice(0, 10) lexicographic compare is safe because starts_at is schema-validated as ISO
-      // 8601 with an offset and the date inputs are regex-validated YYYY-MM-DD, so string comparison
-      // orders instants correctly. Events with starts_at: null (TBD/TBA) are intentionally excluded
-      // from any bounded search (start_date and/or end_date supplied) per the documented contract;
-      // they remain visible in unbounded searches and via events_fetch.
+      // String compare orders instants because starts_at is schema-validated ISO with an
+      // offset and the date inputs are regex-validated YYYY-MM-DD. Undated (TBD/TBA) events
+      // are excluded from any date-bounded search; they stay visible unbounded and via events_fetch.
       const startsOn = event.starts_at === null ? null : event.starts_at.slice(0, 10);
       const matchesStart = input.start_date === undefined || (startsOn !== null && startsOn >= input.start_date);
       const matchesEnd = input.end_date === undefined || (startsOn !== null && startsOn <= input.end_date);
-      return matchesText && matchesCity && matchesStart && matchesEnd;
-    }).slice(0, input.limit);
+      const region = FIXTURE_EVENT_REGIONS.get(event.id);
+      const matchesCountry = input.country_code === undefined || region?.country === input.country_code;
+      const matchesState = input.state_code === undefined || region?.state === input.state_code;
+      const matchesClassification = classification === undefined || event.classifications.some((name) => name.toLowerCase() === classification);
+      return matchesText && matchesCity && matchesStart && matchesEnd && matchesCountry && matchesState && matchesClassification;
+    });
+    const page = input.page ?? 0;
+    const totalResults = matching.length;
+    const totalPages = Math.ceil(totalResults / input.limit);
+    // The fixture holds the exhaustive synthetic set, so it can always ground a coverage claim.
+    return {
+      events: sortFixtureEvents(matching, input.sort).slice(page * input.limit, page * input.limit + input.limit),
+      coverage: { page, page_size: input.limit, total_results: totalResults, total_pages: totalPages, has_more: page + 1 < totalPages }
+    };
   }
 
   fetch(input: ReturnType<typeof eventsFetchInputSchema.parse>, _signal: AbortSignal): EventAvailability | null {
@@ -347,6 +380,31 @@ export const FIXTURE_SAVED_LISTINGS: readonly string[] = [
   'fixture-lamp-004'
 ];
 
+// Seller reputation observations (#278). Synthetic sanitized seller-page readings whose seller
+// identities reuse the FIXTURE_LISTINGS sellers, so the lookup's source-to-seller identity check
+// is exercised end to end: a full observation for the bike's seller (rating attributes bounded
+// by the verified count) and a verified-empty one for the shelf's seller — the observed "no
+// ratings yet" state, rating null with a verified zero count and no attributes, never a guessed
+// zero average. The seller shape is schema-parsed so a fixture cannot drift from the listing
+// contract. Contradictory readings (mismatched seller, ambiguous rating, unverified zero) are
+// constructed in tests, not stored here.
+export const FIXTURE_SELLER_REPUTATION_OBSERVATIONS: readonly SellerReputationObservation[] = [
+  {
+    listing_id: 'fixture-bike-001',
+    seller: { id: 'fixture-seller-01', name: 'Fixture Seller' },
+    rating: 4.8,
+    rating_count: 26,
+    feedback: [{ label: 'Positive', count: 25 }, { label: 'Negative', count: 1 }]
+  },
+  {
+    listing_id: 'fixture-shelf-005',
+    seller: { name: 'Example Seller', url: 'https://example.com/sellers/fixture-seller-05' },
+    rating: null,
+    rating_count: 0,
+    feedback: []
+  }
+].map((observation) => ({ ...observation, seller: sellerSchema.parse(observation.seller) }));
+
 // Threads (Meta) social surface (#84). Read-only fixture data — synthetic identifiers,
 // synthetic timestamps, no real Threads content. The shape mirrors the live contract
 // (`threadsPostSchema` / `threadsReplySchema`) and is re-parsed through the schema so
@@ -457,6 +515,18 @@ export const FIXTURE_THREADS_MENTIONS: readonly ThreadsPost[] = [
   }
 ].map((mention) => threadsPostSchema.parse(mention));
 
+// Own profile fixture (#283): the synthetic account the fixture posts and mentions belong to.
+// The id matches the posts' `synth-owner-id-1001` so downstream anchoring reads the same.
+export const FIXTURE_THREADS_PROFILE: ThreadsProfile = threadsProfileSchema.parse({
+  provider: 'threads',
+  id: 'synth-owner-id-1001',
+  username: 'synth_user',
+  display_name: 'Synthetic Fixture User',
+  biography: 'Synthetic fixture profile biography for the own-account lookup.',
+  profile_picture_url: 'https://www.threads.net/synth-profile-picture.jpg',
+  is_verified: false
+});
+
 export class FixtureThreadsBackend implements ThreadsBackend {
   readonly name = 'fixture';
 
@@ -487,5 +557,9 @@ export class FixtureThreadsBackend implements ThreadsBackend {
       : FIXTURE_THREADS_MENTIONS.filter((mention) => mention.posted_at !== null && mention.posted_at.slice(0, 10) >= since);
     const mentions = matching.slice(0, input.limit);
     return { mentions, truncated: matching.length > mentions.length };
+  }
+
+  getOwnProfile(_signal: AbortSignal): ThreadsProfile {
+    return FIXTURE_THREADS_PROFILE;
   }
 }

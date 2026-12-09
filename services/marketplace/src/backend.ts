@@ -22,17 +22,23 @@ import {
   searchInputSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
+  sellerInfoInputSchema,
+  type MarketplaceSearchFilterField,
+  type Seller,
+  type SellerReputation,
   type ConsumerSearchCoverage,
   type ConsumerThread,
   type ConsumerThreadMatch,
   type ConsumerMenuCoverage,
   type ConversationBackfillCoverage,
   type Listing,
+  type MarketplaceSearchCoverage,
   type ConversationMessage,
   type ConversationThread,
   type ConversationThreadMessages,
   type ConversationDraft,
   type EventAvailability,
+  type EventsSearchCoverage,
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
@@ -40,9 +46,11 @@ import {
   type ThreadSendInput,
   type ThreadBackfillInput,
   type ThreadsPost,
+  type ThreadsProfile,
   type ThreadsReply
 } from './domain.js';
-import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS } from './fixtures.js';
+import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
+import { listingMatchesSearchFilters, sortListingsForSearchOrder } from './marketplace-search-filters.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
 
 // Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
@@ -59,14 +67,65 @@ export interface SavedListingsPage {
   coverage: SavedListingsCoverage;
 }
 
+// One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
+// block was attributed to, and the listing it was read from. The reference lookup ties an
+// observation to the listing's own current seller and refuses contradiction rather than serving it.
+export interface SellerReputationObservation {
+  readonly listing_id: string;
+  readonly seller: Seller;
+  readonly rating: number | null;
+  readonly rating_count: number | null;
+  readonly feedback: ReadonlyArray<{ readonly label: string; readonly count: number | null }>;
+}
+
+// Listing coverage (#277). A search page carries the truthful observed-window scope, the observed
+// card count, a truncation flag, and a provider-exhaustion claim. `completeness` is `unknown` for a
+// non-empty window because a single rendered page never proves the provider has no more results;
+// only a recognized no-results page may claim `provider_confirmed`. The full semantics and the
+// `truncated` rule live in `marketplaceSearchCoverageSchema` in `domain.ts`.
+export interface MarketplaceSearchPage {
+  listings: Listing[];
+  coverage: MarketplaceSearchCoverage;
+}
+
 export interface MarketplaceBackend {
   readonly name: string;
-  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<Listing[]> | Listing[];
+  // Which search-filter dimensions this backend's observation path can prove (#280). Dispatch
+  // enforces only declared dimensions over the returned window and reports the rest as unapplied;
+  // an undeclared dimension never silently drops the backend's own listings.
+  readonly searchFilterSupport?: readonly MarketplaceSearchFilterField[];
+  // A backend returns the coverage-carrying page, or, if it predates the #277 page contract, a bare
+  // listing array. A bare array reports no coverage: the tool omits `coverage` rather than
+  // fabricating a scope, count, or exhaustion claim the host backend cannot substantiate.
+  search(input: ReturnType<typeof searchInputSchema.parse>, signal: AbortSignal): Promise<MarketplaceSearchPage | Listing[]> | MarketplaceSearchPage | Listing[];
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> | Listing | null;
   // Saved-listing read path. Optional on purpose: a backend without a validated saved-listings
   // source keeps the tool unregistered (the `requires` gate reads it off the tool entry) instead
   // of advertising a route it cannot serve. Read-only — saving and unsaving are out of scope.
   listSavedListings?(input: ReturnType<typeof savedListingsInputSchema.parse>, signal: AbortSignal): Promise<SavedListingsPage> | SavedListingsPage;
+  // Seller-reputation read path (#278). Optional on purpose: a backend without validated
+  // seller-page observations keeps the tool unregistered instead of advertising an unbacked
+  // lookup. A returned record names the requested listing and attributes every field to that
+  // listing's own seller; an unresolvable input (absent listing, no attributable seller, nothing
+  // observed) is null — never a fabricated zero — and a contradiction inside the observation is a
+  // typed ProviderError. Read-only and data-minimized: the result carries no profile identifier.
+  getSellerReputation?(input: ReturnType<typeof sellerInfoInputSchema.parse>, signal: AbortSignal): Promise<SellerReputation | null> | SellerReputation | null;
+}
+
+// The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
+// kind present on one side demands the same kind on the other. A display name present on both must
+// agree, so a reputation block labeled for a different name is never read as the same seller.
+function sameSellerIdentity(a: Seller, b: Seller): boolean {
+  if (a.name !== undefined && b.name !== undefined && a.name !== b.name) return false;
+  if (a.id !== undefined || b.id !== undefined) return a.id !== undefined && a.id === b.id;
+  if (a.url !== undefined || b.url !== undefined) return a.url !== undefined && b.url !== undefined && canonicalHttpUrl(a.url) === canonicalHttpUrl(b.url);
+  return a.name !== undefined && a.name === b.name;
+}
+
+function observationsAgree(a: SellerReputationObservation, b: SellerReputationObservation): boolean {
+  return a.rating === b.rating
+    && a.rating_count === b.rating_count
+    && JSON.stringify(a.feedback) === JSON.stringify(b.feedback);
 }
 
 // Listing coverage (#151). A thread listing is a bounded recent window, so it carries an
@@ -121,9 +180,19 @@ export interface ShoppingBackend {
 
 // Events availability surface (#50). HTTP-API-backed and strictly read-only; `name` is the
 // configured backend kind ('ticketmaster'), while each event carries its own `provider` value.
+// `coverage` (#281) is present only when grounded in validated page metadata — the provider's
+// own echoed `page` container, or the fixture's exhaustive in-memory set — never fabricated.
+export interface EventsSearchPage {
+  events: EventAvailability[];
+  coverage?: EventsSearchCoverage;
+}
+
 export interface EventsBackend {
   readonly name: string;
-  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, signal: AbortSignal): Promise<EventAvailability[]> | EventAvailability[];
+  // A backend may return the coverage-carrying page or, if it predates the #281 page contract,
+  // a bare event array. A bare array reports no coverage: the tool omits `coverage` rather than
+  // fabricating a completeness claim the host backend cannot substantiate.
+  search(input: ReturnType<typeof eventsSearchInputSchema.parse>, signal: AbortSignal): Promise<EventsSearchPage | EventAvailability[]> | EventsSearchPage | EventAvailability[];
   fetch(input: ReturnType<typeof eventsFetchInputSchema.parse>, signal: AbortSignal): Promise<EventAvailability | null> | EventAvailability | null;
 }
 
@@ -156,6 +225,10 @@ export interface ThreadsBackend {
   listOwnPosts(input: ReturnType<typeof threadsPostsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsPostPage> | ThreadsPostPage;
   listReplies(input: ReturnType<typeof threadsRepliesListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsReplyPage | null> | ThreadsReplyPage | null;
   listMentions(input: ReturnType<typeof threadsMentionsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsMentionPage> | ThreadsMentionPage;
+  // Own-account profile read (#283). Optional like the other per-capability gates: a backend
+  // without a validated profile read simply does not advertise the tool. Never takes a
+  // caller-selected id — the account is whichever one the backend is configured for.
+  getOwnProfile?(signal: AbortSignal): Promise<ThreadsProfile | null> | ThreadsProfile | null;
 }
 
 // The experimental `mautrix-meta` Messenger transport (#195). Deliberately a *separate*
@@ -226,28 +299,70 @@ export function renderDeliveredMessage(input: ThreadSendInput): string {
 
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
+  // The synthetic catalog holds condition and posting time for its entries by construction, so the
+  // fixture is the reference implementation for those dimensions. It models no delivery fact at all.
+  readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
 
-  constructor(private readonly listings: readonly Listing[] = FIXTURE_LISTINGS) {}
+  constructor(
+    private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
+    private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS
+  ) {}
 
-  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): Listing[] {
+  search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
-    // Filtering stays over the full stored text; a search listing is a contract preview (#284),
-    // so the returned description is clipped to the preview bound and marked as such.
-    return this.listings.filter((listing) => {
+    // The observation is the text/location search itself; the caller's price bounds are applied
+    // afterwards, like the browser path where a price filter drops already-valid cards. So
+    // `observed_cards` counts every text/location match and `truncated` covers both price-bound
+    // and limit drops — a set emptied by the price filter is a truncated window, never a
+    // provider-confirmed no-results.
+    const observed = this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
+      return matchesText && matchesLocation;
+    });
+
+    const matching = observed.filter((listing) => {
       const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
       const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
-      return matchesText && matchesLocation && matchesMin && matchesMax;
-    }).slice(0, input.limit).map((listing) => ({
+      return matchesMin && matchesMax;
+    });
+
+    // The fixture holds its whole synthetic set, so a requested filter is enforced before the limit
+    // slice and the window holds the best-matching entries rather than whatever the catalog order
+    // happened to surface first. Dispatch re-applies the same rule and owns the reported scope.
+    const now = new Date();
+    const requestedFilters = input.filters;
+    const filtered = requestedFilters === undefined
+      ? matching
+      : matching.filter((listing) => listingMatchesSearchFilters(listing, requestedFilters, now));
+    const ordered = input.filters?.sort === undefined
+      ? filtered
+      : sortListingsForSearchOrder(input.filters.sort, filtered);
+
+    // `completeness` keeps the public rule: any non-empty window is `unknown` — holding the set in
+    // full is not the provider signal the contract requires — and only a window that observed zero
+    // cards, the fixture's recognized no-results equivalent, claims `provider_confirmed`.
+    // Filtering above stays over the full stored text; a search listing is a contract preview
+    // (#284), so each returned description is clipped to the preview bound and marked as such.
+    const listings = ordered.slice(0, input.limit).map((listing) => ({
       ...listing,
       description: listing.description.slice(0, MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH),
       description_coverage: 'preview' as const
     }));
+    const truncated = observed.length > listings.length;
+    return {
+      listings,
+      coverage: {
+        scope: 'observed_window',
+        observed_cards: observed.length,
+        truncated,
+        completeness: observed.length === 0 ? 'provider_confirmed' : 'unknown'
+      }
+    };
   }
 
   fetch(input: ReturnType<typeof fetchInputSchema.parse>, _signal: AbortSignal): Listing | null {
@@ -298,6 +413,52 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       unavailable_ids,
       next_cursor: hasMore ? encodeSavedListingsCursor(offset + window.length) : null,
       coverage: hasMore ? 'bounded' : 'complete'
+    };
+  }
+
+  // The reference seller-reputation lookup (#278): resolve the listing locally, attribute the
+  // stored observations to the listing's own current seller, and publish only facts an
+  // observation carries. No listing, no attributable seller, and nothing observed are null
+  // (NOT_FOUND); contradictions within the observations — a seller mismatch, ambiguous ratings,
+  // an unverified zero, an out-of-scale rating — are typed upstream errors, never averaged,
+  // defaulted, or served for another seller.
+  getSellerReputation(input: ReturnType<typeof sellerInfoInputSchema.parse>, _signal: AbortSignal): SellerReputation | null {
+    const listing = input.id !== undefined
+      ? this.listings.find(({ id }) => id === input.id)
+      : this.listings.find(({ url }) => canonicalHttpUrl(url) === canonicalHttpUrl(input.url!));
+    if (!listing || listing.seller === null) return null;
+    const observations = this.sellerReputations.filter((observation) => observation.listing_id === listing.id);
+    if (observations.length === 0) return null;
+    for (const observation of observations) {
+      if (!sameSellerIdentity(listing.seller, observation.seller)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The seller-reputation observation is attributed to a different seller than the listing.');
+      }
+    }
+    const first = observations[0]!;
+    for (const other of observations.slice(1)) {
+      if (!observationsAgree(first, other)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The seller-reputation observations for this listing contradict each other.');
+      }
+    }
+    // A zero publishes only when the empty state itself was verified: a rating without a
+    // positive count, or attributes beside a zero count, is an unverified zero.
+    if (first.rating !== null && (first.rating_count === null || first.rating_count === 0)) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The seller rating has no verified positive rating count behind it.');
+    }
+    if (first.rating_count === 0 && first.feedback.length > 0) {
+      throw new ProviderError('UPSTREAM_ERROR', 'Feedback attributes contradict the verified zero rating count.');
+    }
+    // The contract pins the scale to 0–5; an out-of-scale observation carries units this contract
+    // never reinterprets, so it fails closed as drift.
+    if (first.rating !== null && (first.rating < 0 || first.rating > 5)) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The seller rating falls outside the pinned 0 to 5 scale.');
+    }
+    return {
+      listing_id: listing.id,
+      seller_name: listing.seller.name ?? first.seller.name ?? null,
+      rating: first.rating,
+      rating_count: first.rating_count,
+      feedback: first.feedback.map(({ label, count }) => ({ label, count }))
     };
   }
 
