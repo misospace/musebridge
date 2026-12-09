@@ -1,4 +1,4 @@
-import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, ownListingSchema, ownListingsAccountSchema, sellerSchema, threadsPostSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type OwnListing, type OwnListingsAccount, type ProductOffer, type ThreadsPost, type ThreadsReply } from './domain.js';
+import { shoppingFetchInputSchema, shoppingSearchInputSchema, productOfferSchema, eventsFetchInputSchema, eventsSearchInputSchema, eventAvailabilitySchema, MAX_THREADS_REPLY_COUNT, ownListingSchema, ownListingsAccountSchema, sellerSchema, threadsPostSchema, threadsProfileSchema, threadsReplySchema, threadsMentionsListInputSchema, threadsPostsListInputSchema, threadsRepliesListInputSchema, type ConversationMessage, type ConversationThread, type EventAvailability, type EventsSearchSort, type Listing, type OwnListing, type OwnListingsAccount, type ProductOffer, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
 import type { EventsBackend, EventsSearchPage, SellerReputationObservation, ShoppingBackend, ThreadsBackend, ThreadsMentionPage, ThreadsPostPage, ThreadsReplyPage } from './backend.js';
 import { canonicalHttpUrl } from './backend.js';
 
@@ -532,6 +532,18 @@ export const FIXTURE_THREADS_MENTIONS: readonly ThreadsPost[] = [
   }
 ].map((mention) => threadsPostSchema.parse(mention));
 
+// Own profile fixture (#283): the synthetic account the fixture posts and mentions belong to.
+// The id matches the posts' `synth-owner-id-1001` so downstream anchoring reads the same.
+export const FIXTURE_THREADS_PROFILE: ThreadsProfile = threadsProfileSchema.parse({
+  provider: 'threads',
+  id: 'synth-owner-id-1001',
+  username: 'synth_user',
+  display_name: 'Synthetic Fixture User',
+  biography: 'Synthetic fixture profile biography for the own-account lookup.',
+  profile_picture_url: 'https://www.threads.net/synth-profile-picture.jpg',
+  is_verified: false
+});
+
 export class FixtureThreadsBackend implements ThreadsBackend {
   readonly name = 'fixture';
 
@@ -562,5 +574,9 @@ export class FixtureThreadsBackend implements ThreadsBackend {
       : FIXTURE_THREADS_MENTIONS.filter((mention) => mention.posted_at !== null && mention.posted_at.slice(0, 10) >= since);
     const mentions = matching.slice(0, input.limit);
     return { mentions, truncated: matching.length > mentions.length };
+  }
+
+  getOwnProfile(_signal: AbortSignal): ThreadsProfile {
+    return FIXTURE_THREADS_PROFILE;
   }
 }

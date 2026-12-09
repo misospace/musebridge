@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EbayClient, EbayHttpError } from '../src/ebay.js';
+import { EbayClient, EbayHttpError, buildEndUserContextHeader, validateEbayDeliveryDestination, type EbayDeliveryDestination } from '../src/ebay.js';
 
 const options = { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
@@ -356,5 +356,239 @@ describe('EbayClient', () => {
     expect(() => new EbayClient({ ...options, baseUrl: 'https://evil.example.com' })).toThrow(TypeError);
     expect(() => new EbayClient({ ...options, baseUrl: 'http://api.ebay.com' })).toThrow(TypeError);
     expect(EbayHttpError).toBeDefined();
+  });
+
+  it('rejects an unknown marketplaceId at construction (#286)', () => {
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_UK' as 'EBAY_US' })).toThrow(TypeError);
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_US' })).not.toThrow();
+    expect(() => new EbayClient({ ...options, marketplaceId: 'EBAY_CA' })).not.toThrow();
+  });
+
+  it('sends the configured marketplace header and price currency on every API request, never on the token exchange (#286)', async () => {
+    const apiRequests: { url: string; marketplaceId: string | null }[] = [];
+    let tokenMarketplaceHeader: string | null | undefined;
+    let searchUrl = '';
+    const client = new EbayClient({ ...options, marketplaceId: 'EBAY_CA', fetchImpl: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      if (String(input).includes('/oauth2/token')) {
+        tokenMarketplaceHeader = headers.get('X-EBAY-C-MARKETPLACE-ID');
+        return ok({ access_token: 'synthetic', expires_in: 3600 });
+      }
+      const marketplaceId = headers.get('X-EBAY-C-MARKETPLACE-ID');
+      apiRequests.push({ url: String(input), marketplaceId });
+      if (String(input).includes('/search')) searchUrl = String(input);
+      return ok({ itemSummaries: [] });
+    } });
+    await client.searchItems('synthetic', { limit: 5, minPrice: 10, maxPrice: 50 });
+    await client.getItemByRestfulId('v1|123|4');
+    await client.getItemByLegacyId('123');
+    expect(client.marketplace).toEqual({ id: 'EBAY_CA', currency: 'CAD', country: 'CA' });
+    expect(apiRequests).toHaveLength(3);
+    expect(apiRequests.every((request) => request.marketplaceId === 'EBAY_CA')).toBe(true);
+    expect(new URL(searchUrl).searchParams.get('filter')).toBe('price:[10..50],priceCurrency:CAD');
+    // The token flow is marketplace-independent: application credentials, not a marketplace call.
+    expect(tokenMarketplaceHeader).toBeNull();
+  });
+
+  it('carries the configured marketplace header on the 401 token-refresh retry (#286)', async () => {
+    const apiMarketplaceIds: (string | null)[] = [];
+    const client = new EbayClient({ ...options, marketplaceId: 'EBAY_CA', fetchImpl: async (input, init) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      apiMarketplaceIds.push(new Headers(init?.headers).get('X-EBAY-C-MARKETPLACE-ID'));
+      return apiMarketplaceIds.length === 1 ? new Response('', { status: 401 }) : ok({ itemSummaries: [] });
+    } });
+    await client.getItemByLegacyId('123');
+    expect(apiMarketplaceIds).toEqual(['EBAY_CA', 'EBAY_CA']);
+  });
+
+  it('defaults to EBAY_US with USD price bounds when no marketplace is configured (#286)', async () => {
+    let apiMarketplaceId: string | null = null;
+    let searchUrl = '';
+    const client = new EbayClient({ ...options, fetchImpl: async (input, init) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      apiMarketplaceId = new Headers(init?.headers).get('X-EBAY-C-MARKETPLACE-ID');
+      searchUrl = String(input);
+      return ok({ itemSummaries: [] });
+    } });
+    await client.searchItems('synthetic', { limit: 1, minPrice: 10 });
+    expect(client.marketplace).toEqual({ id: 'EBAY_US', currency: 'USD', country: 'US' });
+    expect(apiMarketplaceId).toBe('EBAY_US');
+    expect(new URL(searchUrl).searchParams.get('filter')).toBe('price:[10..],priceCurrency:USD');
+  });
+});
+
+describe('buildEndUserContextHeader (#287)', () => {
+  it('encodes the documented CA contextualLocation value exactly', () => {
+    expect(buildEndUserContextHeader({ country: 'CA', postalCode: 'T2P1G9' })).toBe('contextualLocation=country%3DCA%2Czip%3DT2P1G9');
+  });
+  it('omits the value when no postal code is configured: eBay requires country plus zip where the country uses one', () => {
+    expect(buildEndUserContextHeader({ country: 'US' })).toBeUndefined();
+  });
+  it('returns undefined without a destination so the header is omitted', () => {
+    expect(buildEndUserContextHeader(undefined)).toBeUndefined();
+  });
+});
+
+describe('validateEbayDeliveryDestination (#287)', () => {
+  it('accepts a valid country with and without a well-formed postal code', () => {
+    expect(validateEbayDeliveryDestination({ country: 'CA' })).toEqual({ country: 'CA' });
+    expect(validateEbayDeliveryDestination({ country: 'US', postalCode: '19406' })).toEqual({ country: 'US', postalCode: '19406' });
+  });
+  it('canonicalizes a formatted postal code to the compact form eBay documents', () => {
+    expect(validateEbayDeliveryDestination({ country: 'CA', postalCode: 'T2P 1G9' })).toEqual({ country: 'CA', postalCode: 'T2P1G9' });
+    expect(validateEbayDeliveryDestination({ country: 'CA', postalCode: 't2p-1g9' })).toEqual({ country: 'CA', postalCode: 'T2P1G9' });
+  });
+  // The failure text must stay static: the postal code is PII and never reaches a message.
+  const rejections: Array<[string, EbayDeliveryDestination, string]> = [
+    ['an empty country', { country: '' }, ''],
+    ['a lowercase country', { country: 'ca' }, 'ca'],
+    ['a three-letter country', { country: 'USA' }, 'USA'],
+    ['a wrong-case country', { country: 'Ca' }, 'Ca'],
+    ['a postal code without a country', { country: undefined as unknown as string, postalCode: 'T2P1G9' }, 'T2P1G9'],
+    ['a postal code with a newline', { country: 'CA', postalCode: 'T2P\nG9' }, 'T2P\nG9'],
+    ['a postal code with a carriage return', { country: 'CA', postalCode: 'T2P\rG9' }, 'T2P\rG9'],
+    ['a postal code with =', { country: 'CA', postalCode: 'T2P=G9' }, 'T2P=G9'],
+    ['a postal code with &', { country: 'CA', postalCode: 'T2P&G9' }, 'T2P&G9'],
+    ['a postal code with a parenthesis', { country: 'CA', postalCode: 'T2P(G9)' }, 'T2P(G9)'],
+    // A pasted encoded form must never reach the wire: `+` is the percent-encoding of a space.
+    ['a postal code with +', { country: 'CA', postalCode: 'T2P+G9' }, 'T2P+G9'],
+    ['a postal code longer than 16 characters', { country: 'CA', postalCode: 'ABCDEFGHIJKLMNOPQ' }, 'ABCDEFGHIJKLMNOPQ'],
+    ['a postal code with a leading space', { country: 'CA', postalCode: ' T2P1G9' }, 'T2P1G9'],
+    ['an empty postal code', { country: 'CA', postalCode: '' }, '']
+  ];
+  it.each(rejections)('rejects %s with a TypeError that never carries the value (#287)', (_label, destination, secret) => {
+    let thrown: unknown;
+    try { validateEbayDeliveryDestination(destination); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(TypeError);
+    if (secret) expect((thrown as TypeError).message).not.toContain(secret);
+  });
+});
+
+describe('EbayClient destination context (#287)', () => {
+  const CA_CONTEXT = 'contextualLocation=country%3DCA%2Czip%3DT2P1G9';
+  const recorder = (destination?: EbayDeliveryDestination) => {
+    const requests: Array<{ url: string; headers: Headers }> = [];
+    const client = new EbayClient({ ...options, destination, fetchImpl: async (input, init) => {
+      const url = String(input);
+      requests.push({ url, headers: new Headers(init?.headers) });
+      return url.includes('/oauth2/token') ? ok({ access_token: 'synthetic', expires_in: 3600 }) : ok({ itemSummaries: [] });
+    } });
+    const api = () => requests.filter((entry) => !entry.url.includes('/oauth2/token'));
+    return { client, requests, api };
+  };
+
+  it('sends the end-user context header and delivery filters on search', async () => {
+    const { client, api } = recorder({ country: 'CA', postalCode: 'T2P1G9' });
+    await client.searchItems('synthetic', { limit: 2 });
+    const [request] = api();
+    expect(request?.headers.get('X-EBAY-C-ENDUSERCTX')).toBe(CA_CONTEXT);
+    const filter = new URL(request!.url).searchParams.get('filter');
+    expect(filter).toContain('deliveryCountry:CA');
+    expect(filter).toContain('deliveryPostalCode:T2P1G9');
+  });
+
+  it('canonicalizes a formatted configured postal code before it reaches the wire', async () => {
+    const { client, api } = recorder({ country: 'CA', postalCode: 't2p 1g-9' });
+    await client.searchItems('synthetic', { limit: 1 });
+    const [request] = api();
+    expect(request?.headers.get('X-EBAY-C-ENDUSERCTX')).toBe(CA_CONTEXT);
+    // Raw URL assertion: a separator surviving to the wire would show as `+` or `%20`, which no
+    // documented eBay example carries.
+    expect(request!.url).toContain('deliveryPostalCode%3AT2P1G9');
+  });
+
+  it('sends the context header on item fetch without delivery filters', async () => {
+    const { client, api } = recorder({ country: 'CA', postalCode: 'T2P1G9' });
+    await client.getItemByLegacyId('123');
+    const [request] = api();
+    expect(request?.headers.get('X-EBAY-C-ENDUSERCTX')).toBe(CA_CONTEXT);
+    // Delivery filters are a search narrowing only; an id fetch must address the exact item.
+    expect(request!.url).not.toContain('deliveryCountry');
+  });
+
+  it('keeps the destination context off the token POST', async () => {
+    const { client, requests } = recorder({ country: 'CA', postalCode: 'T2P1G9' });
+    await client.searchItems('synthetic', { limit: 1 });
+    const tokenRequest = requests.find((entry) => entry.url.includes('/oauth2/token'));
+    expect(tokenRequest).toBeDefined();
+    expect(tokenRequest!.headers.get('X-EBAY-C-ENDUSERCTX')).toBeNull();
+  });
+
+  it('sends no context header and no delivery filters when no destination is configured', async () => {
+    const { client, api } = recorder();
+    await client.searchItems('synthetic', { limit: 1 });
+    const [request] = api();
+    expect(request?.headers.has('X-EBAY-C-ENDUSERCTX')).toBe(false);
+    expect(request!.url).not.toContain('deliveryCountry');
+  });
+
+  it('applies the country delivery filter but sends no incomplete context header for a country-only destination', async () => {
+    const { client, api } = recorder({ country: 'CA' });
+    await client.searchItems('synthetic', { limit: 1 });
+    const [request] = api();
+    expect(request?.headers.has('X-EBAY-C-ENDUSERCTX')).toBe(false);
+    expect(new URL(request!.url).searchParams.get('filter')).toContain('deliveryCountry:CA');
+  });
+
+  it('combines price and delivery into one comma-joined filter', async () => {
+    const { client, api } = recorder({ country: 'CA', postalCode: 'T2P1G9' });
+    await client.searchItems('synthetic', { limit: 1, minPrice: 5, maxPrice: 100 });
+    const [request] = api();
+    const filters = new URL(request!.url).searchParams.getAll('filter');
+    // eBay takes every browse constraint in one filter expression; a second one would overwrite.
+    expect(filters).toHaveLength(1);
+    expect(filters[0]).toBe('price:[5..100],priceCurrency:USD,deliveryCountry:CA,deliveryPostalCode:T2P1G9');
+  });
+
+  // Acceptance case from #287: the provider rejects the destination filters (documented 400 on an
+  // invalid deliveryPostalCode/deliveryCountry combination). The rejection stays typed and PII-free.
+  it('surfaces a provider rejection of a destination-filtered search without the postal code', async () => {
+    const postalCode = 'T2P1G9';
+    const client = new EbayClient({ ...options, destination: { country: 'CA', postalCode }, fetchImpl: async (input) => {
+      if (String(input).includes('/oauth2/token')) return ok({ access_token: 'synthetic', expires_in: 3600 });
+      return new Response('{"error":"INVALID_INPUT","message":"synthetic filter rejection"}', { status: 400 });
+    } });
+    let thrown: unknown;
+    try { await client.searchItems('synthetic', { limit: 1 }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(EbayHttpError);
+    expect((thrown as EbayHttpError).status).toBe(400);
+    expect((thrown as Error).message).not.toContain(postalCode);
+  });
+
+  it('exposes destinationRequested only as a boolean', () => {
+    expect(new EbayClient({ ...options, destination: { country: 'CA' } }).destinationRequested).toBe(true);
+    expect(new EbayClient(options).destinationRequested).toBe(false);
+  });
+
+  it('refuses an invalid destination at construction without leaking the postal code', () => {
+    const postalCode = 'T2P\rG9';
+    let thrown: unknown;
+    try { new EbayClient({ ...options, destination: { country: 'CA', postalCode } }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect((thrown as TypeError).message).not.toContain(postalCode);
+  });
+});
+
+describe('EbayClient destination echo confirmation (#287)', () => {
+  it('confirms only when the echo carries the configured country and postal code', () => {
+    const client = new EbayClient({ ...options, destination: { country: 'CA', postalCode: 'T2P1G9' }, fetchImpl: async () => ok({}) });
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P1G9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 't2p 1g9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P-1G9' })).toBe(true);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'US', postalCode: 'T2P1G9' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'V6B1A1' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ country: 'CA' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed({ postalCode: 'T2P1G9' })).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed(undefined)).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed(null)).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed('T2P1G9')).toBe(false);
+    expect(client.isEstimatedDestinationConfirmed([])).toBe(false);
+  });
+
+  it('confirms nothing when no compliant context could have been sent', () => {
+    const countryOnly = new EbayClient({ ...options, destination: { country: 'CA' }, fetchImpl: async () => ok({}) });
+    expect(countryOnly.isEstimatedDestinationConfirmed({ country: 'CA' })).toBe(false);
+    const none = new EbayClient({ ...options, fetchImpl: async () => ok({}) });
+    expect(none.isEstimatedDestinationConfirmed({ country: 'CA', postalCode: 'T2P1G9' })).toBe(false);
   });
 });

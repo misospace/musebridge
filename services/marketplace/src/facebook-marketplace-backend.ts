@@ -67,6 +67,10 @@ export interface FacebookMarketplaceBackendOptions {
 
 export class FacebookMarketplaceBackend implements MarketplaceBackend {
   readonly name = 'facebook';
+  // Search cards carry an explicit posting time only when they render a `time[datetime]` (relative
+  // labels stay unconverted) and a price only when every price token agrees, so those two dimensions
+  // are provable over the observed window. Cards never observe a condition row or a delivery fact.
+  readonly searchFilterSupport = ['max_age_days', 'sort'] as const;
   private readonly browser: BrowserSessionManager;
   private readonly probe: FacebookSessionProbe;
   private readonly login: FacebookCredentialLogin | undefined;

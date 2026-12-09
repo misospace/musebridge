@@ -5,8 +5,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { FixtureBackend, type ConversationBackend, type EventsBackend, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import { FixtureEventsBackend, FixtureShoppingBackend, FixtureThreadsBackend } from './fixtures.js';
-import { EbayClient } from './ebay.js';
+import { EbayClient, validateEbayDeliveryDestination, type EbayDeliveryDestination } from './ebay.js';
 import { EbayShoppingBackend } from './ebay-backend.js';
+import { ebayMarketplace, isEbayMarketplaceId, parseEbayMarketplaceId, type EbayMarketplaceId } from './ebay-market.js';
 import { TicketmasterClient } from './ticketmaster.js';
 import { TicketmasterEventsBackend } from './ticketmaster-backend.js';
 import { ThreadsClient } from './threads.js';
@@ -51,6 +52,17 @@ export interface ServiceOptions {
   backendKind?: 'fixture' | 'facebook';
   shoppingBackendKind?: 'fixture' | 'ebay';
   shopping?: ShoppingBackend;
+  /**
+   * Optional operator-configured eBay buyer destination (#287), deployment-scoped. The
+   * `EBAY_DELIVERY_COUNTRY` (ISO 3166-1 alpha-2) and `EBAY_DELIVERY_POSTAL_CODE` environment
+   * variables are the environment form; these seams are the test/injection form. They are sent
+   * only to eBay's Browse API and are never logged, echoed in status/tool output, or inferred from
+   * a listing or memory. Absent (the default) preserves the prior origin-side behavior.
+   */
+  ebayDeliveryCountry?: string;
+  ebayDeliveryPostalCode?: string;
+  /** Deployment-scoped eBay Browse marketplace (#286); environment form `EBAY_MARKETPLACE_ID`. Defaults to EBAY_US/USD. */
+  ebayMarketplaceId?: EbayMarketplaceId;
   eventsBackendKind?: 'fixture' | 'ticketmaster';
   events?: EventsBackend;
   threadsBackendKind?: 'fixture' | 'threads';
@@ -169,10 +181,19 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   if (options.shopping !== undefined && options.shoppingBackendKind !== undefined) {
     throw new TypeError('shopping and shoppingBackendKind cannot both select a backend');
   }
+  // The marketplace is resolved even when a host injects the backend, so an invalid
+  // EBAY_MARKETPLACE_ID fails startup the same way regardless of assembly path (#286).
+  // The seam carries no runtime type, so it is allowlist-checked before use as well.
+  if (options.ebayMarketplaceId !== undefined && !isEbayMarketplaceId(options.ebayMarketplaceId)) {
+    throw new RangeError('ebayMarketplaceId must be one of: EBAY_US, EBAY_CA');
+  }
+  const ebayMarketplaceId = options.ebayMarketplaceId ?? parseEbayMarketplaceId(process.env.EBAY_MARKETPLACE_ID);
   const shopping = options.shopping ?? (shoppingBackendKind === 'ebay'
     ? new EbayShoppingBackend(new EbayClient({
       clientId: requiredEnv('EBAY_CLIENT_ID'),
-      clientSecret: requiredEnv('EBAY_CLIENT_SECRET')
+      clientSecret: requiredEnv('EBAY_CLIENT_SECRET'),
+      destination: resolveEbayDestination(options),
+      marketplaceId: ebayMarketplaceId
     }))
     : new FixtureShoppingBackend());
   const eventsBackendKind = options.eventsBackendKind ?? parseEventsBackendKind(process.env.EVENTS_BACKEND);
@@ -554,6 +575,9 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
         metaConversations,
         messengerTransport,
         shopping,
+        ...(shoppingBackendKind === 'ebay' && options.shopping === undefined
+          ? { shoppingMarketplaceCurrency: ebayMarketplace(ebayMarketplaceId).currency }
+          : {}),
         events,
         threads,
         authorizer,
@@ -664,6 +688,30 @@ export function parseShoppingBackendKind(value: string | undefined): 'fixture' |
   if (value === undefined || value === 'fixture') return 'fixture';
   if (value === 'ebay') return 'ebay';
   throw new RangeError('SHOPPING_BACKEND must be either "fixture" or "ebay"');
+}
+
+// Resolve the optional eBay buyer destination (#287) from seams or environment; a blank seam
+// falls back to the environment instead of masking it. A postal code
+// without a country is refused (eBay's deliveryPostalCode filter requires deliveryCountry), and any
+// value that fails the shared grammar fails at startup. Error text names only the variable, never
+// the address material, so a misconfiguration cannot leak a postal code into logs.
+export function resolveEbayDestination(
+  options: Pick<ServiceOptions, 'ebayDeliveryCountry' | 'ebayDeliveryPostalCode'>,
+  env: NodeJS.ProcessEnv = process.env
+): EbayDeliveryDestination | undefined {
+  const country = options.ebayDeliveryCountry?.trim() || env.EBAY_DELIVERY_COUNTRY?.trim() || undefined;
+  const postalCode = options.ebayDeliveryPostalCode?.trim() || env.EBAY_DELIVERY_POSTAL_CODE?.trim() || undefined;
+  if (country === undefined) {
+    if (postalCode !== undefined) {
+      throw new RangeError('EBAY_DELIVERY_POSTAL_CODE requires EBAY_DELIVERY_COUNTRY (a two-letter ISO 3166-1 alpha-2 code)');
+    }
+    return undefined;
+  }
+  try {
+    return validateEbayDeliveryDestination(postalCode === undefined ? { country } : { country, postalCode });
+  } catch {
+    throw new RangeError('EBAY_DELIVERY_COUNTRY must be a two-letter ISO 3166-1 alpha-2 code and EBAY_DELIVERY_POSTAL_CODE a 1-16 character postal code');
+  }
 }
 
 export function parseEventsBackendKind(value: string | undefined): 'fixture' | 'ticketmaster' {

@@ -24,6 +24,7 @@ import {
   encodeOwnListingsCursor,
   searchInputSchema,
   sellerInfoInputSchema,
+  type MarketplaceSearchFilterField,
   type Seller,
   type SellerReputation,
   type ConsumerSearchCoverage,
@@ -49,9 +50,11 @@ import {
   type ThreadSendInput,
   type ThreadBackfillInput,
   type ThreadsPost,
+  type ThreadsProfile,
   type ThreadsReply
 } from './domain.js';
 import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OWN_LISTINGS, FIXTURE_OWN_LISTINGS_ACCOUNT, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
+import { listingMatchesSearchFilters, sortListingsForSearchOrder } from './marketplace-search-filters.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
 
 // Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
@@ -104,6 +107,10 @@ export interface MarketplaceSearchPage {
 
 export interface MarketplaceBackend {
   readonly name: string;
+  // Which search-filter dimensions this backend's observation path can prove (#280). Dispatch
+  // enforces only declared dimensions over the returned window and reports the rest as unapplied;
+  // an undeclared dimension never silently drops the backend's own listings.
+  readonly searchFilterSupport?: readonly MarketplaceSearchFilterField[];
   // A backend returns the coverage-carrying page, or, if it predates the #277 page contract, a bare
   // listing array. A bare array reports no coverage: the tool omits `coverage` rather than
   // fabricating a scope, count, or exhaustion claim the host backend cannot substantiate.
@@ -240,6 +247,10 @@ export interface ThreadsBackend {
   listOwnPosts(input: ReturnType<typeof threadsPostsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsPostPage> | ThreadsPostPage;
   listReplies(input: ReturnType<typeof threadsRepliesListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsReplyPage | null> | ThreadsReplyPage | null;
   listMentions(input: ReturnType<typeof threadsMentionsListInputSchema.parse>, signal: AbortSignal): Promise<ThreadsMentionPage> | ThreadsMentionPage;
+  // Own-account profile read (#283). Optional like the other per-capability gates: a backend
+  // without a validated profile read simply does not advertise the tool. Never takes a
+  // caller-selected id — the account is whichever one the backend is configured for.
+  getOwnProfile?(signal: AbortSignal): Promise<ThreadsProfile | null> | ThreadsProfile | null;
 }
 
 // The experimental `mautrix-meta` Messenger transport (#195). Deliberately a *separate*
@@ -310,6 +321,9 @@ export function renderDeliveredMessage(input: ThreadSendInput): string {
 
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
+  // The synthetic catalog holds condition and posting time for its entries by construction, so the
+  // fixture is the reference implementation for those dimensions. It models no delivery fact at all.
+  readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
 
@@ -339,10 +353,22 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       return matchesMin && matchesMax;
     });
 
+    // The fixture holds its whole synthetic set, so a requested filter is enforced before the limit
+    // slice and the window holds the best-matching entries rather than whatever the catalog order
+    // happened to surface first. Dispatch re-applies the same rule and owns the reported scope.
+    const now = new Date();
+    const requestedFilters = input.filters;
+    const filtered = requestedFilters === undefined
+      ? matching
+      : matching.filter((listing) => listingMatchesSearchFilters(listing, requestedFilters, now));
+    const ordered = input.filters?.sort === undefined
+      ? filtered
+      : sortListingsForSearchOrder(input.filters.sort, filtered);
+
     // `completeness` keeps the public rule: any non-empty window is `unknown` — holding the set in
     // full is not the provider signal the contract requires — and only a window that observed zero
     // cards, the fixture's recognized no-results equivalent, claims `provider_confirmed`.
-    const listings = matching.slice(0, input.limit);
+    const listings = ordered.slice(0, input.limit);
     const truncated = observed.length > listings.length;
     return {
       listings,

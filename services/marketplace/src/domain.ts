@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.16.0';
+export const SCHEMA_VERSION = '1.20.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -40,7 +40,15 @@ export const PROVIDER_ERROR_CODES = [
 
 export const backendNameSchema = z.string().min(1).max(MAX_BACKEND_NAME_LENGTH).regex(/\S/);
 
-const httpUrlSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' }).refine((value) => {
+// The wire-URL shape every URL-bearing field shares: bounded length, parseable as an absolute
+// URL, HTTP(S)-scheme-looking, no userinfo admitted by the syntax check itself. Each schema
+// layers its own policy refinement (transport, host allowlist) on top of this one chain, so
+// the shared checks cannot drift apart between fields.
+const wireHttpUrlSchema = (maxLength: number) => z.string().max(maxLength).url()
+  .regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/)
+  .meta({ format: 'uri' });
+
+const httpUrlSchema = wireHttpUrlSchema(2048).refine((value) => {
   try {
     const url = new URL(value);
     return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
@@ -48,6 +56,21 @@ const httpUrlSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\
     return false;
   }
 }, 'Must be an HTTP(S) URL');
+
+// Fetch-by-reference inputs all carry the same contract: a provider item id or the item's
+// provider URL, exactly one of the two, never both and never neither. The id grammar differs
+// per provider surface; the surrounding shape and its arity rule are stated once here.
+const fetchByReferenceInput = (idSchema: z.ZodString) => z.object({
+  id: idSchema.optional(),
+  url: httpUrlSchema.optional()
+}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
+  message: 'Provide exactly one of id or url'
+});
+
+// The provider-item-id grammar shared by the surfaces whose ids are plain opaque tokens
+// (Facebook listing, Ticketmaster event, seller lookup). eBay's fetch grammar is its own
+// because Browse also issues RESTful `v1|...|...` ids.
+const providerItemIdSchema = z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
 const isoDateTimeSchema = z.string().datetime({ offset: true });
 
@@ -151,6 +174,21 @@ export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unk
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
 const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
+// Shipping-estimate provenance (#287), additive in schema 1.18.0; per-value semantics live in
+// README and docs/provider-architecture.md. Invariants: `shipping_cost` is never a guaranteed landed
+// total; `provider_confirmed` requires the selected option's usable CALCULATED figure AND its own
+// matching `shipToLocationUsedForEstimate` echo (CALCULATED alone names only the cost type); and
+// this disclosure never carries the configured or echoed country or postal code.
+export const shippingEstimateProvenanceSchema = z.enum(['none', 'requested_unverified', 'provider_confirmed']);
+export const shippingServiceCountSchema = z.enum(['none', 'single', 'ambiguous']);
+
+export const shippingEvidenceSchema = z.object({
+  destination: shippingEstimateProvenanceSchema,
+  service: shippingServiceCountSchema
+}).strict();
+
+export type ShippingEvidence = z.infer<typeof shippingEvidenceSchema>;
+
 export const productOfferSchema = z.object({
   provider: z.literal('ebay'),
   id: listingIdSchema,
@@ -163,6 +201,9 @@ export const productOfferSchema = z.object({
   availability: productAvailabilitySchema,
   shipping_cost: z.number().finite().nonnegative().nullable(),
   shipping_currency: currencyCodeSchema.nullable(),
+  // Optional and additive: a backend that predates destination-aware shipping omits it rather than
+  // failing output validation, and the eBay backend always emits it so every estimate is classified.
+  shipping_evidence: shippingEvidenceSchema.optional(),
   location: z.string().max(MAX_LOCATION_LENGTH).nullable(),
   seller: sellerSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
@@ -182,34 +223,49 @@ export const shoppingSearchInputSchema = z.object({
   return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price;
 }, { message: 'min_price must be less than or equal to max_price', path: ['max_price'] });
 
-export const shoppingFetchInputSchema = z.object({
+export const shoppingFetchInputSchema = fetchByReferenceInput(
   // A legacy item id, or eBay's RESTful item id (v1|legacy|variation) exactly as Browse
   // search returns it — the only form that addresses a specific variation.
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^(?:v1\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}|[A-Za-z0-9][A-Za-z0-9._-]*)$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+  z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^(?:v1\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}\|[A-Za-z0-9][A-Za-z0-9._-]{0,60}|[A-Za-z0-9][A-Za-z0-9._-]*)$/)
+);
 
 export type ShoppingSearchInput = z.infer<typeof shoppingSearchInputSchema>;
 export type ShoppingFetchInput = z.infer<typeof shoppingFetchInputSchema>;
+
+// Evidence-backed search filters (#280). A filter dimension is enforced only where the configured
+// backend structurally observes the underlying fact; the result report names what was applied to the
+// observed window instead of implying provider-side filtering or provider-wide ranking. The condition
+// vocabulary is #276 without 'unknown': a demanded filter value must be one a listing can be proven
+// to hold. `max_age_days` is measured against `posted_at` only, so a listing without an observed
+// posting time never satisfies it. `delivery` has no structured observation on any Phase 1 backend,
+// so it is always reported unapplied rather than inferred from seller prose.
+export const FILTERABLE_LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fair', 'used', 'refurbished'] as const;
+export const MARKETPLACE_DELIVERY_MODES = ['pickup', 'shipping', 'either'] as const;
+export const MARKETPLACE_SORT_ORDERS = ['relevance', 'newest', 'price_asc', 'price_desc'] as const;
+export const MARKETPLACE_SEARCH_FILTER_FIELDS = ['conditions', 'max_age_days', 'delivery', 'sort'] as const;
+export type MarketplaceSearchFilterField = typeof MARKETPLACE_SEARCH_FILTER_FIELDS[number];
+export type MarketplaceSortOrder = typeof MARKETPLACE_SORT_ORDERS[number];
+
+export const marketplaceSearchFiltersSchema = z.object({
+  conditions: z.array(z.enum(FILTERABLE_LISTING_CONDITIONS)).min(1).max(FILTERABLE_LISTING_CONDITIONS.length).optional(),
+  max_age_days: z.number().int().min(1).max(3650).optional(),
+  delivery: z.enum(MARKETPLACE_DELIVERY_MODES).optional(),
+  sort: z.enum(MARKETPLACE_SORT_ORDERS).optional()
+}).strict();
+export type MarketplaceSearchFilters = z.infer<typeof marketplaceSearchFiltersSchema>;
 
 export const searchInputSchema = z.object({
   query: z.string().trim().min(1).max(MAX_QUERY_LENGTH).regex(/\S/),
   location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/),
   min_price: z.number().finite().nonnegative().optional(),
   max_price: z.number().finite().nonnegative().optional(),
+  filters: marketplaceSearchFiltersSchema.optional(),
   limit: z.number().int().min(1).max(20).default(5)
 }).strict().refine((input) => {
   return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price;
 }, { message: 'min_price must be less than or equal to max_price', path: ['max_price'] });
 
-export const fetchInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+export const fetchInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export const statusInputSchema = z.object({}).strict();
 
@@ -313,11 +369,25 @@ export const marketplaceSearchCoverageSchema = z.object({
 
 export type MarketplaceSearchCoverage = z.infer<typeof marketplaceSearchCoverageSchema>;
 
+// Filter enforcement report (#280, additive in schema 1.19.0). Presence mirrors the request: a
+// caller that asked for `filters` gets back which requested dimensions were enforced against the
+// observed window and which this backend cannot observe at all. An unapplied dimension is reported,
+// never silently ignored, and never quietly downgraded to a weaker filter. `scope` restates that a
+// local filter or sort covers the observed window only, not the whole-market search or the
+// provider's own ranking.
+export const marketplaceSearchFilterReportSchema = z.object({
+  scope: z.literal('observed_window'),
+  applied: z.array(z.enum(MARKETPLACE_SEARCH_FILTER_FIELDS)).max(MARKETPLACE_SEARCH_FILTER_FIELDS.length),
+  unapplied: z.array(z.enum(MARKETPLACE_SEARCH_FILTER_FIELDS)).max(MARKETPLACE_SEARCH_FILTER_FIELDS.length)
+}).strict();
+export type MarketplaceSearchFilterReport = z.infer<typeof marketplaceSearchFilterReportSchema>;
+
 export const searchSuccessSchema = z.object({
   ok: z.literal(true),
   backend: backendNameSchema,
   listings: z.array(listingSchema).max(20),
-  coverage: marketplaceSearchCoverageSchema.optional()
+  coverage: marketplaceSearchCoverageSchema.optional(),
+  filters: marketplaceSearchFilterReportSchema.optional()
 }).strict();
 
 export const fetchSuccessSchema = z.object({
@@ -345,7 +415,9 @@ export const surfaceSessionSchema = z.object({
 export const capabilitySchema = z.object({
   surface: z.enum(['marketplace', 'shopping', 'messenger', 'messenger_meta', 'events', 'social']),
   provider: z.enum(['facebook', 'ebay', 'ticketmaster', 'threads']),
-  backend: backendNameSchema.nullable()
+  backend: backendNameSchema.nullable(),
+  // The deployment's configured Browse marketplace currency (#286); only the shopping row carries it.
+  currency: currencyCodeSchema.optional()
 }).strict();
 
 export const statusSuccessSchema = z.object({
@@ -457,10 +529,7 @@ export const eventsSearchInputSchema = z.object({
   .refine((input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date, { message: 'start_date must be on or before end_date', path: ['end_date'] })
   .refine((input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH, { message: 'Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000', path: ['page'] });
 
-export const eventsFetchInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, { message: 'Provide exactly one of id or url' });
+export const eventsFetchInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export type EventsSearchInput = z.infer<typeof eventsSearchInputSchema>;
 export type EventsSearchCoverage = z.infer<typeof eventsSearchCoverageSchema>;
@@ -477,9 +546,9 @@ export const eventsFetchOutputSchema = z.union([eventsFetchSuccessSchema, runtim
 // Cross-site Threads (Meta) social contract. Read-only sibling of `productOffer` and
 // `eventAvailability`: facts only, mirroring the documented endpoints
 // (`GET /{threads-user-id}/threads`, `GET /{media-id}/replies`,
-// `GET /{threads-user-id}/mentions`). Own posts, reply trees for verified media ids, and
-// own mentions (#189) — no DMs, no saved items, no keyword search,
-// no external profile discovery, no publishing (#84/#46).
+// `GET /{threads-user-id}/mentions`, `GET /{threads-user-id}`). Own posts, reply trees for
+// verified media ids, own mentions (#189), and the configured account's own profile (#283) —
+// no DMs, no saved items, no keyword search, no external profile discovery, no publishing (#84/#46).
 //
 // `media_type` maps the API's documented enum one-to-one and falls through to `UNKNOWN`
 // for anything else. Counts (`reply_count`, `like_count`) stay `null` when the API
@@ -507,10 +576,10 @@ const threadsDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYY
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }, 'Must be a valid calendar date');
 
-const threadsMediaUrlSchema = z.string().max(MAX_THREADS_MEDIA_URL_LENGTH).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' })
+const threadsMediaUrlSchema = wireHttpUrlSchema(MAX_THREADS_MEDIA_URL_LENGTH)
   .refine(isOfficialThreadsMediaUrl, 'Must be an https URL on threads.net, threads.com, or an official Meta media CDN host');
 
-const threadsPermalinkSchema = z.string().max(2048).url().regex(/^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s/@]+(?:[/?#][^\s]*)?$/).meta({ format: 'uri' }).refine((value) => {
+const threadsPermalinkSchema = wireHttpUrlSchema(2048).refine((value) => {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:') return false;
@@ -661,6 +730,43 @@ export const threadsMentionsListSuccessSchema = z.object({
 export const threadsMentionsListOutputSchema = z.union([threadsMentionsListSuccessSchema, runtimeFailureSchema]);
 
 export type ThreadsMentionsListInput = z.infer<typeof threadsMentionsListInputSchema>;
+
+// Own-account profile (#283): `GET /{threads-user-id}?fields=id,username,name,
+// threads_profile_picture_url,threads_biography,is_verified` over the existing `threads_basic`
+// scope. The endpoint can only serve the token's own app-scoped account, and the connector keeps
+// it that way: the input takes no arguments, so no caller can select another account's id or
+// username, and the live mapper refuses a response whose `id` is not the configured user id.
+// `id` and `username` are the stable account anchor; `display_name`, `biography`, and
+// `is_verified` are optional provider metadata — a field the provider did not return (or sent in
+// an unreadable shape, including text past its length bound) is `null` (unknown), never invented
+// and never truncated. The live mapper calls the exported bounds directly so schema and mapper
+// cannot drift on what "unreadable" means. `profile_picture_url` is a display artifact like post
+// media: it passes only the media-URL allowlist over HTTPS and is dropped to `null` when the
+// provider returns a URL outside it — never rewritten, never substituted.
+export const MAX_THREADS_PROFILE_NAME_LENGTH = 200;
+export const MAX_THREADS_BIOGRAPHY_LENGTH = 2000;
+
+export const threadsProfileSchema = z.object({
+  provider: z.literal('threads'),
+  id: z.string().min(1).max(64),
+  username: z.string().min(1).max(64),
+  display_name: z.string().min(1).max(MAX_THREADS_PROFILE_NAME_LENGTH).nullable(),
+  biography: z.string().min(1).max(MAX_THREADS_BIOGRAPHY_LENGTH).nullable(),
+  profile_picture_url: threadsMediaUrlSchema.nullable(),
+  is_verified: z.boolean().nullable()
+}).strict();
+
+export type ThreadsProfile = z.infer<typeof threadsProfileSchema>;
+
+export const threadsProfileGetInputSchema = z.object({}).strict();
+
+export const threadsProfileGetSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  profile: threadsProfileSchema
+}).strict();
+
+export const threadsProfileGetOutputSchema = z.union([threadsProfileGetSuccessSchema, runtimeFailureSchema]);
 
 export const statusOutputSchema = statusSuccessSchema;
 export const threadsListOutputSchema = z.union([
@@ -998,12 +1104,7 @@ export const sellerReputationSchema = z.object({
 
 export type SellerReputation = z.infer<typeof sellerReputationSchema>;
 
-export const sellerInfoInputSchema = z.object({
-  id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
-  url: httpUrlSchema.optional()
-}).strict().refine((input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1, {
-  message: 'Provide exactly one of id or url'
-});
+export const sellerInfoInputSchema = fetchByReferenceInput(providerItemIdSchema);
 
 export type SellerInfoInput = z.infer<typeof sellerInfoInputSchema>;
 
