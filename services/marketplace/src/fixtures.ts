@@ -183,7 +183,8 @@ const FIXTURE_EVENT_REGIONS = new Map<string, { state?: string; country?: string
   ['synth-event-003', { state: 'NJ', country: 'US' }],
   ['synth-event-004', { state: 'OR', country: 'US' }],
   ['synth-event-005', { state: 'IL', country: 'US' }],
-  ['synth-event-006', { country: 'GB' }]
+  ['synth-event-006', { country: 'GB' }],
+  ['synth-event-007', { country: 'DE' }]
 ]);
 
 // Undated (TBD/TBA) rows sort last in either direction; starts_at is schema-validated ISO with an offset.
