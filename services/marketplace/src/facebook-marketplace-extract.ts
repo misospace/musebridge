@@ -513,7 +513,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   const isRendered = (element: Element): boolean => {
     for (let current: Element | null = element; current; current = current.parentElement) {
       const style = getComputedStyle(current);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
     }
     return true;
   };
