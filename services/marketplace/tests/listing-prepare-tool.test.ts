@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema } from '@model
 import type { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { DenyAllAuthorizer, subjectDigest } from '../src/authorization.js';
 import { FixtureBackend, type MarketplaceBackend } from '../src/backend.js';
-import { isSellerImageUrl, listingPrepareSuccessSchema } from '../src/domain.js';
+import { isIso4217Currency, isSellerImageUrl, listingPrepareSuccessSchema } from '../src/domain.js';
 import { registerMarketplaceTools, type MarketplaceToolOptions } from '../src/tools.js';
 
 const TOOL = 'marketplace_listing_prepare';
@@ -122,6 +122,9 @@ describe('marketplace_listing_prepare input validation', () => {
       { ...minimalArgs(), currency: 'US' },
       { ...minimalArgs(), currency: 'USDD' },
       { ...minimalArgs(), currency: '12A' },
+      { ...minimalArgs(), currency: 'ABC' },
+      { ...minimalArgs(), currency: 'XTS' },
+      { ...minimalArgs(), currency: 'XXX' },
       { ...minimalArgs(), price: -1 },
       { ...minimalArgs(), location: '' },
       { ...minimalArgs(), description: 'x'.repeat(281) },
@@ -155,6 +158,26 @@ describe('marketplace_listing_prepare input validation', () => {
     expect(isSellerImageUrl('https://cdninstagram.com/a.jpg')).toBe(true);
     expect(isSellerImageUrl('https://FBcdn.NET/a.jpg')).toBe(true);
     expect(isSellerImageUrl(undefined)).toBe(false);
+  });
+
+  // A prospective currency is what a later approved publish (#223) authorizes, so a well-formed but
+  // unsupported code stays rejected rather than canonicalized into the digest-bound payload (#222).
+  it('refuses an ISO-4217-shaped but unsupported currency, while accepting supported codes case-insensitively', async () => {
+    for (const currency of ['ABC', 'XYZ', 'ZZZ', 'XTS', 'XXX', 'AA']) {
+      await expect(callTool(TOOL, { ...minimalArgs(), currency })).rejects.toMatchObject({ code: ErrorCode.InvalidParams });
+    }
+    for (const [input, canonical] of [['eur', 'EUR'], ['Cad', 'CAD'], ['JPY', 'JPY']] as const) {
+      const output = await callTool(TOOL, { ...minimalArgs(), currency: input });
+      expect((output.canonical_listing as Record<string, unknown>).currency).toBe(canonical);
+    }
+
+    expect(isIso4217Currency('USD')).toBe(true);
+    expect(isIso4217Currency('EUR')).toBe(true);
+    expect(isIso4217Currency('usd')).toBe(false);
+    expect(isIso4217Currency('ABC')).toBe(false);
+    expect(isIso4217Currency('XTS')).toBe(false);
+    expect(isIso4217Currency('XXX')).toBe(false);
+    expect(isIso4217Currency(undefined)).toBe(false);
   });
 
   it('accepts a null price as a legit free-or-unknown draft', async () => {

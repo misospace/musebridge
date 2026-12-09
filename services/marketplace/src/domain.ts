@@ -1131,14 +1131,53 @@ export const OWN_LISTING_STATUSES = ['active', 'pending', 'sold', 'draft'] as co
 export const ownListingStatusSchema = z.enum(OWN_LISTING_STATUSES);
 export type OwnListingStatus = typeof OWN_LISTING_STATUSES[number];
 
+// The seller surface speaks real ISO 4217 currencies, not any three-letter token: `ABC` is
+// ISO-4217-shaped but carries no currency, so a prospective publish would digest and later authorize
+// a unit no provider can price — the #222 rule that unknown currency semantics stay explicit rather
+// than guessed. Kept as an explicit constant mirroring the ISO 4217 registry (ICU's
+// `Intl.supportedValuesOf('currency')`), so validation is deterministic and needs no runtime locale
+// data; it excludes pseudo/test codes (`XXX`, `XTS`) and a fabricated token. Validation only — a code
+// is never rewritten. Shared by the own-listings read and the prepare input + canonical payload so the
+// read, the submission, and the digest-bound draft cannot drift apart.
+const ISO_4217_CURRENCIES: ReadonlySet<string> = new Set([
+  'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD',
+  'AWG', 'AZN', 'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF',
+  'BMD', 'BND', 'BOB', 'BRL', 'BSD', 'BTN', 'BWP', 'BYN',
+  'BZD', 'CAD', 'CDF', 'CHF', 'CLP', 'CNY', 'COP', 'CRC',
+  'CUC', 'CUP', 'CVE', 'CZK', 'DJF', 'DKK', 'DOP', 'DZD',
+  'EGP', 'ERN', 'ETB', 'EUR', 'FJD', 'FKP', 'GBP', 'GEL',
+  'GHS', 'GIP', 'GMD', 'GNF', 'GTQ', 'GYD', 'HKD', 'HNL',
+  'HRK', 'HTG', 'HUF', 'IDR', 'ILS', 'INR', 'IQD', 'IRR',
+  'ISK', 'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF',
+  'KPW', 'KRW', 'KWD', 'KYD', 'KZT', 'LAK', 'LBP', 'LKR',
+  'LRD', 'LSL', 'LYD', 'MAD', 'MDL', 'MGA', 'MKD', 'MMK',
+  'MNT', 'MOP', 'MRU', 'MUR', 'MVR', 'MWK', 'MXN', 'MYR',
+  'MZN', 'NAD', 'NGN', 'NIO', 'NOK', 'NPR', 'NZD', 'OMR',
+  'PAB', 'PEN', 'PGK', 'PHP', 'PKR', 'PLN', 'PYG', 'QAR',
+  'RON', 'RSD', 'RUB', 'RWF', 'SAR', 'SBD', 'SCR', 'SDG',
+  'SEK', 'SGD', 'SHP', 'SLE', 'SLL', 'SOS', 'SRD', 'SSP',
+  'STN', 'SVC', 'SYP', 'SZL', 'THB', 'TJS', 'TMT', 'TND',
+  'TOP', 'TRY', 'TTD', 'TWD', 'TZS', 'UAH', 'UGX', 'USD',
+  'UYU', 'UZS', 'VES', 'VND', 'VUV', 'WST', 'XAF', 'XCD',
+  'XCG', 'XDR', 'XOF', 'XPF', 'XSU', 'YER', 'ZAR', 'ZMW',
+  'ZWG', 'ZWL'
+]);
+
+/** True for an exact, upper-case ISO 4217 code in the registry. Case is not folded here: the prepare
+ *  input canonicalizes a caller's lower-case entry to upper case before this is consulted. */
+export function isIso4217Currency(value: unknown): boolean {
+  return typeof value === 'string' && ISO_4217_CURRENCIES.has(value);
+}
+
 export const ownListingSchema = z.object({
   id: listingIdSchema,
   status: ownListingStatusSchema,
   title: z.string().min(1).max(256),
   price: z.number().finite().nonnegative().nullable(),
-  // Same upper-case 3-letter rule as the prepared listing, so an own-listing read and a prospective
-  // publish state the same unit for the same field.
-  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code'),
+  // Same currency registry as the prepared listing, so an own-listing read and a prospective publish
+  // state the same unit for the same field. The regex keeps the canonical upper-case shape in the
+  // public schema; the refine refuses a well-formed-but-unsupported code such as `ABC`.
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code'),
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   url: httpUrlSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
@@ -1273,7 +1312,9 @@ const sellerImageUrlSchema = z.string().max(MAX_SELLER_IMAGE_URL_LENGTH).url().r
 export const listingPrepareInputSchema = z.object({
   title: z.string().trim().min(1).max(256).regex(/\S/),
   price: z.number().finite().nonnegative().nullable(),
-  currency: z.string().trim().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter ISO 4217 code'),
+  // Case-insensitive entry (canonicalize upper-cases it), but the refined membership check refuses a
+  // well-formed-but-unsupported code so the digest-bound payload never guesses a currency (#222).
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter ISO 4217 code').refine((value) => isIso4217Currency(value.toUpperCase()), 'currency must be a supported ISO 4217 currency code'),
   location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/),
   description: z.string().trim().max(280).optional(),
   condition: listingConditionSchema.optional(),
@@ -1288,7 +1329,7 @@ export const preparedListingSchema = z.object({
   status: z.literal('draft'),
   title: z.string().min(1).max(256),
   price: z.number().finite().nonnegative().nullable(),
-  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code'),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code'),
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   description: z.string().max(280),
   condition: listingConditionSchema.optional(),

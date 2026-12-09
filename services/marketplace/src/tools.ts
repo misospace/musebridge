@@ -275,7 +275,7 @@ export const TOOLS = [
   },
   {
     name: 'marketplace_listing_prepare',
-    description: 'Validate and canonicalize a prospective marketplace listing entirely locally and return the canonical payload with its authorization digest. Makes no provider call and needs no approval, but grants no approval and never publishes or schedules anything: the result is always status draft, published false, scheduled false. Text is trimmed and whitespace-collapsed, currency is upper-cased to a 3-letter code, and no image is fetched. A later approved publish would be authorized against the returned subject_digest.',
+    description: 'Validate and canonicalize a prospective marketplace listing entirely locally and return the canonical payload with its authorization digest. Makes no provider call and needs no approval, but grants no approval and never publishes or schedules anything: the result is always status draft, published false, scheduled false. Text is trimmed and whitespace-collapsed, currency is upper-cased to a supported ISO 4217 code, and no image is fetched. A later approved publish would be authorized against the returned subject_digest.',
     inputSchema: listingPrepareInputSchema,
     outputSchema: listingPrepareOutputSchema,
     definition: { riskClass: 'prepare', scope: marketplaceScope }

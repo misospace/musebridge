@@ -241,8 +241,8 @@ describe('marketplace_my_listings passthrough and bounds', () => {
     expect(output).not.toHaveProperty('digest');
   });
 
-  it('refuses a non-canonical currency served by a host backend as INTERNAL_ERROR', async () => {
-    for (const currency of ['US', 'usd', 'USDT', '']) {
+  it('refuses a currency a host backend serves that is not a supported ISO 4217 code as INTERNAL_ERROR', async () => {
+    for (const currency of ['US', 'usd', 'USDT', 'ABC', 'XXX', '']) {
       const page: OwnListingsPage = {
         account: FIXTURE_OWN_LISTINGS_ACCOUNT,
         listings: [{ ...FIXTURE_OWN_LISTINGS[0]!, currency }],
