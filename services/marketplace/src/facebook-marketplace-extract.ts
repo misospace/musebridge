@@ -540,7 +540,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       if (overflow) return;
       if (node.nodeType === 3) {
         const chunk = node as CharacterData;
-        append(chunk.substringData(0, Math.min(chunk.length, budget)).replace(/\s+/g, ' '));
+        const toRead = Math.min(chunk.length, budget);
+        append(chunk.substringData(0, toRead).replace(/\s+/g, ' '));
+        if (chunk.length > toRead) overflow = true;
         return;
       }
       if (node.nodeType !== 1) return;
