@@ -30,7 +30,7 @@ Today's six surfaces:
 
 | Surface | Provider | Backend interface (`backend.ts`) | Tools (`tools.ts`) | Session kind |
 |---|---|---|---|---|
-| `marketplace` | `facebook` | `MarketplaceBackend` | `marketplace_search`, `marketplace_fetch`, `marketplace_status` | Browser session scope |
+| `marketplace` | `facebook` | `MarketplaceBackend` | `marketplace_search`, `marketplace_fetch`, `marketplace_saved_listings`, `marketplace_seller_info`, `marketplace_my_listings`, `marketplace_listing_prepare`, `marketplace_status` | Browser session scope |
 | `shopping` | `ebay` | `ShoppingBackend` | `shopping_search`, `shopping_fetch` | API token, no browser |
 | `messenger` | `facebook` | `ConversationBackend` | `messenger_threads_list`, `messenger_thread_read`, `messenger_prepare`, `messenger_send` | Separate browser session scope |
 | `messenger_meta` | `facebook` | `MautrixMetaBackend` | `messenger_meta_threads_list`, `messenger_meta_thread_read`, `messenger_meta_thread_backfill` | Isolated AGPL transport service over HTTP (opt-in, disabled by default; no browser and no Meta credentials in this process; non-loopback destinations require the `MAUTRIX_META_SERVICE_TOKEN` service bearer credential) |
@@ -158,7 +158,7 @@ Rules:
 
 **Consumer compatibility checklist**
 
-- [ ] Tool names unchanged (`marketplace_search`, `marketplace_fetch`, `marketplace_status`, `shopping_search`, `shopping_fetch`, `events_search`, `events_fetch`, `messenger_threads_list`, `messenger_thread_read`, `messenger_prepare`, `messenger_send`, `threads_posts_list`, `threads_replies_list`; `threads_mentions_list` was added additively for #189; `threads_profile_get` was added additively for #283).
+- [ ] Tool names unchanged (`marketplace_search`, `marketplace_fetch`, `marketplace_status`, `shopping_search`, `shopping_fetch`, `events_search`, `events_fetch`, `messenger_threads_list`, `messenger_thread_read`, `messenger_prepare`, `messenger_send`, `threads_posts_list`, `threads_replies_list`; `threads_mentions_list` was added additively for #189; `threads_profile_get` was added additively for #283; `marketplace_saved_listings` was added additively for #279; `marketplace_seller_info` was added additively for #278; `marketplace_my_listings` and `marketplace_listing_prepare` were added additively for #222).
 - [ ] MCP server identity still `marketplace`.
 - [ ] `SCHEMA_VERSION` bumped only for additive output changes; existing fields keep their names and types.
 - [ ] New status fields are additive; `capabilities` entries are added, not reshaped.

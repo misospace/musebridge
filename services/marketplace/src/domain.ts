@@ -1143,7 +1143,13 @@ export const ownListingSchema = z.object({
   url: httpUrlSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
   updated_at: isoDateTimeSchema.nullable()
-}).strict();
+}).strict().superRefine((listing, ctx) => {
+  // A draft is unpublished, so it carries no public URL; a backend serving both is a contradiction
+  // the shared contract refuses rather than passes through.
+  if (listing.status === 'draft' && listing.url !== null) {
+    ctx.addIssue({ code: 'custom', message: 'a draft listing cannot carry a public url', path: ['url'] });
+  }
+});
 
 export type OwnListing = z.infer<typeof ownListingSchema>;
 
@@ -1229,8 +1235,11 @@ export const ownListingsOutputSchema = z.union([ownListingsSuccessSchema, runtim
 // entirely locally — no provider call, no write, no publish, no scheduling. Risk class `prepare`:
 // it needs no approval grant and grants none, and it must never claim a listing is published or
 // scheduled. It mirrors `messenger_prepare`: mint an idempotency token, canonicalize the payload,
-// then digest the complete prospective publish payload (token included) so a later approved publish
-// (#223) is authorized against exactly this digest, never the smaller raw input. Currency is pinned
+// then digest the current local prospective publish payload (token included) so a later approved
+// publish (#223) is authorized against exactly this digest, never the smaller raw input. The digest
+// binds the locally prepared payload, not a provider-complete create form: while #221's field
+// inventory is pending, #223 must not silently add or resolve write fields after authorization.
+// Currency is pinned
 // to a 3-letter ISO-4217-shaped code and upper-cased; text fields are trimmed and whitespace-run
 // collapsed. No image is fetched and no provider route is contacted.
 // A prospective listing's images are display artifacts the later publish (#223) carries to the

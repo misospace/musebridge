@@ -214,6 +214,33 @@ describe('marketplace_my_listings passthrough and bounds', () => {
     expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
   });
 
+  it('refuses a draft served with a public url as INTERNAL_ERROR', async () => {
+    const page: OwnListingsPage = {
+      account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+      listings: [{ ...FIXTURE_OWN_LISTINGS[3]!, url: 'https://example.com/marketplace/listing/fixture-own-draft-004' }],
+      observed_count: 1,
+      next_cursor: null,
+      coverage: 'complete'
+    };
+    const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+    expect(output.ok).toBe(false);
+    expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
+  });
+
+  it('refuses a page whose rows contradict the requested status filter as INTERNAL_ERROR, publishing no digest', async () => {
+    const page: OwnListingsPage = {
+      account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+      listings: [FIXTURE_OWN_LISTINGS[0]!],
+      observed_count: 1,
+      next_cursor: null,
+      coverage: 'complete'
+    };
+    const output = await callTool(TOOL, { status: 'sold' }, syntheticBackend(() => page));
+    expect(output.ok).toBe(false);
+    expect((output.error as { code: string }).code).toBe('INTERNAL_ERROR');
+    expect(output).not.toHaveProperty('digest');
+  });
+
   it('refuses a non-canonical currency served by a host backend as INTERNAL_ERROR', async () => {
     for (const currency of ['US', 'usd', 'USDT', '']) {
       const page: OwnListingsPage = {

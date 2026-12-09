@@ -677,6 +677,12 @@ export function registerMarketplaceTools(
           if (page.listings.length > ownInput.limit) {
             throw new TypeError('The own-listings page exceeds the requested window bound.');
           }
+          // A page answering a status filter with a row of another status contradicts the request.
+          // Reject it whole before any digest — filtering locally would invalidate the page's own
+          // cursor and observed count, which describe the backend's set, not a filtered slice.
+          if (ownInput.status !== undefined && page.listings.some(({ status }) => status !== ownInput.status)) {
+            throw new TypeError('The own-listings page contradicts the requested status filter.');
+          }
           // The digest is computed here over the served window (id + status) and the owning account,
           // so it is deterministic for the returned page regardless of which backend produced it and
           // never relies on a host backend reproducing the digest formula.
@@ -693,9 +699,10 @@ export function registerMarketplaceTools(
           };
         } else if (name === 'marketplace_listing_prepare') {
           // No backend call: preparation is local validation and canonicalization. The token is
-          // minted first and the complete prospective publish payload (token + canonical listing) is
-          // what gets digested, so a later approved publish (#223) authorizes against exactly this
-          // digest — never the smaller raw input. Nothing is sent and no approval is implied.
+          // minted first and the current local prospective publish payload (token + canonical
+          // listing) is what gets digested, so a later approved publish (#223) authorizes against
+          // exactly this digest — never the smaller raw input, and never fields added after
+          // authorization. Nothing is sent and no approval is implied.
           const canonicalListing = canonicalizeProspectiveListing(parsed.data as z.infer<typeof listingPrepareInputSchema>);
           const idempotencyToken = randomUUID();
           output = {
