@@ -241,6 +241,20 @@ describe('marketplace_my_listings passthrough and bounds', () => {
     expect(output).not.toHaveProperty('digest');
   });
 
+  it('serves a null currency as the explicit unknown instead of refusing the page', async () => {
+    const page: OwnListingsPage = {
+      account: FIXTURE_OWN_LISTINGS_ACCOUNT,
+      listings: [{ ...FIXTURE_OWN_LISTINGS[0]!, currency: null }],
+      observed_count: 1,
+      next_cursor: null,
+      coverage: 'complete'
+    };
+    const output = await callTool(TOOL, {}, syntheticBackend(() => page));
+    expect(output).toMatchObject({ ok: true, source: 'own_account' });
+    expect((output.listings as Array<{ id: string; currency: string | null }>)[0]?.currency).toBeNull();
+    expect(output.digest).toBe(subjectDigest({ account: page.account, window: [{ id: 'fixture-own-bike-001', status: 'active' }] }));
+  });
+
   it('refuses a currency a host backend serves that is not a supported ISO 4217 code as INTERNAL_ERROR', async () => {
     for (const currency of ['US', 'usd', 'USDT', 'ABC', 'XXX', '']) {
       const page: OwnListingsPage = {

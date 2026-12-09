@@ -1121,7 +1121,8 @@ export const sellerInfoOutputSchema = z.union([sellerInfoSuccessSchema, runtimeF
 // saved bookmarks) and from seller reputation (#278): these are listings the account itself
 // created, including drafts the public `Listing` contract never carries. `status` is the
 // seller-facing lifecycle (active/pending/sold/draft), never a consumer `state`; a draft has no
-// public URL until published, so its `url` is null. The page echoes the owning account identity,
+// public URL until published, so its `url` is null, and a currency the observation could not
+// establish stays null rather than guessed. The page echoes the owning account identity,
 // the size of the observed set, a safe continuation cursor, truthful coverage, and a sha-256 digest
 // of the returned window the caller can reconcile against on a later read. Read-only: no write.
 export const MAX_OWN_LISTINGS_WINDOW = 20;
@@ -1136,9 +1137,10 @@ export type OwnListingStatus = typeof OWN_LISTING_STATUSES[number];
 // a unit no provider can price — the #222 rule that unknown currency semantics stay explicit rather
 // than guessed. Kept as an explicit constant mirroring the ISO 4217 registry (ICU's
 // `Intl.supportedValuesOf('currency')`), so validation is deterministic and needs no runtime locale
-// data; it excludes pseudo/test codes (`XXX`, `XTS`) and a fabricated token. Validation only — a code
-// is never rewritten. Shared by the own-listings read and the prepare input + canonical payload so the
-// read, the submission, and the digest-bound draft cannot drift apart.
+// data; like ICU it excludes pseudo/test codes (`XXX`, `XTS`), metal and fund unit-of-account codes
+// (`XAU`, `CLF`, `MXV`) that are not pricing currencies, and fabricated tokens. Validation only — a
+// code is never rewritten. Shared by the own-listings read and the prepare input + canonical payload
+// so the read, the submission, and the digest-bound draft cannot drift apart.
 const ISO_4217_CURRENCIES: ReadonlySet<string> = new Set([
   'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD',
   'AWG', 'AZN', 'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF',
@@ -1176,8 +1178,10 @@ export const ownListingSchema = z.object({
   price: z.number().finite().nonnegative().nullable(),
   // Same currency registry as the prepared listing, so an own-listing read and a prospective publish
   // state the same unit for the same field. The regex keeps the canonical upper-case shape in the
-  // public schema; the refine refuses a well-formed-but-unsupported code such as `ABC`.
-  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code'),
+  // public schema; the refine refuses a well-formed-but-unsupported code such as `ABC`. Null is the
+  // explicit unknown: a backend that could not observe the unit reports null instead of failing the
+  // whole page, and prepare still requires a supported code, so a null never reaches a publish.
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code').nullable(),
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   url: httpUrlSchema.nullable(),
   posted_at: isoDateTimeSchema.nullable(),
@@ -1278,9 +1282,9 @@ export const ownListingsOutputSchema = z.union([ownListingsSuccessSchema, runtim
 // publish (#223) is authorized against exactly this digest, never the smaller raw input. The digest
 // binds the locally prepared payload, not a provider-complete create form: while #221's field
 // inventory is pending, #223 must not silently add or resolve write fields after authorization.
-// Currency is pinned
-// to a 3-letter ISO-4217-shaped code and upper-cased; text fields are trimmed and whitespace-run
-// collapsed. No image is fetched and no provider route is contacted.
+// Currency is upper-cased and validated against the ISO 4217 registry above, so a well-formed but
+// unsupported code such as `ABC` is refused rather than canonicalized; text fields are trimmed and
+// whitespace-run collapsed. No image is fetched and no provider route is contacted.
 // A prospective listing's images are display artifacts the later publish (#223) carries to the
 // provider, so they are accepted only on the Meta media CDN roots Marketplace photos are served from:
 // an arbitrary host, an insecure scheme, or a provider/navigation URL would otherwise enter the
