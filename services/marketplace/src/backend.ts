@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   fetchInputSchema,
   threadsListInputSchema,
@@ -50,7 +49,6 @@ import {
   type ProviderErrorMetadata,
   type SavedListingsCoverage,
   type ThreadSendInput,
-  type ThreadBackfillInput,
   type ThreadsPost,
   type ThreadsProfile,
   type ThreadsReply

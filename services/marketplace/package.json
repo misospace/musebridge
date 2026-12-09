@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "lint": "npm run typecheck",
+    "lint": "oxlint src tests",
     "start": "node dist/index.js"
   },
   "dependencies": {
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
+    "oxlint": "1.97.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

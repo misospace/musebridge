@@ -5,7 +5,6 @@ import { request as createRequest } from 'node:http';
 import { createConnection, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BrowserContext } from 'playwright';
 import { BrowserSessionManager } from './browser.js';
 import { assertFacebookOrigin, FACEBOOK_MARKETPLACE_PATH, FACEBOOK_ORIGIN } from './facebook.js';
 
