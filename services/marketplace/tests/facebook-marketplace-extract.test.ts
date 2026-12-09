@@ -310,6 +310,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     { file: 'item-description-multiline.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-blocks.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
     { file: 'item-description-hidden-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: null }, coverage: 'observed_full' },
+    // Dormant markup renders no text: only the visible sentence is returned, with no overflow.
+    { file: 'item-description-hidden-text.html', expected: { descriptionTruncated: false, descriptionToggle: null, descriptionText: 'Solid oak chair with a brass drawer pull.' }, coverage: 'observed_full' },
     { file: 'item-description-toggle-discarded-candidate.html', expected: { descriptionTruncated: false, descriptionToggle: null, descriptionText: 'Solid oak chair with a tapered leg. Pickup only.' }, coverage: 'observed_full' },
     { file: 'item-description-nested-toggle.html', expected: { descriptionTruncated: false, descriptionToggle: 'see_more', descriptionText: 'Solid oak chair with a carved back rail.' }, coverage: 'truncated' },
     // The toggle label is split across two elements, so only the whole element text names it.
@@ -357,8 +359,8 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
       expect(extracted.descriptionText).toBe('Cooler included.\nPickup only, no shipping.\nMeasurements: 120 × 60 cm');
     }
     if (testCase.file === 'item-description-hidden-toggle.html') {
-      // An unrendered toggle is not a provider affordance: no attribution, and its text is not removed.
-      expect(extracted.descriptionText).toContain('See more');
+      // An unrendered toggle is not a provider affordance, and dormant text is never rendered, so it stays out of the description.
+      expect(extracted.descriptionText).not.toContain('See more');
     }
     if (testCase.file === 'item-description-nested-toggle.html') {
       // A rendered collapse affordance nested below the immediate children still hides text:

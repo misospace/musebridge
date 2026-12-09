@@ -533,8 +533,8 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       text += chunk;
     };
     if (!isRendered(element)) {
-      // An element that is not rendered has no layout of its own, so its text is its raw text.
-      return rawTextWithin(element, budget);
+      // Dormant markup renders no text, so an unrendered subtree contributes none (and no overflow).
+      return { text: '', overflow: false };
     }
     const walk = (node: Node): void => {
       if (overflow) return;
