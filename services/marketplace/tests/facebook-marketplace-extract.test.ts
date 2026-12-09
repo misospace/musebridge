@@ -525,6 +525,31 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace page extraction', () =>
     expect(read).toBeLessThan(20000 + 4 * MAX_LISTING_DESCRIPTION_LENGTH);
   });
 
+  it('reports a budget-exhausted tail as truncated, not observed_full, even when trimmed text fits the cap (#284)', async () => {
+    // The prefix fills the description budget exactly (cap + a trailing space) with no overflow, so
+    // the kept text later trims back to the cap. The span after it is real text the read could not
+    // retain; dropping it silently must not let the record claim the whole description was returned.
+    const prefix = 'a'.repeat(MAX_LISTING_DESCRIPTION_LENGTH);
+    const tail = 'Needs the rear bolt re-tightened before pickup.';
+    await page.setContent(`<!doctype html><html><body><main><section><h1>Vintage oak writing desk</h1><div>US$180</div><ul><li><span>Condition</span><span>Good</span></li><li>${prefix} <span>${tail}</span></li></ul><div><span>Location is approximate</span> · Portland, OR</div></section></main></body></html>`, { waitUntil: 'domcontentloaded' });
+    const extracted = await page.evaluate(extractMarketplaceItem, {
+      itemPath: MARKETPLACE_ITEM_PATH,
+      limits: MARKETPLACE_ITEM_EXTRACT_LIMITS
+    });
+    expect(extracted.descriptionTruncated).toBe(true);
+    expect(extracted.descriptionText).toHaveLength(MAX_LISTING_DESCRIPTION_LENGTH);
+    expect(extracted.descriptionText).not.toContain('Needs');
+    const outcome = interpretMarketplaceItem({
+      page: extracted,
+      id: '100000000000001',
+      url: 'https://www.facebook.com/marketplace/item/100000000000001/',
+      fallbackCurrency: 'USD'
+    });
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description_coverage).toBe('truncated');
+  });
+
   it('classifies a dormant captcha item page as unknown, never a challenge (#168)', async () => {
     const html = readFileSync(new URL('./fixtures/facebook-marketplace/item-captcha-dormant.html', import.meta.url), 'utf8');
     await page.setContent(html, { waitUntil: 'domcontentloaded' });

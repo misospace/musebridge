@@ -618,6 +618,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
         raw = chunk.substringData(0, Math.min(chunk.length, room));
         overflow = chunk.length > raw.length;
       }
+      // A read that overflowed holds unread content even when this child retained nothing (the
+      // budget was already spent), so it must be recorded before the empty-slice skip could hide it.
+      if (overflow) overflowHasText = true;
       if (raw.length === 0) continue;
       const room = budget - kept;
       if (room <= 0) {
@@ -628,7 +631,6 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       parts.push(raw.slice(0, room));
       kept += Math.min(raw.length, room);
       if (raw.length > room && /\S/.test(raw.slice(room))) overflowHasText = true;
-      if (overflow) overflowHasText = true;
       if (block) parts.push(LINE_BOUNDARY);
     }
     const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
