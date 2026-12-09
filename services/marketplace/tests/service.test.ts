@@ -17,6 +17,7 @@ import { FACEBOOK_MESSENGER_INBOX_PATH } from '../src/facebook.js';
 import { ProviderError } from '../src/index.js';
 import { facebookCredentialsFromEnv } from '../src/facebook-login.js';
 import { createMarketplaceService, type MarketplaceService, parseBackendKind, parseBackendTimeout, parseEventsBackendKind, parseLoginWaitMs, parseMessengerEnabled, parseMessengerProbeOnly, parseShoppingBackendKind, parseThreadsBackendKind, parseThreadsLiveValidated } from '../src/service.js';
+import { REAUTH_LEASE_DEFAULT_MS, REAUTH_LEASE_MAX_MS } from '../src/reauth.js';
 import * as packageEntry from '../src/index.js';
 import { runBackendOperation } from '../src/tools.js';
 import { MAX_LISTING_DESCRIPTION_LENGTH, MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH, SERVICE_VERSION, threadsListInputSchema, threadReadInputSchema } from '../src/domain.js';
@@ -925,6 +926,68 @@ describe('fixture MCP service', () => {
     const threadsOnly = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0 });
     expect(threadsOnly.threads.name).toBe('threads');
     await threadsOnly.close();
+  });
+
+  it('imports the service module with malformed listener configuration (#298)', async () => {
+    vi.stubEnv('HOST', 'bad host');
+    vi.stubEnv('PORT', 'notanumber');
+    vi.stubEnv('BACKEND_TIMEOUT_MS', 'notanumber');
+    vi.stubEnv('REAUTH_ADMIN_PORT', 'notanumber');
+    vi.stubEnv('REAUTH_VIEWER_PORT', 'notanumber');
+    vi.stubEnv('REAUTH_LEASE_MS', 'notanumber');
+    vi.stubEnv('MESSENGER_REAUTH_ADMIN_PORT', 'notanumber');
+    vi.stubEnv('MESSENGER_REAUTH_VIEWER_PORT', 'notanumber');
+    try {
+      vi.resetModules();
+      await expect(import('../src/service.js')).resolves.toBeDefined();
+      await expect(import('../src/index.js')).resolves.toBeDefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('fails assembly with the same typed errors for malformed listener configuration (#298)', () => {
+    const cases: ReadonlyArray<[string, string, ErrorConstructor, string]> = [
+      ['HOST', 'bad host', Error, 'HOST must be a non-empty hostname or IP address'],
+      ['PORT', 'notanumber', RangeError, 'PORT must be an integer between 0 and 65535'],
+      ['BACKEND_TIMEOUT_MS', 'notanumber', RangeError, 'BACKEND_TIMEOUT_MS must be a positive integer below 60000'],
+      ['REAUTH_ADMIN_PORT', 'notanumber', RangeError, 'REAUTH_ADMIN_PORT must be an integer between 0 and 65535'],
+      ['REAUTH_VIEWER_PORT', '70000', RangeError, 'REAUTH_VIEWER_PORT must be an integer between 0 and 65535'],
+      ['REAUTH_LEASE_MS', 'notanumber', RangeError, `REAUTH_LEASE_MS must be a positive safe integer no greater than ${REAUTH_LEASE_MAX_MS}`],
+      ['MESSENGER_REAUTH_ADMIN_PORT', 'notanumber', RangeError, 'MESSENGER_REAUTH_ADMIN_PORT must be an integer between 0 and 65535'],
+      ['MESSENGER_REAUTH_VIEWER_PORT', '-1', RangeError, 'MESSENGER_REAUTH_VIEWER_PORT must be an integer between 0 and 65535']
+    ];
+    for (const [name, value, errorType, message] of cases) {
+      vi.stubEnv(name, value);
+      try {
+        let thrown: unknown;
+        try {
+          createMarketplaceService();
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown, `${name} should fail assembly`).toBeInstanceOf(errorType);
+        expect((thrown as Error).message).toBe(message);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+
+  it('keeps the documented listener defaults when no listener environment is set (#298)', async () => {
+    for (const name of ['HOST', 'PORT', 'BACKEND_TIMEOUT_MS', 'REAUTH_ADMIN_PORT', 'REAUTH_VIEWER_PORT', 'REAUTH_LEASE_MS', 'MESSENGER_REAUTH_ADMIN_PORT', 'MESSENGER_REAUTH_VIEWER_PORT']) {
+      vi.stubEnv(name, undefined);
+    }
+    const local = createMarketplaceService();
+    try {
+      expect(local.host).toBe('127.0.0.1');
+      expect(local.port).toBe(8080);
+      expect(local.admin.port).toBe(8787);
+      expect(local.reauth.viewerPort).toBe(6080);
+      expect(local.reauth.leaseMs).toBe(REAUTH_LEASE_DEFAULT_MS);
+    } finally {
+      await local.close();
+    }
   });
 
   it('round-trips a known Threads post and reply tree through the fixture backend', async () => {
