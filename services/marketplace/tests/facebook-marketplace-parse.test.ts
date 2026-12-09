@@ -374,6 +374,8 @@ function itemPage(overrides: Partial<ExtractedMarketplaceItem> = {}): ExtractedM
     priceText: '$450',
     locationText: 'Brooklyn, NY',
     descriptionText: 'Great condition',
+    descriptionTruncated: false,
+    descriptionToggle: null,
     conditionText: null,
     conditionObserved: false,
     stateText: '',
@@ -531,24 +533,90 @@ describe('Marketplace item parsing', () => {
     expect(sold.kind === 'listing' ? sold.listing.state : null).toBe('sold');
   });
 
-  it('truncates descriptions and caps images at the schema limit', () => {
+  it('clips oversized descriptions to the fetch cap and keeps mid-text detail', () => {
     const imageUrls = Array.from({ length: 9 }, (_, index) => `https://images.example.invalid/${index}.jpg`);
-    const outcome = interpretMarketplaceItem(itemInput(itemPage({ descriptionText: 'Long description '.repeat(30), imageUrls })));
+    const defect = 'The rear brake cable is frayed and needs replacement.';
+    // The defect sits at ~offset 336, inside the region the old 280-character cap always dropped.
+    const descriptionText = `${'Sturdy frame. '.repeat(24)}${defect}${' Local pickup only.'.repeat(200)}`;
+    expect(descriptionText.length).toBeGreaterThan(2000);
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({ descriptionText, imageUrls })));
     expect(outcome.kind).toBe('listing');
     if (outcome.kind !== 'listing') return;
-    expect(outcome.listing.description).toHaveLength(280);
+    expect(outcome.listing.description).toHaveLength(2000);
+    expect(outcome.listing.description_coverage).toBe('truncated');
+    expect(outcome.listing.description).toContain(defect);
     expect(outcome.listing.images).toHaveLength(6);
     expect(listingSchema.parse(outcome.listing)).toEqual(outcome.listing);
   });
 
-  it('strips disclosure labels and accepts an offset time without inventing one', () => {
+  it('passes seller prose containing the toggle phrase through verbatim and accepts an offset time without inventing one', () => {
     const outcome = interpretMarketplaceItem(itemInput(itemPage({
-      descriptionText: 'A useful item See more',
+      descriptionText: 'Ships fast — see more photos in person.',
       timeDateTime: '2026-09-14T10:30:00-07:00'
     })));
-    expect(outcome.kind === 'listing' ? outcome.listing.description : null).toBe('A useful item');
-    expect(outcome.kind === 'listing' ? outcome.listing.posted_at : null).toBe('2026-09-14T10:30:00-07:00');
-    expect(outcome.kind === 'listing' ? outcome.listing.updated_at : null).toBeNull();
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description).toBe('Ships fast — see more photos in person.');
+    expect(outcome.listing.description_coverage).toBe('observed_full');
+    expect(outcome.listing.posted_at).toBe('2026-09-14T10:30:00-07:00');
+    expect(outcome.listing.updated_at).toBeNull();
+  });
+
+  it('reports truncated coverage when a see_more toggle discloses hidden text', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: 'A useful item',
+      descriptionToggle: 'see_more'
+    })));
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description).toBe('A useful item');
+    expect(outcome.listing.description_coverage).toBe('truncated');
+  });
+
+  it('reports observed_full when a see_less toggle shows the region is expanded', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: 'A useful item',
+      descriptionToggle: 'see_less'
+    })));
+    expect(outcome.kind === 'listing' ? outcome.listing.description_coverage : null).toBe('observed_full');
+  });
+
+  it('reports unknown coverage when the description region was never observed', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: null
+    })));
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description).toBe('');
+    expect(outcome.listing.description_coverage).toBe('unknown');
+  });
+
+  it('reports observed_full for a description exactly at the cap', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: 'x'.repeat(2000)
+    })));
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description).toHaveLength(2000);
+    expect(outcome.listing.description_coverage).toBe('observed_full');
+  });
+
+  it('preserves newlines in the fetched description', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: 'Cooler included.\nPickup only.\nMinor scratch on the left edge.'
+    })));
+    expect(outcome.kind).toBe('listing');
+    if (outcome.kind !== 'listing') return;
+    expect(outcome.listing.description).toBe('Cooler included.\nPickup only.\nMinor scratch on the left edge.');
+    expect(outcome.listing.description_coverage).toBe('observed_full');
+  });
+
+  it('reports truncated when the extractor marked a short observation as truncated', () => {
+    const outcome = interpretMarketplaceItem(itemInput(itemPage({
+      descriptionText: 'A useful item',
+      descriptionTruncated: true
+    })));
+    expect(outcome.kind === 'listing' ? outcome.listing.description_coverage : null).toBe('truncated');
   });
 
   it('rejects invalid listing fields as a typed upstream error', () => {
@@ -564,8 +632,8 @@ describe('listing condition (#276)', () => {
     ['Used', 'used'],
     ['Used - Good', 'used_good'],
     ['used-good', 'used_good'],
-    ['USED \u2013 FAIR', 'used_fair'],
-    ['Used \u2014 Like New', 'used_like_new'],
+    ['USED – FAIR', 'used_fair'],
+    ['Used — Like New', 'used_like_new'],
     ['like new', 'used_like_new'],
     ['Refurbished', 'refurbished'],
     ['Certified Refurbished', 'refurbished'],
