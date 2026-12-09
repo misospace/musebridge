@@ -1,3 +1,5 @@
+import { MAX_LISTING_DESCRIPTION_LENGTH } from './domain.js';
+
 export const MARKETPLACE_EXTRACT_LIMITS = {
   maxCards: 60,
   maxCardTextLength: 600,
@@ -301,7 +303,11 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
         stream += '\u0000';
         continue;
       }
-      const value = node.textContent ?? '';
+      const chunk = node as CharacterData;
+      // The scan reads the first 20000 characters of the page text, so a text node is read within
+      // that budget and never materializes whole.
+      const room = 20000 - stream.length;
+      const value = chunk.substringData(0, Math.min(chunk.length, room));
       if (!value) continue;
       if (stream.length >= 20000) break;
       parts.push({ start: stream.length, end: stream.length + value.length, element: parent });
@@ -373,7 +379,9 @@ export function extractMarketplacePage(options: ExtractMarketplaceOptions): Extr
 export const MARKETPLACE_ITEM_EXTRACT_LIMITS = {
   maxImages: 6,
   maxTextLength: 600,
-  maxBodyTextLength: 20000
+  maxBodyTextLength: 20000,
+  // Shares the domain schema bound so the extractor cap and the listing contract cannot drift.
+  maxDescriptionLength: MAX_LISTING_DESCRIPTION_LENGTH
 } as const;
 
 export interface ExtractedMarketplaceItem {
@@ -384,6 +392,10 @@ export interface ExtractedMarketplaceItem {
   priceText: string | null;
   locationText: string | null;
   descriptionText: string | null;
+  /** The observed description was longer than the kept slice; decided before slicing. */
+  descriptionTruncated: boolean;
+  /** A collapse affordance observed structurally: a rendered element whose entire text is the toggle phrase. */
+  descriptionToggle: 'see_more' | 'see_less' | null;
   /** Verbatim visible text beside the "Condition" label inside the label's own row; never inferred from prose (#276). */
   conditionText: string | null;
   /** True when the page visibly rendered a "Condition" label, even if no visible value sat beside it (#276). */
@@ -397,7 +409,7 @@ export interface ExtractedMarketplaceItem {
 }
 
 export interface ExtractMarketplaceItemOptions {
-  limits: { maxImages: number; maxTextLength: number; maxBodyTextLength: number };
+  limits: { maxImages: number; maxTextLength: number; maxBodyTextLength: number; maxDescriptionLength: number };
 }
 
 export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): ExtractedMarketplaceItem {
@@ -406,6 +418,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   const maxImages = boundedLimit(limits.maxImages);
   const maxTextLength = boundedLimit(limits.maxTextLength);
   const maxBodyTextLength = boundedLimit(limits.maxBodyTextLength);
+  const maxDescriptionLength = boundedLimit(limits.maxDescriptionLength);
   const text = (element: Element | null, maximum = maxTextLength): string | null => {
     if (!element) return null;
     const innerText = (element as HTMLElement).innerText;
@@ -413,10 +426,10 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     const normalized = raw.replace(/\s+/g, ' ').trim().slice(0, maximum);
     return normalized || null;
   };
-  // This visibility check is the same one the captcha gate (#168) below restates from
-  // extractMarketplacePage: Playwright's visible check requires a non-empty bounding box, and
-  // hidden ancestors hide the subtree. Shared here so the condition-label scan (#276) treats a
-  // dormant "Condition" caption exactly the way the captcha gate treats dormant markup.
+  // The captcha visibility gate (#168) is restated here exactly as in extractMarketplacePage:
+  // dormant markup or arbitrary page text mentioning captcha is never a visible challenge. The same
+  // Playwright-style rendered check (non-empty box, no hidden or fully transparent ancestor) gates
+  // the description collapse affordance, so a hidden "See more" is never a provider toggle.
   const isVisiblyRendered = (element: Element): boolean => {
     const rect = element.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return false;
@@ -458,7 +471,180 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     locationText = bodyLines.find((line) => locationPattern.test(line))?.slice(0, maxTextLength) ?? null;
   }
 
-  let descriptionText: string | null = null;
+  // Toggle labels are short: an element whose text exceeds this budget can never be one.
+  const TOGGLE_TEXT_BUDGET = 32;
+  // The marker that separates rendered lines before the description text is assembled.
+  const LINE_BOUNDARY = '\u0001';
+  // The whole text of a subtree, read with a hard character budget so an oversized provider
+  // description never materializes whole; overflow says the subtree held more text.
+  const rawTextWithin = (element: Element, budget: number): { text: string; overflow: boolean } => {
+    let text = '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const chunk = node as CharacterData;
+      const room = budget - text.length;
+      if (chunk.length > room) {
+        text += chunk.substringData(0, Math.max(room, 0));
+        return { text, overflow: true };
+      }
+      text += chunk.substringData(0, chunk.length);
+    }
+    return { text, overflow: false };
+  };
+  // The text of a subtree that fits the budget, or null when it does not.
+  const boundedText = (element: Element, budget: number): string | null => {
+    const read = rawTextWithin(element, budget);
+    return read.overflow ? null : read.text;
+  };
+  const togglePhraseText = (raw: string | null): 'see_more' | 'see_less' | null => {
+    if (raw === null) return null;
+    const normalized = raw.replace(/\s+/g, ' ').trim();
+    if (/^see more$/i.test(normalized)) return 'see_more';
+    if (/^see less$/i.test(normalized)) return 'see_less';
+    return null;
+  };
+  // The phrase counts only as the whole text of its own element, so the element's own text decides:
+  // a label split across child elements ("See" + "more") is matched on the element's whole text.
+  const togglePhrase = (element: Element): 'see_more' | 'see_less' | null => togglePhraseText(boundedText(element, TOGGLE_TEXT_BUDGET));
+  // A block-level child renders on its own line, so its edges are line boundaries; inline children flow.
+  const isBlockLevel = (element: Element): boolean => !/^(?:inline|contents|none)/.test(getComputedStyle(element).display);
+  // Whether an element takes part in layout: an element that is not rendered contributes no
+  // rendered text, the way innerText drops it, so dormant markup never leaks into the description.
+  const isRendered = (element: Element): boolean => {
+    for (let current: Element | null = element; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
+    }
+    return true;
+  };
+  // The rendered text of a subtree, read with a hard character budget. Whitespace runs collapse the
+  // way a rendered line does, and a block box is a line boundary.
+  const renderedText = (element: Element, budget: number): { text: string; overflow: boolean } => {
+    let text = '';
+    let overflow = false;
+    const append = (chunk: string): void => {
+      if (overflow) return;
+      const room = budget - text.length;
+      if (chunk.length > room) {
+        text += chunk.slice(0, Math.max(room, 0));
+        overflow = true;
+        return;
+      }
+      text += chunk;
+    };
+    if (!isRendered(element)) {
+      // Dormant markup renders no text, so an unrendered subtree contributes none (and no overflow).
+      return { text: '', overflow: false };
+    }
+    const walk = (node: Node): void => {
+      if (overflow) return;
+      if (node.nodeType === 3) {
+        const chunk = node as CharacterData;
+        const toRead = Math.min(chunk.length, budget);
+        append(chunk.substringData(0, toRead).replace(/\s+/g, ' '));
+        if (chunk.length > toRead) overflow = true;
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const child = node as Element;
+      if (!isRendered(child)) return;
+      if (child.tagName.toLowerCase() === 'br') {
+        append(LINE_BOUNDARY);
+        return;
+      }
+      const block = isBlockLevel(child);
+      if (block) append(LINE_BOUNDARY);
+      for (const grandchild of Array.from(child.childNodes)) walk(grandchild);
+      if (block) append(LINE_BOUNDARY);
+    };
+    for (const child of Array.from(element.childNodes)) walk(child);
+    return { text: text.replace(/ {2,}/g, ' '), overflow };
+  };
+  interface ObservedDescription { text: string; truncated: boolean; toggle: 'see_more' | 'see_less' | null }
+  // A visible element whose whole text is the toggle phrase is a collapse affordance wherever it
+  // sits. Every candidate element is read with the toggle budget, so a split label is matched on
+  // the element's whole text and an oversized subtree is never read whole.
+  const nestedVisibleToggle = (root: Element): 'see_more' | 'see_less' | null => {
+    for (const element of Array.from(root.querySelectorAll('*'))) {
+      const candidate = togglePhrase(element);
+      if (candidate !== null && isVisiblyRendered(element)) return candidate;
+    }
+    return null;
+  };
+  // The toggle phrase is a provider affordance only as the whole rendered text of its own element;
+  // other occurrences survive verbatim, so the text is built per child. Content past the cap is
+  // observed but never retained: the cap plus one character is enough to decide truncation.
+  // The toggle belongs to the observation it was found in, so a candidate that is later discarded
+  // can never mislabel the coverage of the candidate that was chosen.
+  const buildDescription = (element: Element): ObservedDescription => {
+    const budget = maxDescriptionLength + 1;
+    const parts: string[] = [];
+    let kept = 0;
+    let overflowHasText = false;
+    let toggle: 'see_more' | 'see_less' | null = null;
+    for (const child of Array.from(element.childNodes)) {
+      let raw = '';
+      let block = false;
+      let overflow = false;
+      if (child.nodeType === 1) {
+        const elementChild = child as Element;
+        const childToggle = togglePhrase(elementChild);
+        if (childToggle && isVisiblyRendered(elementChild)) {
+          toggle = childToggle;
+          continue;
+        }
+        if (childToggle === null && nestedVisibleToggle(elementChild) !== null) {
+          // A toggle buried below the immediate children still hides text after it, so rebuild
+          // this subtree: its label is dropped, its text and coverage stay this candidate's.
+          const buried = buildDescription(elementChild);
+          if (buried.toggle !== null) toggle = buried.toggle;
+          if (buried.truncated) overflowHasText = true;
+          raw = buried.text;
+          overflow = buried.truncated;
+        } else {
+          // The rendered text is read with the remaining budget, so an oversized child never
+          // materializes whole; what did not fit is observed but never retained.
+          const room = Math.max(budget - kept, 0);
+          const rendered = renderedText(elementChild, room);
+          raw = rendered.text;
+          overflow = rendered.overflow;
+        }
+        block = isBlockLevel(elementChild);
+      } else if (child.nodeType === 3) {
+        // A text child keeps its own line breaks, so a description written as separate lines
+        // stays readable; only the prefix that fits the budget is read.
+        const chunk = child as CharacterData;
+        const room = Math.max(budget - kept, 0);
+        raw = chunk.substringData(0, Math.min(chunk.length, room));
+        overflow = chunk.length > raw.length;
+      }
+      // A read that overflowed holds unread content even when this child retained nothing (the
+      // budget was already spent), so it must be recorded before the empty-slice skip could hide it.
+      if (overflow) overflowHasText = true;
+      if (raw.length === 0) continue;
+      const room = budget - kept;
+      if (room <= 0) {
+        if (/\S/.test(raw)) overflowHasText = true;
+        continue;
+      }
+      if (block) parts.push(LINE_BOUNDARY);
+      parts.push(raw.slice(0, room));
+      kept += Math.min(raw.length, room);
+      if (raw.length > room && /\S/.test(raw.slice(room))) overflowHasText = true;
+      if (block) parts.push(LINE_BOUNDARY);
+    }
+    const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
+    return { text, truncated: text.length > maxDescriptionLength || overflowHasText, toggle };
+  };
+  // A toggle element is never description text: a visible one is the collapse affordance of the
+  // description it sits in, and a hidden one proves nothing. Its label travels with the candidate
+  // so only the selected description's own toggle can affect the coverage claim.
+  const descriptionCandidate = (element: Element): ObservedDescription | null => {
+    if (togglePhrase(element)) return null;
+    const observed = buildDescription(element);
+    return observed.text ? observed : null;
+  };
+  let observedDescription: ObservedDescription | null = null;
   let conditionText: string | null = null;
   let conditionObserved = false;
   // The label is not span-stable on the live page, so every element kind is a candidate, but only
@@ -473,44 +659,54 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
   let conditionLabel: Element | null = null;
   for (const element of conditionRoot.querySelectorAll('*')) {
     if (conditionLabel && !conditionLabel.contains(element)) break;
-    if ((element.textContent ?? '').trim() !== 'Condition') continue;
+    // The label text is short, so a bounded read excludes an oversized subtree without reading it
+    // whole; a longer element is never the label.
+    if (boundedText(element, TOGGLE_TEXT_BUDGET)?.trim() !== 'Condition') continue;
     if (!isVisiblyRendered(element)) continue;
     conditionLabel = element;
   }
   if (conditionLabel) {
     conditionObserved = true;
-    const rowTexts: string[] = [];
+    // The value is the visibly rendered text beside the label inside the label's own row, kept
+    // verbatim here and normalized only on the Node side. Text reachable only by climbing out of
+    // the row is outside it and never becomes a condition value, so a value-less label reports no
+    // text (the mapper turns the observation into 'unknown') instead of letting arbitrary prose
+    // normalize as a condition.
+    const rowSiblings: { element: Element; text: string }[] = [];
     let rowSibling = conditionLabel.nextElementSibling;
-    while (rowSibling && rowTexts.length < 2) {
+    while (rowSibling && rowSiblings.length < 2) {
       // The value must be visibly rendered like the label: text() falls back to textContent, which
       // would read dormant hidden markup that was never on screen beside the label (#276).
       const rowSiblingText = isVisiblyRendered(rowSibling) ? text(rowSibling) : null;
-      if (rowSiblingText) rowTexts.push(rowSiblingText);
+      if (rowSiblingText) rowSiblings.push({ element: rowSibling, text: rowSiblingText });
       rowSibling = rowSibling.nextElementSibling;
     }
-    // Assumed row shape, not yet validated against the live DOM (#276): the condition value is visibly
-    // rendered text beside the label inside the label's own row, kept verbatim here and normalized only
-    // on the Node side. Text reachable only by climbing out of the row is outside it and never becomes a
-    // condition value, so a value-less label reports no text (the mapper turns the observation into
-    // 'unknown') instead of letting arbitrary prose normalize as a condition.
-    conditionText = rowTexts[0] ?? null;
-    descriptionText = rowTexts[1] ?? null;
-    if (!descriptionText) {
+    conditionText = rowSiblings[0]?.text ?? null;
+    // The description is the row's second text slot, or the first text-bearing sibling found by a
+    // short climb out of the label's own row. Both slots are read as structured candidates (#284),
+    // so meaningful newlines survive and a collapse affordance inside the description belongs to it.
+    observedDescription = rowSiblings[1] ? descriptionCandidate(rowSiblings[1].element) : null;
+    if (!observedDescription) {
       // Below the row, position is the only discriminator: text in a sibling of the label's own
       // container reads identically whether it is a misplaced value or prose, and neither is
       // reclaimable as a condition value (#276). The climb stays within a few levels of the row so
       // a distant page block cannot become the description; deeper shapes stay unverified.
       let ancestor: Element | null = conditionLabel.parentElement;
-      for (let level = 0; level < 4 && ancestor && !descriptionText; level += 1) {
+      for (let level = 0; level < 4 && ancestor && !observedDescription; level += 1) {
         let sibling = ancestor.nextElementSibling;
-        while (sibling && !descriptionText) {
-          descriptionText = text(sibling);
+        while (sibling && !observedDescription) {
+          observedDescription = descriptionCandidate(sibling);
           sibling = sibling.nextElementSibling;
         }
         ancestor = ancestor.parentElement;
       }
     }
   }
+  // Truncation is decided on the full observed text before the slice, so the flag cannot lie.
+  const descriptionTruncated = observedDescription !== null && observedDescription.truncated;
+  const descriptionText = observedDescription === null
+    ? null
+    : (descriptionTruncated ? observedDescription.text.slice(0, maxDescriptionLength) : observedDescription.text) || null;
 
   const sellerAnchors = Array.from(document.querySelectorAll('a[href*="/marketplace/profile"]'));
   const fallbackSellerAnchors = sellerAnchors.length > 0 ? [] : Array.from(document.querySelectorAll('a[href*="/profile"]'));
@@ -535,9 +731,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     ? stateInnerText
     : (stateElement?.textContent ?? '');
   const stateText = stateRawText.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n').slice(0, maxTextLength) || null;
-  // Keep these selectors aligned with the search/session probe; this page function cannot use module scope.
-  // The captcha visibility gate (#168) is restated here exactly as in extractMarketplacePage:
-  // dormant markup or arbitrary page text mentioning captcha is never a visible challenge.
+  // The captcha selectors stay aligned with the search/session probe; this page function cannot use module scope.
   const captchaEvidenceVisible = (): boolean => {
     for (const element of document.querySelectorAll('iframe[src*="captcha" i], [id*="captcha" i], [data-testid*="captcha" i]')) {
       if (isVisiblyRendered(element)) return true;
@@ -562,7 +756,11 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
         stream += '\u0000';
         continue;
       }
-      const value = node.textContent ?? '';
+      const chunk = node as CharacterData;
+      // The scan reads the first 20000 characters of the page text, so a text node is read within
+      // that budget: an oversized node never materializes whole.
+      const room = 20000 - stream.length;
+      const value = chunk.substringData(0, Math.min(chunk.length, room));
       if (!value) continue;
       if (stream.length >= 20000) break;
       parts.push({ start: stream.length, end: stream.length + value.length, element: parent });
@@ -662,6 +860,9 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
     priceText,
     locationText,
     descriptionText,
+    descriptionTruncated,
+    // Only the selected description's own toggle is an affordance for the returned text.
+    descriptionToggle: observedDescription?.toggle ?? null,
     conditionText,
     conditionObserved,
     stateText,

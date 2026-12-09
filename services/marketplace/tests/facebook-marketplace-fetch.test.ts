@@ -113,6 +113,9 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace fetch', () => {
       price: 180,
       currency: 'USD',
       location: 'Portland, OR',
+      description: 'Solid wood desk with a smooth finish. Pickup near the park.',
+      // The full observed detail region, no cap clip and no collapse affordance on the fixture page.
+      description_coverage: 'observed_full',
       seller: {
         name: 'Sample Seller',
         url: `${synthetic.origin}/marketplace/profile/100000000000901/`
