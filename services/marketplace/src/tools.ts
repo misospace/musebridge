@@ -41,6 +41,11 @@ import {
   savedListingsOutputSchema,
   sellerInfoInputSchema,
   sellerInfoOutputSchema,
+  ownListingsInputSchema,
+  ownListingsOutputSchema,
+  listingPrepareInputSchema,
+  listingPrepareOutputSchema,
+  canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
   type ConversationThreadMessages,
@@ -259,6 +264,21 @@ export const TOOLS = [
     outputSchema: sellerInfoOutputSchema,
     requires: { marketplaceMethod: 'getSellerReputation' },
     definition: { riskClass: 'read', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_my_listings',
+    description: 'List the operator\'s OWN marketplace listings — the seller-management surface — as one bounded page. Read-only: it performs no provider write and saves nothing. Each listing carries a seller-facing status (active, pending, sold, or draft); an optional status filter narrows the set; the page echoes the owning account identity, the observed set size, and a sha-256 digest of the returned window, and offers a safe continuation cursor with truthful coverage. Registered only when the configured backend implements a validated own-listings read path; the live seller surface is unvalidated, so the fixture backend is the reference implementation.',
+    inputSchema: ownListingsInputSchema,
+    outputSchema: ownListingsOutputSchema,
+    requires: { marketplaceMethod: 'listOwnListings' },
+    definition: { riskClass: 'read', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_prepare',
+    description: 'Validate and canonicalize a prospective marketplace listing entirely locally and return the canonical payload with its authorization digest. Makes no provider call and needs no approval, but grants no approval and never publishes or schedules anything: the result is always status draft, published false, scheduled false. Text is trimmed and whitespace-collapsed, currency is upper-cased to a supported ISO 4217 code, and no image is fetched. A later approved publish would be authorized against the returned subject_digest.',
+    inputSchema: listingPrepareInputSchema,
+    outputSchema: listingPrepareOutputSchema,
+    definition: { riskClass: 'prepare', scope: marketplaceScope }
   },
   {
     name: 'marketplace_status',
@@ -645,6 +665,56 @@ export function registerMarketplaceTools(
             }
             output = { ok: true, backend: backendName, reputation };
           }
+        } else if (name === 'marketplace_my_listings') {
+          // The registration gate already withheld this tool when the backend lacks the method;
+          // this check keeps a directly-invoked dispatch path honest about the same boundary.
+          const listOwnListings = backend.listOwnListings;
+          if (!listOwnListings) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide an own-listings read path.');
+          const ownInput = parsed.data as z.infer<typeof ownListingsInputSchema>;
+          const page = await runOperation((signal) => listOwnListings.call(backend, ownInput, signal));
+          // The window counts own listings; a page wider than the requested limit is rejected whole,
+          // never sliced, so the cursor stays aligned with the backend's set.
+          if (page.listings.length > ownInput.limit) {
+            throw new TypeError('The own-listings page exceeds the requested window bound.');
+          }
+          // A page answering a status filter with a row of another status contradicts the request.
+          // Reject it whole before any digest — filtering locally would invalidate the page's own
+          // cursor and observed count, which describe the backend's set, not a filtered slice.
+          if (ownInput.status !== undefined && page.listings.some(({ status }) => status !== ownInput.status)) {
+            throw new TypeError('The own-listings page contradicts the requested status filter.');
+          }
+          // The digest is computed here over the served window (id + status) and the owning account,
+          // so it is deterministic for the returned page regardless of which backend produced it and
+          // never relies on a host backend reproducing the digest formula.
+          output = {
+            ok: true,
+            backend: backendName,
+            source: 'own_account',
+            account: page.account,
+            listings: page.listings,
+            observed_count: page.observed_count,
+            next_cursor: page.next_cursor,
+            coverage: page.coverage,
+            digest: subjectDigest({ account: page.account, window: page.listings.map(({ id, status }) => ({ id, status })) })
+          };
+        } else if (name === 'marketplace_listing_prepare') {
+          // No backend call: preparation is local validation and canonicalization. The token is
+          // minted first and the current local prospective publish payload (token + canonical
+          // listing) is what gets digested, so a later approved publish (#223) authorizes against
+          // exactly this digest — never the smaller raw input, and never fields added after
+          // authorization. Nothing is sent and no approval is implied.
+          const canonicalListing = canonicalizeProspectiveListing(parsed.data as z.infer<typeof listingPrepareInputSchema>);
+          const idempotencyToken = randomUUID();
+          output = {
+            ok: true,
+            backend: backendName,
+            status: 'draft',
+            published: false,
+            scheduled: false,
+            canonical_listing: canonicalListing,
+            idempotency_token: idempotencyToken,
+            subject_digest: subjectDigest({ idempotency_token: idempotencyToken, listing: canonicalListing })
+          };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
