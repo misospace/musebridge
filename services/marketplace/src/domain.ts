@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.21.0';
+export const SCHEMA_VERSION = '1.22.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -508,6 +508,19 @@ export const shoppingFetchOutputSchema = z.union([shoppingFetchSuccessSchema, ru
 // inventory, so `sold_out` is deliberately not produced by the live provider.
 export const eventStatusSchema = z.enum(['on_sale', 'off_sale', 'sold_out', 'cancelled', 'postponed', 'rescheduled', 'unknown']);
 
+// A confirmed local calendar date (#282), validated as a real proleptic date (leap-aware)
+// without ever parsing in the server timezone: each component must survive a UTC round trip.
+export const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYYY-MM-DD date').refine((value) => {
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}, 'Must be a valid calendar date');
+
+// How much of an event's start time the provider actually confirmed (#282): a validated
+// offset instant, a local calendar date with no usable time, or neither.
+export const eventTimePrecisionSchema = z.enum(['instant', 'date', 'unknown']);
+export type EventTimePrecision = z.infer<typeof eventTimePrecisionSchema>;
+
 export const eventAvailabilitySchema = z.object({
   provider: z.literal('ticketmaster'),
   id: listingIdSchema,
@@ -524,8 +537,21 @@ export const eventAvailabilitySchema = z.object({
   on_sale_start: isoDateTimeSchema.nullable(),
   on_sale_end: isoDateTimeSchema.nullable(),
   classifications: z.array(z.string().min(1).max(64)).max(6),
-  images: z.array(httpUrlSchema).max(6)
-}).strict();
+  images: z.array(httpUrlSchema).max(6),
+  local_date: calendarDateSchema.nullable().optional(),
+  time_precision: eventTimePrecisionSchema.optional()
+}).strict().superRefine((event, ctx) => {
+  // Consistency applies only when timing fields are present; local_date is never required to match starts_at's local day.
+  if (event.time_precision === 'instant' && event.starts_at === null) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision instant requires starts_at', path: ['time_precision'] });
+  }
+  if (event.time_precision === 'date' && !(event.starts_at === null && typeof event.local_date === 'string')) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision date requires starts_at null and local_date present', path: ['time_precision'] });
+  }
+  if (event.time_precision === 'unknown' && !(event.starts_at === null && (event.local_date === null || event.local_date === undefined))) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision unknown requires starts_at null and no confirmed local_date', path: ['time_precision'] });
+  }
+});
 
 export type EventAvailability = z.infer<typeof eventAvailabilitySchema>;
 

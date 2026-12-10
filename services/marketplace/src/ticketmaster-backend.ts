@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
-import { eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
+import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
 import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -219,6 +219,22 @@ function isoWithOffset(value: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+// A date placeholder is never a confirmed calendar date; Set lookup per #248.
+const DATE_UNCONFIRMED_STATUS_CODES = new Set(['tbd', 'tba']);
+
+// The provider's confirmed local calendar date, or null: date-TBD/TBA flags or a TBD/TBA
+// status code invalidate `localDate`; anything else must pass the leap-aware schema as-is.
+function confirmedLocalDate(item: Record<string, any>): string | null {
+  const dates = item.dates;
+  const start = dates?.start;
+  if (!start || typeof start !== 'object') return null;
+  if (start.dateTBD === true || start.dateTBA === true) return null;
+  const statusCode = dates?.status?.code;
+  if (typeof statusCode === 'string' && DATE_UNCONFIRMED_STATUS_CODES.has(statusCode.trim().toLowerCase())) return null;
+  const parsed = calendarDateSchema.safeParse(start.localDate);
+  return parsed.success ? parsed.data : null;
+}
+
 function mapEvent(value: unknown): EventAvailability | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
@@ -228,10 +244,14 @@ function mapEvent(value: unknown): EventAvailability | null {
   if (!id || typeof name !== 'string' || typeof url !== 'string') return null;
 
   const price = priceFromRanges(item.priceRanges);
+  const startsAt = isoWithOffset(item.dates?.start?.dateTime);
+  const localDate = confirmedLocalDate(item);
   const event = {
     provider: 'ticketmaster', id, url, name,
     // TBD/TBA or a date without a local time has no instant; never fabricate an offset.
-    starts_at: isoWithOffset(item.dates?.start?.dateTime),
+    starts_at: startsAt,
+    local_date: localDate,
+    time_precision: startsAt !== null ? 'instant' as const : localDate !== null ? 'date' as const : 'unknown' as const,
     timezone: typeof item.dates?.timezone === 'string' && item.dates.timezone ? item.dates.timezone : null,
     status: statusFromCode(item.dates?.status?.code),
     price_min: price.min, price_max: price.max, currency: price.currency,
