@@ -17,8 +17,10 @@ depends on severity and complexity, so no fixed patch deadline is promised.
 
 ## Supported versions
 
-- The `main` branch is supported. Musebridge publishes no release artifacts,
-  so `main` is the only supported version.
+- The `main` branch is supported.
+- The published GHCR image `ghcr.io/misospace/marketplace-mcp` is supported:
+  the `main`, semantic version, and SHA image tags. Older images are not
+  guaranteed security fixes.
 
 ## Scope
 
