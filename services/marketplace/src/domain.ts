@@ -128,8 +128,10 @@ export const LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fa
 export const listingConditionSchema = z.enum(LISTING_CONDITIONS);
 export type ListingCondition = typeof LISTING_CONDITIONS[number];
 
-// One currency vocabulary for every served unit; the consumer listing pin matches prepared and own listings (#315).
-const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
+// Upper-case 3-letter currency shape for every served unit (#315); prepared and own listings add
+// an ISO 4217 registry refine, so the consumer contract alone still admits a code like `ABC`.
+export const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
+const currencyCodeSchema = z.string().regex(CURRENCY_CODE_PATTERN, 'Must be an ISO 4217 currency code');
 
 const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),

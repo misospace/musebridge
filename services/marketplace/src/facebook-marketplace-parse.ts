@@ -1,4 +1,5 @@
 import {
+  CURRENCY_CODE_PATTERN,
   listingSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
@@ -68,8 +69,6 @@ export const CURRENCY_SYMBOLS: Readonly<Record<string, string>> = {
 };
 
 const ISO_CURRENCIES = ['USD', 'CAD', 'AUD', 'GBP', 'EUR', 'JPY', 'INR', 'MXN', 'BRL', 'CHF', 'NZD', 'HKD', 'SGD', 'KRW', 'SEK', 'NOK', 'DKK', 'PLN', 'TRY', 'ZAR'] as const;
-// Mirrors the consumer listing contract's currency pin (#315); the fetch path fails closed on anything else.
-const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
 export const COMMA_DECIMAL_CURRENCIES: ReadonlySet<string> = new Set(['EUR', 'TRY', 'BRL', 'SEK', 'NOK', 'DKK', 'PLN']);
 const DOLLAR_CURRENCIES = new Set(['USD', 'CAD', 'AUD', 'NZD', 'HKD', 'SGD', 'MXN', 'BRL']);
 const SORTED_SYMBOLS = Object.keys(CURRENCY_SYMBOLS).sort((a, b) => b.length - a.length);
