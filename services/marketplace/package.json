@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "lint": "oxlint src tests",
+    "lint": "oxlint src tests scripts",
     "start": "node dist/index.js"
   },
   "dependencies": {
