@@ -633,6 +633,7 @@ export function extractMarketplaceItem(options: ExtractMarketplaceItemOptions): 
       if (raw.length > room && /\S/.test(raw.slice(room))) overflowHasText = true;
       if (block) parts.push(LINE_BOUNDARY);
     }
+    // oxlint-disable-next-line no-control-regex -- \u0001 is the LINE_BOUNDARY sentinel folded into newlines
     const text = parts.join('').replace(/\r\n?/g, '\n').replace(/[\s\u0001]*\u0001[\s\u0001]*/g, '\n').trim();
     return { text, truncated: text.length > maxDescriptionLength || overflowHasText, toggle };
   };

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserSessionManager } from '../src/browser.js';
-import { ProviderError, SurfaceDisabledError } from '../src/backend.js';
+import { ProviderError } from '../src/backend.js';
 import { FacebookSessionProbe } from '../src/facebook.js';
 import { FacebookMessengerBackend } from '../src/facebook-messenger-backend.js';
 import { consumerThreadsListInputSchema, consumerThreadsSearchInputSchema } from '../src/domain.js';

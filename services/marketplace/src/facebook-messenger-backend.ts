@@ -10,7 +10,6 @@ import {
   consumerThreadsListInputSchema,
   consumerThreadsSearchInputSchema,
   type ConversationDraft,
-  type ConversationThread,
   type ConversationThreadMessages,
 } from './domain.js';
 import {
@@ -38,7 +37,6 @@ import {
 } from './facebook-messenger-url.js';
 import {
   buildConsumerMenuUrl,
-  CONSUMER_MENU_PATHNAME
 } from './facebook-consumer-url.js';
 import {
   extractConsumerMenuPage,

@@ -1,0 +1,20 @@
+{
+  "rules": {
+    "no-unused-vars": "error",
+    "no-debugger": "error",
+    "no-constant-condition": "error",
+    "no-dupe-keys": "error",
+    "no-unreachable": "error",
+    "no-control-regex": "error",
+    "no-useless-spread": "warn",
+    "no-useless-escape": "warn",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-redundant-type-constituents": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/unbound-method": "off"
+  }
+}

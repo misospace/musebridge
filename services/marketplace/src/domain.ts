@@ -327,6 +327,7 @@ export type ThreadsListInput = z.infer<typeof threadsListInputSchema>;
 export type ThreadReadInput = z.infer<typeof threadReadInputSchema>;
 
 // Shared outbound shapes so a prepared draft and a sent message can never drift apart.
+// oxlint-disable-next-line no-control-regex -- rejecting control characters is the contract itself
 const outboundMessageSchema = z.string().min(1).max(2000).regex(/^[^\u0000-\u001F\u007F]+$/, 'message must not contain control characters');
 const idempotencyTokenSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/);
 
@@ -1025,6 +1026,7 @@ export const consumerThreadsSearchInputSchema = z.object({
   // Strict query input: trimmed, bounded, non-blank, and free of control characters — the same
   // character discipline as the outbound message contract, documented in the tool contract (#79).
   query: z.string().trim().min(1).max(MAX_QUERY_LENGTH)
+    // oxlint-disable-next-line no-control-regex -- rejecting control characters is the contract itself
     .regex(/^[^\u0000-\u001F\u007F]+$/, 'query must not contain control characters')
     .regex(/\S/),
   limit: z.number().int().min(1).max(20).default(10)
