@@ -68,6 +68,8 @@ export const CURRENCY_SYMBOLS: Readonly<Record<string, string>> = {
 };
 
 const ISO_CURRENCIES = ['USD', 'CAD', 'AUD', 'GBP', 'EUR', 'JPY', 'INR', 'MXN', 'BRL', 'CHF', 'NZD', 'HKD', 'SGD', 'KRW', 'SEK', 'NOK', 'DKK', 'PLN', 'TRY', 'ZAR'] as const;
+// Mirrors the consumer listing contract's currency pin (#315); the fetch path fails closed on anything else.
+const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
 export const COMMA_DECIMAL_CURRENCIES: ReadonlySet<string> = new Set(['EUR', 'TRY', 'BRL', 'SEK', 'NOK', 'DKK', 'PLN']);
 const DOLLAR_CURRENCIES = new Set(['USD', 'CAD', 'AUD', 'NZD', 'HKD', 'SGD', 'MXN', 'BRL']);
 const SORTED_SYMBOLS = Object.keys(CURRENCY_SYMBOLS).sort((a, b) => b.length - a.length);
@@ -581,17 +583,17 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
 
   const page = input.page;
   const priceResult = parseMarketplacePrice(page.priceText ?? '', input.fallbackCurrency ?? '');
-  let currency = (priceResult.currency || input.fallbackCurrency || '').toUpperCase().slice(0, 3);
+  let currency = (priceResult.currency || input.fallbackCurrency || '').toUpperCase();
   if (priceResult.marker === '$') {
     // A bare "$" is ambiguous across dollar currencies, so only a resolved dollar market can identify it.
-    const resolved = (input.fallbackCurrency ?? '').toUpperCase().slice(0, 3);
+    const resolved = (input.fallbackCurrency ?? '').toUpperCase();
     if (!DOLLAR_CURRENCIES.has(resolved)) {
       return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item uses an ambiguous dollar currency that could not be determined.' };
     }
     currency = resolved;
   }
-  // An arbitrary configured market must never stand in for an unknown currency.
-  if (!currency) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' };
+  // An arbitrary configured market must never stand in for an unknown currency; anything outside the contract's upper-case 3-letter pin fails closed (#315).
+  if (!CURRENCY_CODE_PATTERN.test(currency)) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' };
   const sellerUrl = canonicalSellerUrl(page.sellerHref, input.url);
   const sellerName = page.sellerName?.trim();
   const seller = sellerUrl || sellerName

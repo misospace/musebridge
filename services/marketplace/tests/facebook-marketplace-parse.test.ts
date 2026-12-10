@@ -526,6 +526,11 @@ describe('Marketplace item parsing', () => {
       .toMatchObject({ kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' });
   });
 
+  it('fails closed when the fallback currency is not an upper-case 3-letter code', () => {
+    expect(interpretMarketplaceItem(itemInput(itemPage({ priceText: null }), 'us')))
+      .toMatchObject({ kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' });
+  });
+
   it('uses active only for a rendered fetch item and sold when the item region says Sold', () => {
     const active = interpretMarketplaceItem(itemInput());
     const sold = interpretMarketplaceItem(itemInput(itemPage({ stateText: 'Vintage bicycle\n$450\nSold' })));
