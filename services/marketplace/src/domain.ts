@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.22.0';
+export const SCHEMA_VERSION = '1.23.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -329,7 +329,10 @@ export type ThreadReadInput = z.infer<typeof threadReadInputSchema>;
 // Shared outbound shapes so a prepared draft and a sent message can never drift apart.
 // oxlint-disable-next-line no-control-regex -- rejecting control characters is the contract itself
 const outboundMessageSchema = z.string().min(1).max(2000).regex(/^[^\u0000-\u001F\u007F]+$/, 'message must not contain control characters');
-const idempotencyTokenSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/);
+// Shared by messenger prepare/send and marketplace listing prepare/publish: the same token grammar
+// binds a prepared payload to its later approved action, so a #223 publish carries the token #222
+// minted and digests identically to the prepare payload the grant was approved over.
+export const idempotencyTokenSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/);
 
 // Messenger send contract (#63). The idempotency token is embedded in the sent message so a
 // timed-out send can be reconciled against the thread before any retry (never resent blindly).
@@ -1444,6 +1447,53 @@ export const listingPrepareSuccessSchema = z.object({
 }).strict();
 
 export const listingPrepareOutputSchema = z.union([listingPrepareSuccessSchema, runtimeFailureSchema]);
+
+// Approved marketplace listing publish (#223). The input is exactly the prepare-published payload —
+// `{ idempotency_token, listing }` where `listing` is the canonical `PreparedListing` #222 returned —
+// so dispatch's `subjectDigest(parsed.data)` reproduces prepare's `subject_digest` and the single-use
+// grant authorizes precisely this publish. `listing` reuses `preparedListingSchema` unchanged, and no
+// field is added or resolved after authorization: publish ships the approved listing whole, never the
+// raw #222 input. Risk class `send` — it needs a single-use approval grant and never self-issues one.
+export const listingPublishInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing: preparedListingSchema
+}).strict();
+
+export type ListingPublishInput = z.infer<typeof listingPublishInputSchema>;
+
+// Publish outcome vocabulary. `published` is a provider-confirmed create carrying a canonical listing
+// id (and a canonical URL when the provider proves one); `unknown` means the submit was dispatched but
+// its outcome was never confirmed, so the caller reconciles against own-listing state before any retry
+// and never blind-resubmits. An ambiguous submit is never reported as a guessed success or failure.
+export const listingPublishStatusSchema = z.enum(['published', 'unknown']);
+export type ListingPublishStatus = z.infer<typeof listingPublishStatusSchema>;
+
+export const listingPublishSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  status: listingPublishStatusSchema,
+  // Canonical provider identity, proven only when `status` is `published`.
+  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+  url: httpUrlSchema.nullable(),
+  // Echo of the token the grant was bound to, so the caller reconciles this publish later.
+  idempotency_token: idempotencyTokenSchema,
+  // Only on an unconfirmed submit: the required next step, and the reason a retry is a new approval.
+  reconciliation: z.literal('reconcile_before_retry').optional()
+}).strict().superRefine((result, ctx) => {
+  if (result.status === 'published' && result.listing_id === null) {
+    ctx.addIssue({ code: 'custom', message: 'a published result must carry a canonical provider listing id', path: ['listing_id'] });
+  }
+  if (result.status === 'unknown') {
+    if (result.listing_id !== null || result.url !== null) {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== 'reconcile_before_retry') {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+    }
+  }
+});
+
+export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];

@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -45,6 +45,8 @@ import {
   ownListingsOutputSchema,
   listingPrepareInputSchema,
   listingPrepareOutputSchema,
+  listingPublishInputSchema,
+  listingPublishOutputSchema,
   canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
@@ -279,6 +281,14 @@ export const TOOLS = [
     inputSchema: listingPrepareInputSchema,
     outputSchema: listingPrepareOutputSchema,
     definition: { riskClass: 'prepare', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_publish',
+    description: 'Publish one previously prepared marketplace listing, authorized by a single-use approval grant bound to the exact prepared payload. This is a real external write: it submits the canonical_listing and idempotency_token returned by marketplace_listing_prepare unchanged, adding or resolving no field after authorization, and is registered only when the configured backend implements a validated provider create path. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed publish (canonical listing id and URL) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing publishes autonomously.',
+    inputSchema: listingPublishInputSchema,
+    outputSchema: listingPublishOutputSchema,
+    requires: { marketplaceMethod: 'publishListing' },
+    definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
     name: 'marketplace_status',
@@ -715,6 +725,32 @@ export function registerMarketplaceTools(
             idempotency_token: idempotencyToken,
             subject_digest: subjectDigest({ idempotency_token: idempotencyToken, listing: canonicalListing })
           };
+        } else if (name === 'marketplace_listing_publish') {
+          // The registration gate withheld this tool when the backend lacks the create path; this
+          // check keeps a directly-invoked dispatch path honest about the same boundary.
+          const publishListing = backend.publishListing;
+          if (!publishListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing publish path.');
+          const publishInput = parsed.data as z.infer<typeof listingPublishInputSchema>;
+          // The grant was consumed above against subjectDigest(parsed.data) — exactly the digest
+          // marketplace_listing_prepare published over { idempotency_token, listing } — so this call is
+          // authorized for precisely the approved payload and publishes it whole, adding no field. It
+          // runs ONCE: dispatch never resubmits. A submit interrupted after it went out (TIMEOUT, or a
+          // failure whose submit was triggered) is reported as unknown — never a guessed success, never a
+          // resend. A failure strictly before submit keeps its typed error shape, so the caller learns
+          // nothing was published and may seek a fresh approval. Reconciliation before any retry is the
+          // caller's own-listing read; the spent grant makes a blind replay impossible.
+          let receipt: ListingPublishReceipt;
+          try {
+            receipt = await runOperation((signal) => publishListing.call(backend, publishInput, signal));
+          } catch (error) {
+            const reconcilable = error instanceof ProviderError
+              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
+            if (!reconcilable) throw error;
+            receipt = { status: 'unknown' };
+          }
+          output = receipt.status === 'published'
+            ? { ok: true, backend: backendName, status: 'published', listing_id: receipt.listing_id, url: receipt.url, idempotency_token: publishInput.idempotency_token }
+            : { ok: true, backend: backendName, status: 'unknown', listing_id: null, url: null, idempotency_token: publishInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));

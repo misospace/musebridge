@@ -21,6 +21,7 @@ import {
   ownListingsInputSchema,
   decodeOwnListingsCursor,
   encodeOwnListingsCursor,
+  listingPublishInputSchema,
   searchInputSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
@@ -84,6 +85,17 @@ export interface OwnListingsPage {
   coverage: OwnListingsCoverage;
 }
 
+// The publish outcome a marketplace backend reports for one approved create (#223). `published` is a
+// provider-confirmed create carrying a canonical listing id (and a canonical URL when the provider
+// proves one); `unknown` means the submit was dispatched but its outcome was never confirmed. A
+// failure that happened strictly BEFORE submit is never reported here — the backend throws a typed
+// ProviderError without `submit_triggered`, so dispatch surfaces it as a not-submitted failure. An
+// interruption AFTER submit throws TIMEOUT or a `submit_triggered` ProviderError, which dispatch maps
+// to `unknown` without resubmitting. The backend never returns `published` for an unconfirmed submit.
+export type ListingPublishReceipt =
+  | { readonly status: 'published'; readonly listing_id: string; readonly url: string | null }
+  | { readonly status: 'unknown' };
+
 // One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
 // block was attributed to, and the listing it was read from. The reference lookup ties an
 // observation to the listing's own current seller and refuses contradiction rather than serving it.
@@ -130,8 +142,22 @@ export interface MarketplaceBackend {
   // Own-listings read path (#222). Optional on purpose: the live Facebook seller surface is
   // unvalidated (docs/seller-listing-contract-research.md gates 1-3 pending), so a backend without
   // a validated own-listings source keeps the tool unregistered rather than advertising a route it
-  // cannot serve. Read-only — publish, edit, mark-sold, and removal are out of scope here.
+  // cannot serve. This read performs no write; the approved publish is the separate `publishListing`
+  // method (#223), and edit, mark-sold, and removal remain out of scope here.
   listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
+  // Approved listing publish (#223) — the ONLY write on this surface. Optional on purpose: a backend
+  // without a validated provider create path keeps the tool unregistered rather than advertising a
+  // write route it cannot serve. The input is the exact digest-bound prepared payload the single-use
+  // grant authorized (`{ idempotency_token, listing }`); the backend publishes it whole and adds or
+  // resolves no field after authorization. It returns a `ListingPublishReceipt`: `published` with a
+  // canonical id/URL only for a provider-confirmed create, `unknown` when the submit went out but its
+  // outcome was unconfirmed. A pre-submit failure throws a typed ProviderError WITHOUT `submit_triggered`
+  // (dispatch reports not-submitted); an interruption AFTER submit throws TIMEOUT or a `submit_triggered`
+  // ProviderError (dispatch maps to `unknown` and never resubmits). The backend never guesses a result,
+  // never solves a challenge/checkpoint/2FA (those throw a session/challenge code for the human flow),
+  // and the live Facebook create path is unvalidated (docs/seller-listing-contract-research.md) — so the
+  // fixture backend is the reference implementation and no live route, selector, or field may be invented.
+  publishListing?(input: ReturnType<typeof listingPublishInputSchema.parse>, signal: AbortSignal): Promise<ListingPublishReceipt> | ListingPublishReceipt;
 }
 
 // The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
@@ -326,6 +352,9 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
+  // Per-instance store of listings created through publishListing (#223), keyed by the caller's
+  // idempotency token so a replay of the same token reconciles to the original create, never a second.
+  private readonly publishedListings = new Map<string, { listing_id: string; url: string }>();
 
   constructor(
     private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
@@ -506,6 +535,22 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       next_cursor: hasMore ? encodeOwnListingsCursor(offset + window.length) : null,
       coverage: hasMore ? 'bounded' : 'complete'
     };
+  }
+
+  // The reference approved publish (#223): a synthetic provider create that keys each new listing by
+  // the caller's idempotency token. A replay of the SAME token — a fresh grant re-presenting the same
+  // prepared payload — returns the original create rather than minting a duplicate, the provider-side
+  // idempotency that makes the caller's "reconcile before retry" safe. It holds the create set in full
+  // by construction, so it confirms and returns a canonical id and URL; it contacts no provider and
+  // navigates nothing. Pre-submit failures and post-submit unknown outcomes are exercised through
+  // injected backends, exactly as messenger_send's timeout path is.
+  publishListing(input: ReturnType<typeof listingPublishInputSchema.parse>, _signal: AbortSignal): ListingPublishReceipt {
+    const existing = this.publishedListings.get(input.idempotency_token);
+    if (existing) return { status: 'published', listing_id: existing.listing_id, url: existing.url };
+    const listing_id = `fixture-published-${String(this.publishedListings.size + 1).padStart(3, '0')}`;
+    const url = `https://example.com/marketplace/listing/${listing_id}`;
+    this.publishedListings.set(input.idempotency_token, { listing_id, url });
+    return { status: 'published', listing_id, url };
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {

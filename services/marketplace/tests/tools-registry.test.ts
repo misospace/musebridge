@@ -112,6 +112,7 @@ describe('tool registry declaration', () => {
     expect(gatedTools.map(({ name }) => name).sort()).toEqual([
       'consumer_threads_list',
       'consumer_threads_search',
+      'marketplace_listing_publish',
       'marketplace_my_listings',
       'marketplace_saved_listings',
       'marketplace_seller_info',
