@@ -131,7 +131,7 @@ export type ListingCondition = typeof LISTING_CONDITIONS[number];
 // Upper-case 3-letter currency shape for every served unit (#315); prepared and own listings add
 // an ISO 4217 registry refine, so the consumer contract alone still admits a code like `ABC`.
 export const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
-const currencyCodeSchema = z.string().regex(CURRENCY_CODE_PATTERN, 'Must be an ISO 4217 currency code');
+const currencyCodeSchema = z.string().regex(CURRENCY_CODE_PATTERN, 'Must be an upper-case 3-letter currency code');
 
 const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
