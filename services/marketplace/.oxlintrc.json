@@ -4,6 +4,9 @@
     "no-debugger": "error",
     "no-constant-condition": "error",
     "no-dupe-keys": "error",
-    "no-unreachable": "error"
+    "no-unreachable": "error",
+    "no-control-regex": "warn",
+    "no-useless-spread": "warn",
+    "no-useless-escape": "warn"
   }
 }
