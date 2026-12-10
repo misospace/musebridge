@@ -19,6 +19,7 @@ import {
   decodeSavedListingsCursor,
   encodeSavedListingsCursor,
   ownListingsInputSchema,
+  ownListingSchema,
   decodeOwnListingsCursor,
   encodeOwnListingsCursor,
   listingPublishInputSchema,
@@ -54,6 +55,7 @@ import {
   type ThreadsProfile,
   type ThreadsReply
 } from './domain.js';
+import { subjectDigest } from './authorization.js';
 import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OWN_LISTINGS, FIXTURE_OWN_LISTINGS_ACCOUNT, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
 import { listingMatchesSearchFilters, sortListingsForSearchOrder } from './marketplace-search-filters.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
@@ -157,6 +159,16 @@ export interface MarketplaceBackend {
   // never solves a challenge/checkpoint/2FA (those throw a session/challenge code for the human flow),
   // and the live Facebook create path is unvalidated (docs/seller-listing-contract-research.md) — so the
   // fixture backend is the reference implementation and no live route, selector, or field may be invented.
+  // A backend that implements this method takes on the retry-safety boundary the `unknown` result
+  // advertises: the `idempotency_token` must dedupe against provider state that survives a service
+  // restart or a second replica, bound to the EXACT payload the grant authorized — a replay of the token
+  // with the same payload reconciles to the original create, a replay with a different payload is a
+  // typed pre-submit refusal, never a second create and never another payload's receipt. Single-use
+  // grant consumption only stops replay of the spent grant; a retry after an `unknown` submit is a
+  // fresh approval, and this provider-side boundary is what keeps it from duplicating. A backend whose
+  // idempotency state cannot cross a restart cannot establish that boundary and must not implement this
+  // method. Registration additionally requires `listOwnListings`, so publish is never advertised where
+  // the documented reconcile-via-own-listings path has no read the caller can actually perform.
   publishListing?(input: ReturnType<typeof listingPublishInputSchema.parse>, signal: AbortSignal): Promise<ListingPublishReceipt> | ListingPublishReceipt;
 }
 
@@ -345,6 +357,15 @@ export function renderDeliveredMessage(input: ThreadSendInput): string {
   return `${input.message} [${input.idempotency_token}]`;
 }
 
+// One create the fixture's synthetic provider persisted for an approved publish (#223): the digest of
+// the exact payload the create was authorized for, plus the seller-side record the publish put into
+// the own-listings state. Exported because the create-store seam below is part of the constructor
+// signature a host or test may type against.
+export interface FixturePublishedListing {
+  readonly payload_digest: string;
+  readonly record: OwnListing;
+}
+
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
   // The synthetic catalog holds condition and posting time for its entries by construction, so the
@@ -352,13 +373,15 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
-  // Per-instance store of listings created through publishListing (#223), keyed by the caller's
-  // idempotency token so a replay of the same token reconciles to the original create, never a second.
-  private readonly publishedListings = new Map<string, { listing_id: string; url: string }>();
 
   constructor(
     private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
-    private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS
+    private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS,
+    // The synthetic provider's created publishes (#223), keyed by the caller's idempotency token. One
+    // store backs both the token dedupe and the own-listings read, so a created listing is always
+    // discoverable through the documented reconcile-before-retry path; it is injectable so one state
+    // object can outlive a backend instance, modeling provider state surviving a service restart.
+    private readonly publishedListings: Map<string, FixturePublishedListing> = new Map()
   ) {}
 
   search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
@@ -513,15 +536,19 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     };
   }
 
-  // The reference own-listings read (#222): the fixture holds its whole synthetic own set by
-  // construction, so the filtered count and exhaustion are exact. A status filter narrows the held
-  // set before windowing; a cursor landing at or past the end (only possible if the set shrank
-  // between pages) yields an empty window with 'unknown' coverage, never a false completion. The
-  // window never exceeds the requested limit, and the dispatch layer computes the digest.
+  // The reference own-listings read (#222): the fixture holds its whole synthetic own set — the seeded
+  // seller records plus every create its publishListing made, in creation order — by construction, so
+  // the filtered count and exhaustion are exact and a listing an approved publish created is
+  // discoverable through this read, which is what the reconcile-before-retry contract promises. A
+  // status filter narrows the held set before windowing; a cursor landing at or past the end (only
+  // possible if the set shrank between pages) yields an empty window with 'unknown' coverage, never a
+  // false completion. The window never exceeds the requested limit, and the dispatch layer computes the
+  // digest.
   listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
+    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)];
     const matching = input.status === undefined
-      ? FIXTURE_OWN_LISTINGS
-      : FIXTURE_OWN_LISTINGS.filter((listing) => listing.status === input.status);
+      ? held
+      : held.filter((listing) => listing.status === input.status);
     const offset = input.cursor === undefined ? 0 : decodeOwnListingsCursor(input.cursor);
     const window = matching.slice(offset, offset + input.limit);
     if (window.length === 0) {
@@ -537,19 +564,39 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     };
   }
 
-  // The reference approved publish (#223): a synthetic provider create that keys each new listing by
-  // the caller's idempotency token. A replay of the SAME token — a fresh grant re-presenting the same
-  // prepared payload — returns the original create rather than minting a duplicate, the provider-side
-  // idempotency that makes the caller's "reconcile before retry" safe. It holds the create set in full
-  // by construction, so it confirms and returns a canonical id and URL; it contacts no provider and
+  // The reference approved publish (#223): a synthetic provider create keyed by the caller's
+  // idempotency token AND bound to the exact authorized payload. A replay of the token carrying the
+  // same payload — a fresh grant re-presenting the same prepared listing after an unknown submit —
+  // reconciles to the original create rather than minting a duplicate; a replay of the token under a
+  // DIFFERENT payload is refused as a typed pre-submit error, so a separately approved changed payload
+  // can never return an unrelated prior receipt. Each create lands in the own-listings state this
+  // backend serves, so the reconcile read can discover it. It holds the create set in full by
+  // construction, so it confirms and returns a canonical id and URL; it contacts no provider and
   // navigates nothing. Pre-submit failures and post-submit unknown outcomes are exercised through
   // injected backends, exactly as messenger_send's timeout path is.
   publishListing(input: ReturnType<typeof listingPublishInputSchema.parse>, _signal: AbortSignal): ListingPublishReceipt {
+    const payloadDigest = subjectDigest({ idempotency_token: input.idempotency_token, listing: input.listing });
     const existing = this.publishedListings.get(input.idempotency_token);
-    if (existing) return { status: 'published', listing_id: existing.listing_id, url: existing.url };
+    if (existing) {
+      if (existing.payload_digest !== payloadDigest) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The idempotency token is already bound to a different listing payload.');
+      }
+      return { status: 'published', listing_id: existing.record.id, url: existing.record.url };
+    }
     const listing_id = `fixture-published-${String(this.publishedListings.size + 1).padStart(3, '0')}`;
     const url = `https://example.com/marketplace/listing/${listing_id}`;
-    this.publishedListings.set(input.idempotency_token, { listing_id, url });
+    const record = ownListingSchema.parse({
+      id: listing_id,
+      status: 'active',
+      title: input.listing.title,
+      price: input.listing.price,
+      currency: input.listing.currency,
+      location: input.listing.location,
+      url,
+      posted_at: new Date().toISOString(),
+      updated_at: null
+    });
+    this.publishedListings.set(input.idempotency_token, { payload_digest: payloadDigest, record });
     return { status: 'published', listing_id, url };
   }
 

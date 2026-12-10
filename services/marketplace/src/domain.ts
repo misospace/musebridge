@@ -1478,10 +1478,16 @@ export const listingPublishSuccessSchema = z.object({
   // Echo of the token the grant was bound to, so the caller reconciles this publish later.
   idempotency_token: idempotencyTokenSchema,
   // Only on an unconfirmed submit: the required next step, and the reason a retry is a new approval.
+  // A confirmed publish has nothing left to reconcile, so it must not carry the directive.
   reconciliation: z.literal('reconcile_before_retry').optional()
 }).strict().superRefine((result, ctx) => {
-  if (result.status === 'published' && result.listing_id === null) {
-    ctx.addIssue({ code: 'custom', message: 'a published result must carry a canonical provider listing id', path: ['listing_id'] });
+  if (result.status === 'published') {
+    if (result.listing_id === null) {
+      ctx.addIssue({ code: 'custom', message: 'a published result must carry a canonical provider listing id', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'a confirmed publish has nothing to reconcile before retry', path: ['reconciliation'] });
+    }
   }
   if (result.status === 'unknown') {
     if (result.listing_id !== null || result.url !== null) {

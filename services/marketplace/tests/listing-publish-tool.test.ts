@@ -114,14 +114,16 @@ function buildGrant(input: ListingPublishInput, overrides: Partial<GrantFields> 
 type PublishBehavior = 'published' | 'unknown' | 'timeout' | 'submit-upstream' | 'upstream' | 'session-invalid';
 
 // A marketplace backend whose publishListing serves one behavior and counts every call, so a test can
-// assert the authorized submit runs exactly once and is never resubmitted. The other MarketplaceBackend
-// methods are inert stubs: a publish call never consults them.
+// assert the authorized submit runs exactly once and is never resubmitted. The registration gate
+// requires the own-listings reconciliation read alongside the create path, so the stub serves an inert
+// empty page; a publish call never consults it.
 function fakeMarketplace(behavior: PublishBehavior) {
   const calls = { publishListing: 0 };
   const backend: MarketplaceBackend = {
     name: 'fixture',
     search: () => ({ listings: [], coverage: { scope: 'observed_window', observed_cards: 0, truncated: false, completeness: 'provider_confirmed' } }),
     fetch: () => null,
+    listOwnListings: () => ({ account: { id: 'fake-account', name: 'Fake Seller' }, listings: [], observed_count: 0, next_cursor: null, coverage: 'complete' }),
     publishListing: () => {
       calls.publishListing += 1;
       if (behavior === 'published') return { status: 'published', listing_id: 'pub-listing-001', url: 'https://example.com/marketplace/listing/pub-listing-001' };
@@ -222,8 +224,9 @@ describe('marketplace_listing_publish grant enforcement', () => {
     expect(second.isError).toBe(true);
     expect(second.structuredContent).toEqual({ ok: false, error: { code: 'ACTION_FORBIDDEN', message: 'The approval grant has already been used.' } });
 
-    // Single-use consumption is the duplicate-publish guard after a timeout or restart: the spent grant
-    // cannot authorize a second publish, and the second call never reaches the create path.
+    // Consumption closes a replay of THIS grant: the second call never reaches the create path. It is
+    // not the guard against a fresh approval — that boundary is the backend's provider-side token
+    // idempotency, proven over the real retry path in the reconciliation section below.
     expect(calls.publishListing).toBe(1);
   });
 });
@@ -329,9 +332,11 @@ describe('marketplace_listing_publish prepare-to-publish digest binding', () => 
     expect(structured).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001', idempotency_token: token });
   });
 
-  it('treats a replayed publish of the same token against the same provider as a no-duplicate reconcile', async () => {
-    // Two separately-approved publishes that carry the SAME idempotency token (a caller that retried
-    // after an unknown submit, with a fresh grant) reach the same provider create rather than a second.
+  it('treats a replayed publish of the same token and payload against the same provider as a no-duplicate reconcile', async () => {
+    // Two separately-approved publishes that carry the SAME idempotency token AND the same canonical
+    // payload (a caller that retried after an unknown submit, with a fresh grant) reach the same
+    // provider create rather than a second. A DIFFERENT payload under the token is a separate case:
+    // see the payload-binding test in the reconciliation section below.
     const input = publishInput();
     const backend = new FixtureBackend();
     let callIndex = 0;
@@ -346,6 +351,141 @@ describe('marketplace_listing_publish prepare-to-publish digest binding', () => 
     // Same token, same canonical id and URL: the create was reconciled to the original, not duplicated.
     expect(second.structuredContent.listing_id).toBe(first.structuredContent.listing_id);
     expect(second.structuredContent.url).toBe(first.structuredContent.url);
+  });
+});
+
+// The retry boundary #223 advertises is provider-side: after an `unknown` submit the caller reconciles
+// through the own-listings read, and the retry that follows arrives as a FRESH grant whose spend-grant
+// guard no longer applies. These cases prove the fixture reference honors that contract end to end:
+// creates land in the own-listings state, the token reconciles the retry, and the state can outlive
+// the backend instance it was created through.
+describe('marketplace_listing_publish provider reconciliation boundary', () => {
+  function hmacAuthorizer() {
+    return new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() });
+  }
+
+  // A FixtureBackend whose first publishListing submit throws TIMEOUT AFTER the create was persisted —
+  // the fixture equivalent of a submit that went out before the connection died.
+  function ambiguousSubmit(provider: FixtureBackend) {
+    const calls = { publishListing: 0 };
+    const backend: MarketplaceBackend = {
+      name: provider.name,
+      search: (input, signal) => provider.search(input, signal),
+      fetch: (input, signal) => provider.fetch(input, signal),
+      listOwnListings: (input, signal) => provider.listOwnListings(input, signal),
+      publishListing: (input, signal) => {
+        calls.publishListing += 1;
+        const receipt = provider.publishListing(input, signal);
+        if (calls.publishListing === 1) throw new ProviderError('TIMEOUT', 'The listing create timed out after its submit went out.');
+        return receipt;
+      }
+    };
+    return { backend, calls };
+  }
+
+  async function ownListingRows(handlers: CapturedHandlers): Promise<Array<Record<string, unknown>>> {
+    const page = await invoke(handlers, 'marketplace_my_listings', {});
+    expect(page.isError).toBe(false);
+    return page.structuredContent.listings as Array<Record<string, unknown>>;
+  }
+
+  it('keeps a confirmed create in the own-listings state the reconcile read serves', async () => {
+    const input = publishInput();
+    const handlers = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const published = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(published.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001' });
+
+    const page = await invoke(handlers, 'marketplace_my_listings', {});
+    expect(page.structuredContent).toMatchObject({ ok: true, source: 'own_account', observed_count: 6, coverage: 'complete' });
+    const created = (await ownListingRows(handlers)).find(({ id }) => id === 'fixture-published-001');
+    expect(created).toMatchObject({
+      status: 'active',
+      title: 'Synthetic kayak',
+      price: 240,
+      currency: 'USD',
+      location: 'Portland, OR',
+      url: 'https://example.com/marketplace/listing/fixture-published-001'
+    });
+    // Filtered counts include the create, so a status-filtered reconcile page stays truthful.
+    const active = await invoke(handlers, 'marketplace_my_listings', { status: 'active' });
+    expect(active.structuredContent).toMatchObject({ observed_count: 3, coverage: 'complete' });
+    const drafts = await invoke(handlers, 'marketplace_my_listings', { status: 'draft' });
+    expect(drafts.structuredContent).toMatchObject({ observed_count: 1, coverage: 'complete' });
+  });
+
+  it('reconciles an ambiguous submit through the own-listings read and dedupes the retried publish to the original create', async () => {
+    const input = publishInput();
+    const { backend, calls } = ambiguousSubmit(new FixtureBackend());
+    let grantIndex = 0;
+    const approvalGrant = vi.fn(() => buildGrant(input, { grant_id: `grant-recon-${String(grantIndex++).padStart(20, '0')}` }));
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant });
+
+    const first = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'unknown', reconciliation: 'reconcile_before_retry' });
+
+    // The reconcile step the unknown receipt directs: the read discovers the create the timeout hid.
+    const reconciled = await ownListingRows(handlers);
+    expect(reconciled.find(({ id }) => id === 'fixture-published-001')).toMatchObject({ status: 'active', title: 'Synthetic kayak' });
+
+    // The retry step with a FRESH grant (the spent one is gone): the token-bound create dedupes.
+    const retry = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001', url: 'https://example.com/marketplace/listing/fixture-published-001' });
+
+    // Exactly one create exists after the ambiguous submit and the retry.
+    expect(calls.publishListing).toBe(2);
+    const final = await ownListingRows(handlers);
+    expect(final.filter(({ id }) => String(id).startsWith('fixture-published-'))).toHaveLength(1);
+    expect(final).toHaveLength(6);
+  });
+
+  it('refuses a token reused under a different approved payload instead of returning the unrelated prior receipt', async () => {
+    const input = publishInput();
+    const changed = publishInput({ listing: canonicalListing({ title: 'A different listing reusing the token.' }) });
+    const backend = new FixtureBackend();
+    const grants = [buildGrant(input), buildGrant(changed, { grant_id: 'grant-changed-0123456789abcdef' })];
+    let grantIndex = 0;
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => grants[grantIndex++]!) });
+
+    const first = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001' });
+
+    // The changed payload is validly granted, so it reaches the provider — which refuses the token
+    // collision pre-submit rather than minting a second create or replaying the unrelated receipt.
+    const second = await invoke(handlers, TOOL, { idempotency_token: changed.idempotency_token, listing: changed.listing });
+    expect(second.isError).toBe(true);
+    expect(second.structuredContent).toEqual({
+      ok: false,
+      error: { code: 'UPSTREAM_ERROR', message: 'The idempotency token is already bound to a different listing payload.' }
+    });
+
+    const rows = await ownListingRows(handlers);
+    const created = rows.filter(({ id }) => String(id).startsWith('fixture-published-'));
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ id: 'fixture-published-001', title: 'Synthetic kayak' });
+  });
+
+  it('reconciles the replayed token against provider state that survived a service restart', async () => {
+    // The restart boundary: one create store shared across two backend instances (process one dies,
+    // process two boots on the same provider state). A fresh grant on the new process reconciles to
+    // the original create instead of minting fixture-published-002.
+    const input = publishInput();
+    const providerState = new Map();
+
+    const before = register(new FixtureBackend(undefined, undefined, providerState), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001' });
+
+    const after = register(new FixtureBackend(undefined, undefined, providerState), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-restart-0123456789abcdef' }))
+    });
+    const retry = await invoke(after, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001', url: 'https://example.com/marketplace/listing/fixture-published-001' });
+
+    const rows = await ownListingRows(after);
+    expect(rows.filter(({ id }) => String(id).startsWith('fixture-published-'))).toHaveLength(1);
+    expect(rows).toHaveLength(6);
   });
 });
 
@@ -375,6 +515,8 @@ describe('marketplace_listing_publish input validation and schema invariants', (
     expect(listingPublishSuccessSchema.safeParse({ ...base, status: 'unknown', listing_id: null, url: null, reconciliation: 'reconcile_before_retry' }).success).toBe(true);
     expect(listingPublishSuccessSchema.safeParse({ ...base, status: 'unknown', listing_id: 'x', url: null, reconciliation: 'reconcile_before_retry' }).success).toBe(false);
     expect(listingPublishSuccessSchema.safeParse({ ...base, status: 'unknown', listing_id: null, url: null }).success).toBe(false);
+    // A confirmed create has nothing left to reconcile: the directive belongs to `unknown` only.
+    expect(listingPublishSuccessSchema.safeParse({ ...base, status: 'published', listing_id: 'x', url: null, reconciliation: 'reconcile_before_retry' }).success).toBe(false);
   });
 });
 
@@ -391,6 +533,23 @@ describe('marketplace_listing_publish registration', () => {
     registerMarketplaceTools(bare.server, withoutPublish, { error: vi.fn() }, { authorizer: new DenyAllAuthorizer() });
     const listedWithout = (await bare.handlers.list!()) as { tools: Array<{ name: string }> };
     expect(listedWithout.tools.map(({ name }) => name)).not.toContain(TOOL);
+  });
+
+  it('is withheld when the backend offers a create path but no own-listings reconciliation read', async () => {
+    // The reconcile-before-retry contract is half of what publish advertises; a backend that cannot
+    // serve the read cannot be advertised with the write.
+    const createOnly = new FixtureBackend();
+    Object.defineProperty(createOnly, 'listOwnListings', { value: undefined, configurable: true });
+    const handlers = register(createOnly, { authorizer: new DenyAllAuthorizer() });
+
+    const listed = (await handlers.list!()) as { tools: Array<{ name: string }> };
+    const names = listed.tools.map(({ name }) => name);
+    expect(names).not.toContain(TOOL);
+    expect(names).not.toContain('marketplace_my_listings');
+    await expect(invoke(handlers, TOOL, publishInput() as unknown as Record<string, unknown>)).rejects.toMatchObject({
+      code: ErrorCode.InvalidParams,
+      message: expect.stringContaining(`Unknown tool: ${TOOL}`)
+    });
   });
 
   it('rejects a publish call as an unknown tool when the backend lacks a create path', async () => {
