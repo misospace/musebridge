@@ -366,6 +366,11 @@ export interface FixturePublishedListing {
   readonly record: OwnListing;
 }
 
+// The create store (#223) every FixtureBackend that does not inject one shares, so provider state
+// outlives the backend instance it was created through and a reassembled service reconciles a
+// replayed token to the original create instead of minting a duplicate.
+const DEFAULT_PUBLISHED_LISTINGS = new Map<string, FixturePublishedListing>();
+
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
   // The synthetic catalog holds condition and posting time for its entries by construction, so the
@@ -379,9 +384,10 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS,
     // The synthetic provider's created publishes (#223), keyed by the caller's idempotency token. One
     // store backs both the token dedupe and the own-listings read, so a created listing is always
-    // discoverable through the documented reconcile-before-retry path; it is injectable so one state
-    // object can outlive a backend instance, modeling provider state surviving a service restart.
-    private readonly publishedListings: Map<string, FixturePublishedListing> = new Map()
+    // discoverable through the documented reconcile-before-retry path. It defaults to the shared
+    // process-wide store, so the default wiring keeps the token idempotency across a backend
+    // re-creation; inject one to bind provider state with a different lifetime.
+    private readonly publishedListings: Map<string, FixturePublishedListing> = DEFAULT_PUBLISHED_LISTINGS
   ) {}
 
   search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {

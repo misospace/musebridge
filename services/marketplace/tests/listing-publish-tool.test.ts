@@ -84,6 +84,12 @@ function payloadDigest(input: ListingPublishInput): string {
   return subjectDigest({ idempotency_token: input.idempotency_token, listing: input.listing });
 }
 
+// A fixture backend with its own pristine create store, so a scenario test never reconciles against
+// another test's provider state through the process-wide default store.
+function freshFixtureBackend(): FixtureBackend {
+  return new FixtureBackend(undefined, undefined, new Map());
+}
+
 type GrantFields = {
   grant_id: string;
   provider: string;
@@ -322,7 +328,7 @@ describe('marketplace_listing_publish prepare-to-publish digest binding', () => 
     const approvalGrant = vi.fn((_request: ActionRequest) =>
       signEnvelope({ grant_id: 'grant-bind-0123456789abcdef', provider: 'facebook', account: 'default', surface: 'marketplace', action: TOOL, subject_digest: prepared.subject_digest as string, expires_at: EXPIRES_AT }));
     const publishServer = captureHandlers();
-    registerMarketplaceTools(publishServer.server, new FixtureBackend(), { error: vi.fn() }, { authorizer: new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() }), approvalGrant });
+    registerMarketplaceTools(publishServer.server, freshFixtureBackend(), { error: vi.fn() }, { authorizer: new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() }), approvalGrant });
 
     const result = await publishServer.handlers.call!({ id: 2, params: { name: TOOL, arguments: { idempotency_token: token, listing } } }, { signal: new AbortController().signal });
     const structured = (result as { structuredContent: Record<string, unknown> }).structuredContent;
@@ -338,7 +344,7 @@ describe('marketplace_listing_publish prepare-to-publish digest binding', () => 
     // provider create rather than a second. A DIFFERENT payload under the token is a separate case:
     // see the payload-binding test in the reconciliation section below.
     const input = publishInput();
-    const backend = new FixtureBackend();
+    const backend = freshFixtureBackend();
     let callIndex = 0;
     const granting = vi.fn(() => buildGrant(input, { grant_id: `grant-replay-${String(callIndex++).padStart(20, '0')}` }));
     const handlers = register(backend, { authorizer: new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() }), approvalGrant: granting });
@@ -391,7 +397,7 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
 
   it('keeps a confirmed create in the own-listings state the reconcile read serves', async () => {
     const input = publishInput();
-    const handlers = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const handlers = register(freshFixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
 
     const published = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
     expect(published.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: 'fixture-published-001' });
@@ -416,7 +422,7 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
 
   it('reconciles an ambiguous submit through the own-listings read and dedupes the retried publish to the original create', async () => {
     const input = publishInput();
-    const { backend, calls } = ambiguousSubmit(new FixtureBackend());
+    const { backend, calls } = ambiguousSubmit(freshFixtureBackend());
     let grantIndex = 0;
     const approvalGrant = vi.fn(() => buildGrant(input, { grant_id: `grant-recon-${String(grantIndex++).padStart(20, '0')}` }));
     const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant });
@@ -442,7 +448,7 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
   it('refuses a token reused under a different approved payload instead of returning the unrelated prior receipt', async () => {
     const input = publishInput();
     const changed = publishInput({ listing: canonicalListing({ title: 'A different listing reusing the token.' }) });
-    const backend = new FixtureBackend();
+    const backend = freshFixtureBackend();
     const grants = [buildGrant(input), buildGrant(changed, { grant_id: 'grant-changed-0123456789abcdef' })];
     let grantIndex = 0;
     const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => grants[grantIndex++]!) });
@@ -486,6 +492,28 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
     const rows = await ownListingRows(after);
     expect(rows.filter(({ id }) => String(id).startsWith('fixture-published-'))).toHaveLength(1);
     expect(rows).toHaveLength(6);
+  });
+
+  it('reconciles a replay across a re-assembled backend through the default shared create store', async () => {
+    // The default wiring — the service assembles `new FixtureBackend()` with no store — keeps the
+    // contract's cross-instance dedupe without injection: provider state outlives the backend
+    // instance, so a re-assembled backend reconciles the replayed token to the original create.
+    const input = publishInput();
+    const before = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'published' });
+    const listingId = first.structuredContent.listing_id as string;
+
+    const after = register(new FixtureBackend(), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-reassemble-0123456789abcdef' }))
+    });
+    const retry = await invoke(after, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
+    // Same token and payload on a second default instance: reconciled to the original create, never a duplicate.
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'published', listing_id: listingId });
+
+    const rows = await ownListingRows(after);
+    expect(rows.filter(({ id }) => id === listingId)).toHaveLength(1);
   });
 });
 
