@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.21.0';
+export const SCHEMA_VERSION = '1.22.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -128,12 +128,17 @@ export const LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fa
 export const listingConditionSchema = z.enum(LISTING_CONDITIONS);
 export type ListingCondition = typeof LISTING_CONDITIONS[number];
 
+// Upper-case 3-letter currency shape for every served unit (#315); prepared and own listings add
+// an ISO 4217 registry refine, so the consumer contract alone still admits a code like `ABC`.
+export const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
+const currencyCodeSchema = z.string().regex(CURRENCY_CODE_PATTERN, 'Must be an upper-case 3-letter currency code');
+
 const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
   title: z.string().min(1).max(256),
   price: z.number().finite().nonnegative().nullable(),
-  currency: z.string().min(1).max(3),
+  currency: currencyCodeSchema,
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   posted_at: isoDateTimeSchema.nullable(),
   updated_at: isoDateTimeSchema.nullable(),
@@ -218,7 +223,6 @@ export type ConversationThreadMessages = {
 // layer unions the two. Facts only — deal scoring stays consumer-side.
 export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unknown']);
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
-const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
 // Shipping-estimate provenance (#287), additive in schema 1.18.0; per-value semantics live in
 // README and docs/provider-architecture.md. Invariants: `shipping_cost` is never a guaranteed landed

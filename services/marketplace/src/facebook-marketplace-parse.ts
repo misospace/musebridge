@@ -1,4 +1,5 @@
 import {
+  CURRENCY_CODE_PATTERN,
   listingSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
@@ -581,17 +582,17 @@ export function interpretMarketplaceItem(input: ParseMarketplaceItemInput): Mark
 
   const page = input.page;
   const priceResult = parseMarketplacePrice(page.priceText ?? '', input.fallbackCurrency ?? '');
-  let currency = (priceResult.currency || input.fallbackCurrency || '').toUpperCase().slice(0, 3);
+  let currency = (priceResult.currency || input.fallbackCurrency || '').toUpperCase();
   if (priceResult.marker === '$') {
     // A bare "$" is ambiguous across dollar currencies, so only a resolved dollar market can identify it.
-    const resolved = (input.fallbackCurrency ?? '').toUpperCase().slice(0, 3);
+    const resolved = (input.fallbackCurrency ?? '').toUpperCase();
     if (!DOLLAR_CURRENCIES.has(resolved)) {
       return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item uses an ambiguous dollar currency that could not be determined.' };
     }
     currency = resolved;
   }
-  // An arbitrary configured market must never stand in for an unknown currency.
-  if (!currency) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' };
+  // An arbitrary configured market must never stand in for an unknown currency; anything outside the contract's upper-case 3-letter pin fails closed (#315).
+  if (!CURRENCY_CODE_PATTERN.test(currency)) return { kind: 'error', code: 'UPSTREAM_ERROR', message: 'The Facebook Marketplace item currency could not be determined.' };
   const sellerUrl = canonicalSellerUrl(page.sellerHref, input.url);
   const sellerName = page.sellerName?.trim();
   const seller = sellerUrl || sellerName
