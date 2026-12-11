@@ -471,10 +471,13 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
     expect(created[0]).toMatchObject({ id: 'fixture-published-001', title: 'Synthetic kayak' });
   });
 
-  it('reconciles the replayed token against provider state that survived a service restart', async () => {
-    // The restart boundary: one create store shared across two backend instances (process one dies,
-    // process two boots on the same provider state). A fresh grant on the new process reconciles to
-    // the original create instead of minting fixture-published-002.
+  it('reconciles the replayed token through a shared create store across a simulated backend reconstruction', async () => {
+    // A shared-provider-state simulation, NOT restart evidence: two backend instances in this one
+    // Node process share one Map, standing in for a service re-assembled over surviving provider
+    // state. A fresh grant on the second instance reconciles to the original create instead of
+    // minting fixture-published-002. Durability across a real process restart or a second replica
+    // is unverified by any test here — a mandatory gate before any live write enables
+    // (docs/seller-listing-contract-research.md gate 4).
     const input = publishInput();
     const providerState = new Map();
 
@@ -497,7 +500,9 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
   it('reconciles a replay across a re-assembled backend through the default shared create store', async () => {
     // The default wiring — the service assembles `new FixtureBackend()` with no store — keeps the
     // contract's cross-instance dedupe without injection: provider state outlives the backend
-    // instance, so a re-assembled backend reconciles the replayed token to the original create.
+    // instance within this one process, so a re-assembled backend reconciles the replayed token to
+    // the original create. Like the injected-store case, this is a reconstruction simulation, not
+    // evidence of durability across a real restart or replica.
     const input = publishInput();
     const before = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
     const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });

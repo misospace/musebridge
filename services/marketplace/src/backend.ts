@@ -167,7 +167,12 @@ export interface MarketplaceBackend {
   // grant consumption only stops replay of the spent grant; a retry after an `unknown` submit is a
   // fresh approval, and this provider-side boundary is what keeps it from duplicating. A backend whose
   // idempotency state cannot cross a restart cannot establish that boundary and must not implement this
-  // method. Registration additionally requires `listOwnListings`, so publish is never advertised where
+  // method. The shipped fixture models the boundary with a process-lifetime in-memory store: it survives
+  // backend re-assembly inside one Node process and proves nothing about a real restart or a second
+  // replica — acceptable because its creates are synthetic with no external side effect to survive. For a
+  // live backend, demonstrating this idempotency across real process boundaries is a mandatory gate
+  // (docs/seller-listing-contract-research.md gate 4) before any live write is enabled.
+  // Registration additionally requires `listOwnListings`, so publish is never advertised where
   // the documented reconcile-via-own-listings path has no read the caller can actually perform.
   publishListing?(input: ReturnType<typeof listingPublishInputSchema.parse>, signal: AbortSignal): Promise<ListingPublishReceipt> | ListingPublishReceipt;
 }
@@ -368,7 +373,10 @@ export interface FixturePublishedListing {
 
 // The create store (#223) every FixtureBackend that does not inject one shares, so provider state
 // outlives the backend instance it was created through and a reassembled service reconciles a
-// replayed token to the original create instead of minting a duplicate.
+// replayed token to the original create instead of minting a duplicate. That holds within one Node
+// process only: this ephemeral synthetic Map dies with the process and is never shared with a second
+// replica, so it simulates backend reconstruction, not the restart-durable provider state the
+// interface contract requires of a live backend before any live write is enabled.
 const DEFAULT_PUBLISHED_LISTINGS = new Map<string, FixturePublishedListing>();
 
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
@@ -386,7 +394,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     // store backs both the token dedupe and the own-listings read, so a created listing is always
     // discoverable through the documented reconcile-before-retry path. It defaults to the shared
     // process-wide store, so the default wiring keeps the token idempotency across a backend
-    // re-creation; inject one to bind provider state with a different lifetime.
+    // re-creation within the same process; inject one to bind provider state with a different lifetime.
     private readonly publishedListings: Map<string, FixturePublishedListing> = DEFAULT_PUBLISHED_LISTINGS
   ) {}
 
