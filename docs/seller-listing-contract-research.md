@@ -73,5 +73,18 @@ of the Messenger live-validation protocol apply unchanged.
 ## Consumers
 
 - #222 needs gates 1–3.
-- #223 needs gate 4.
+- #223 needs gate 4. The #223 contract (`marketplace_listing_publish`) and its fixture
+  reference implementation now ship behind the optional `publishListing` AND `listOwnListings`
+  marketplace backend methods, so the tool is registered only where a backend serves both a
+  validated create path and the own-listings read its reconcile-before-retry contract points
+  at, and the backend honors the provider-side token idempotency boundary documented on
+  `MarketplaceBackend.publishListing`. The live Facebook backend implements neither and is
+  withheld until gate 4 records the submit→confirmation→reconciliation evidence above; its
+  outcome vocabulary (`published` / `unknown`-with-reconcile-before-retry, never a resent or
+  guessed result) is the shape that evidence must confirm. Gate 4 must also establish the
+  restart/replica half of the idempotency boundary on real process boundaries: the shipped
+  fixture keeps its creates in a process-lifetime in-memory store, which only simulates backend
+  re-assembly within one Node process, so no local test demonstrates durable token dedupe
+  across a process restart or a second replica. That demonstration is a mandatory gate before
+  any live write path is enabled.
 - #224 needs gates 2 and 5.

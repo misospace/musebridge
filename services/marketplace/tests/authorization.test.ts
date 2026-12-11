@@ -318,6 +318,8 @@ describe('registered tool action boundaries', () => {
     expect(ACTION_RISK_CLASSES).toEqual(['read', 'prepare', 'send', 'high_consequence']);
     expect(Object.values(TOOL_DEFINITIONS).every(({ riskClass }) => (ACTION_RISK_CLASSES as readonly string[]).includes(riskClass))).toBe(true);
     expect(TOOL_DEFINITIONS.messenger_send.riskClass).toBe('send');
+    expect(TOOL_DEFINITIONS.marketplace_listing_publish.riskClass).toBe('send');
+    expect(TOOL_DEFINITIONS.marketplace_listing_publish.scope).toEqual({ provider: 'facebook', account: 'default', surface: 'marketplace' });
     expect(TOOL_DEFINITIONS.messenger_prepare.riskClass).toBe('prepare');
     expect(TOOL_DEFINITIONS.messenger_threads_list.riskClass).toBe('read');
     expect(TOOL_DEFINITIONS.messenger_thread_read.riskClass).toBe('read');
@@ -329,7 +331,7 @@ describe('registered tool action boundaries', () => {
     const server = new Server({ name: 'authorization-test', version: '1.0.0' }, { capabilities: { tools: {} } });
     const client = new Client({ name: 'authorization-test-client', version: '1.0.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    registerMarketplaceTools(server, new FixtureBackend(), { error: vi.fn() });
+    registerMarketplaceTools(server, new FixtureBackend(), { error: vi.fn() }, { authorizer: new DenyAllAuthorizer() });
 
     try {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

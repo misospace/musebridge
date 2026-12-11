@@ -20,12 +20,12 @@ type GatedTool = Extract<ToolEntry, { readonly requires: unknown }>;
 /** The tools whose own entry declares a capability requirement. */
 const gatedTools = TOOLS.filter((tool): tool is GatedTool => 'requires' in tool);
 
-/** Which wired backend a gated entry reads its capability from, and which method. */
-function capabilityGate(tool: GatedTool): { surface: 'conversations' | 'meta' | 'marketplace' | 'threads'; method: string } {
-  if ('metaMethod' in tool.requires) return { surface: 'meta', method: tool.requires.metaMethod };
-  if ('marketplaceMethod' in tool.requires) return { surface: 'marketplace', method: tool.requires.marketplaceMethod };
-  if ('threadsMethod' in tool.requires) return { surface: 'threads', method: tool.requires.threadsMethod };
-  return { surface: 'conversations', method: tool.requires.method };
+/** Which wired backend a gated entry reads its capability from, and which methods it requires. */
+function capabilityGate(tool: GatedTool): { surface: 'conversations' | 'meta' | 'marketplace' | 'threads'; methods: [string, ...string[]] } {
+  if ('metaMethod' in tool.requires) return { surface: 'meta', methods: [tool.requires.metaMethod] };
+  if ('marketplaceMethods' in tool.requires) return { surface: 'marketplace', methods: [...tool.requires.marketplaceMethods] };
+  if ('threadsMethod' in tool.requires) return { surface: 'threads', methods: [tool.requires.threadsMethod] };
+  return { surface: 'conversations', methods: [tool.requires.method] };
 }
 
 /** A Threads backend that serves everything except the named method. */
@@ -112,6 +112,7 @@ describe('tool registry declaration', () => {
     expect(gatedTools.map(({ name }) => name).sort()).toEqual([
       'consumer_threads_list',
       'consumer_threads_search',
+      'marketplace_listing_publish',
       'marketplace_my_listings',
       'marketplace_saved_listings',
       'marketplace_seller_info',
@@ -129,25 +130,37 @@ describe('tool registry declaration', () => {
     for (const tool of gatedTools) {
       const gate = capabilityGate(tool);
       const backend = gate.surface === 'meta' ? meta : gate.surface === 'marketplace' ? marketplace : gate.surface === 'threads' ? threads : conversations;
-      expect(typeof Reflect.get(backend, gate.method)).toBe('function');
+      for (const method of gate.methods) {
+        expect(typeof Reflect.get(backend, method)).toBe('function');
+      }
     }
   });
 
   it('registers a gated tool only when the wired backend provides the declared capability', async () => {
     const declaredNames = TOOLS.map(({ name }) => name).sort();
     for (const tool of gatedTools) {
-      // The wired backend serving everything except the declared method withholds exactly that
-      // one tool: the gate neither over-filters the other tools nor advertises the gated one.
+      // The wired backend serving everything except a declared method withholds that tool and only
+      // tools: the gate neither over-filters nor advertises the gated one. The dropped method is the
+      // first declared one; where another gated entry requires the same method (publish and
+      // my_listings share `listOwnListings`), it is withheld in the same registration, which is the
+      // honest expectation rather than an over-filter.
       const gate = capabilityGate(tool);
+      const alsoDropped: string[] = gatedTools
+        .filter((other) => other !== tool)
+        .filter((other) => {
+          const otherGate = capabilityGate(other);
+          return otherGate.surface === gate.surface && otherGate.methods.includes(gate.methods[0]);
+        })
+        .map(({ name }) => name);
       const withoutCapability = await listToolNames(
         gate.surface === 'meta'
-          ? { conversations: new FixtureBackend(), metaConversations: mautrixMetaWithout(gate.method), threads: new FixtureThreadsBackend(), authorizer: new DenyAllAuthorizer() }
+          ? { conversations: new FixtureBackend(), metaConversations: mautrixMetaWithout(gate.methods[0]), threads: new FixtureThreadsBackend(), authorizer: new DenyAllAuthorizer() }
           : gate.surface === 'threads'
-            ? { conversations: new FixtureBackend(), metaConversations: fakeMautrixMetaBackend(), threads: threadsBackendWithout(gate.method), authorizer: new DenyAllAuthorizer() }
-            : { conversations: gate.surface === 'marketplace' ? new FixtureBackend() : conversationBackendWithout(gate.method), metaConversations: fakeMautrixMetaBackend(), threads: new FixtureThreadsBackend(), authorizer: new DenyAllAuthorizer() },
-        gate.surface === 'marketplace' ? fixtureBackendWithout(gate.method) : new FixtureBackend()
+            ? { conversations: new FixtureBackend(), metaConversations: fakeMautrixMetaBackend(), threads: threadsBackendWithout(gate.methods[0]), authorizer: new DenyAllAuthorizer() }
+            : { conversations: gate.surface === 'marketplace' ? new FixtureBackend() : conversationBackendWithout(gate.methods[0]), metaConversations: fakeMautrixMetaBackend(), threads: new FixtureThreadsBackend(), authorizer: new DenyAllAuthorizer() },
+        gate.surface === 'marketplace' ? fixtureBackendWithout(gate.methods[0]) : new FixtureBackend()
       );
-      expect(withoutCapability.sort()).toEqual(declaredNames.filter((name) => name !== tool.name));
+      expect(withoutCapability.sort()).toEqual(declaredNames.filter((name) => name !== tool.name && !alsoDropped.includes(name)));
 
       const withCapability = await listToolNames({
         conversations: new FixtureBackend(),

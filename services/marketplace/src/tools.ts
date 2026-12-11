@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -45,6 +45,8 @@ import {
   ownListingsOutputSchema,
   listingPrepareInputSchema,
   listingPrepareOutputSchema,
+  listingPublishInputSchema,
+  listingPublishOutputSchema,
   canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
@@ -125,11 +127,11 @@ type ThreadsBackendMethod = {
 /**
  * A backend capability a tool needs before it may be registered. The requirement rides on the
  * tool entry itself, so a gated tool cannot be forgotten by a separate gate list. Today the
- * capability is a conversation backend method, a `mautrix-meta` boundary method, a primary
- * marketplace backend method (#279), or a Threads backend method (#283) — the only surfaces
- * gated per method — so every variant denies the other surfaces' keys and a requirement
- * naming two surfaces' methods is a compile error rather than a tool whose gate silently
- * prefers one key.
+ * capability is a conversation backend method, a `mautrix-meta` boundary method, primary
+ * marketplace backend methods all of which must be provided (#279, #223), or a Threads backend
+ * method (#283) — the only surfaces gated per method — so every variant denies the other
+ * surfaces' keys and a requirement naming two surfaces' methods is a compile error rather than
+ * a tool whose gate silently prefers one key.
  */
 type ToolRequirement =
   | {
@@ -137,6 +139,7 @@ type ToolRequirement =
     readonly method: ConversationBackendMethod;
     readonly metaMethod?: never;
     readonly marketplaceMethod?: never;
+    readonly marketplaceMethods?: never;
     readonly threadsMethod?: never;
   }
   | {
@@ -144,14 +147,21 @@ type ToolRequirement =
     readonly metaMethod: MautrixMetaBackendMethod;
     readonly method?: never;
     readonly marketplaceMethod?: never;
+    readonly marketplaceMethods?: never;
     readonly threadsMethod?: never;
   }
   | {
-    /** The primary marketplace backend method that must exist for the tool to be usable (#279). */
-    readonly marketplaceMethod: MarketplaceBackendMethod;
+    /**
+     * The primary marketplace backend methods that must ALL exist for the tool to be usable (#279).
+     * A tool whose advertised contract depends on more than one capability — the approved publish
+     * (#223) needs the create path AND the own-listings read its reconcile-before-retry directive
+     * points at — names every one, so the gate cannot advertise half a contract.
+     */
+    readonly marketplaceMethods: readonly [MarketplaceBackendMethod, ...MarketplaceBackendMethod[]];
     readonly method?: never;
     readonly metaMethod?: never;
     readonly threadsMethod?: never;
+    readonly marketplaceMethod?: never;
   }
   | {
     /** The Threads social backend method that must exist for the tool to be usable (#283). */
@@ -159,6 +169,7 @@ type ToolRequirement =
     readonly method?: never;
     readonly metaMethod?: never;
     readonly marketplaceMethod?: never;
+    readonly marketplaceMethods?: never;
   };
 
 /** The shape every TOOLS entry declares. */
@@ -254,7 +265,7 @@ export const TOOLS = [
     description: 'List the listings saved by the account behind the configured marketplace backend. Read-only: saving and unsaving are outside this tool. Results are one bounded page with truthful coverage — next_cursor appears only when a safe continuation exists, coverage says whether the provider set was exhausted, and a saved bookmark whose record cannot be read is named in unavailable_ids instead of vanishing. Registered only when the configured backend implements a validated saved-listings read path; no page navigation to a caller-supplied URL is ever performed.',
     inputSchema: savedListingsInputSchema,
     outputSchema: savedListingsOutputSchema,
-    requires: { marketplaceMethod: 'listSavedListings' },
+    requires: { marketplaceMethods: ['listSavedListings'] },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -262,7 +273,7 @@ export const TOOLS = [
     description: 'Look up bounded seller reputation for one marketplace listing by ID or canonical URL: rating on a pinned 0-5 scale, rating count, and feedback attributes, all attributed to that listing\'s own seller. Read-only and data-minimized: nulls distinguish unobserved from verified-empty, and there is no profile URL, contact field, people search, or inferred trust score. Registered only when the configured backend implements a validated seller-reputation read path; a caller-supplied URL is resolved to its item id and never fetched from the supplied origin.',
     inputSchema: sellerInfoInputSchema,
     outputSchema: sellerInfoOutputSchema,
-    requires: { marketplaceMethod: 'getSellerReputation' },
+    requires: { marketplaceMethods: ['getSellerReputation'] },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -270,7 +281,7 @@ export const TOOLS = [
     description: 'List the operator\'s OWN marketplace listings — the seller-management surface — as one bounded page. Read-only: it performs no provider write and saves nothing. Each listing carries a seller-facing status (active, pending, sold, or draft); an optional status filter narrows the set; the page echoes the owning account identity, the observed set size, and a sha-256 digest of the returned window, and offers a safe continuation cursor with truthful coverage. Registered only when the configured backend implements a validated own-listings read path; the live seller surface is unvalidated, so the fixture backend is the reference implementation.',
     inputSchema: ownListingsInputSchema,
     outputSchema: ownListingsOutputSchema,
-    requires: { marketplaceMethod: 'listOwnListings' },
+    requires: { marketplaceMethods: ['listOwnListings'] },
     definition: { riskClass: 'read', scope: marketplaceScope }
   },
   {
@@ -279,6 +290,14 @@ export const TOOLS = [
     inputSchema: listingPrepareInputSchema,
     outputSchema: listingPrepareOutputSchema,
     definition: { riskClass: 'prepare', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_publish',
+    description: 'Publish one previously prepared marketplace listing, authorized by a single-use approval grant bound to the exact prepared payload. This is a real external write: it submits the canonical_listing and idempotency_token returned by marketplace_listing_prepare unchanged, adding or resolving no field after authorization, and is registered only when the configured backend implements both a validated provider create path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed publish (canonical listing id and URL) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original create instead of a second publish. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing publishes autonomously.',
+    inputSchema: listingPublishInputSchema,
+    outputSchema: listingPublishOutputSchema,
+    requires: { marketplaceMethods: ['publishListing', 'listOwnListings'] },
+    definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
     name: 'marketplace_status',
@@ -715,6 +734,35 @@ export function registerMarketplaceTools(
             idempotency_token: idempotencyToken,
             subject_digest: subjectDigest({ idempotency_token: idempotencyToken, listing: canonicalListing })
           };
+        } else if (name === 'marketplace_listing_publish') {
+          // The registration gate withheld this tool when the backend lacks the create path; this
+          // check keeps a directly-invoked dispatch path honest about the same boundary.
+          const publishListing = backend.publishListing;
+          if (!publishListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing publish path.');
+          const publishInput = parsed.data as z.infer<typeof listingPublishInputSchema>;
+          // The grant was consumed above against subjectDigest(parsed.data) — exactly the digest
+          // marketplace_listing_prepare published over { idempotency_token, listing } — so this call is
+          // authorized for precisely the approved payload and publishes it whole, adding no field. It
+          // runs ONCE: dispatch never resubmits. A submit interrupted after it went out (TIMEOUT, or a
+          // failure whose submit was triggered) is reported as unknown — never a guessed success, never a
+          // resend. A failure strictly before submit keeps its typed error shape, so the caller learns
+          // nothing was published and may seek a fresh approval. Reconciliation before any retry is the
+          // caller's own-listing read, and the registration gate guarantees the same backend serves it.
+          // The spent grant only closes a blind replay of itself; a retry arrives as a fresh approval,
+          // and what keeps it from duplicating the create is the backend's provider-side idempotency
+          // boundary on the token (interface contract in backend.ts), not grant consumption.
+          let receipt: ListingPublishReceipt;
+          try {
+            receipt = await runOperation((signal) => publishListing.call(backend, publishInput, signal));
+          } catch (error) {
+            const reconcilable = error instanceof ProviderError
+              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
+            if (!reconcilable) throw error;
+            receipt = { status: 'unknown' };
+          }
+          output = receipt.status === 'published'
+            ? { ok: true, backend: backendName, status: 'published', listing_id: receipt.listing_id, url: receipt.url, idempotency_token: publishInput.idempotency_token }
+            : { ok: true, backend: backendName, status: 'unknown', listing_id: null, url: null, idempotency_token: publishInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
@@ -936,15 +984,16 @@ export function registerMarketplaceTools(
  * A tool is available when the wired backend provides the capability its entry declares. An entry
  * without a requirement is always available; an entry with one is registered only while the named
  * method exists on the boundary its requirement names — the conversation backend for `method`,
- * the `mautrix-meta` boundary for `metaMethod`, the primary marketplace backend for
- * `marketplaceMethod` — so a read-only backend is never advertised as able to draft or send, and
- * the experimental tools appear only while a `mautrix-meta` backend is actually wired.
+ * the `mautrix-meta` boundary for `metaMethod`, all named methods on the primary marketplace
+ * backend for `marketplaceMethods`, the Threads backend for `threadsMethod` — so a read-only
+ * backend is never advertised as able to draft or send, and the experimental tools appear only
+ * while a `mautrix-meta` backend is actually wired.
  */
 function hasRequiredCapability(tool: ToolEntry, options: MarketplaceToolOptions, backend: MarketplaceBackend): boolean {
   if (!('requires' in tool)) return true;
   const { requires } = tool;
   if ('metaMethod' in requires) return typeof options.metaConversations?.[requires.metaMethod] === 'function';
-  if ('marketplaceMethod' in requires) return typeof backend[requires.marketplaceMethod] === 'function';
+  if ('marketplaceMethods' in requires) return requires.marketplaceMethods.every((method) => typeof backend[method] === 'function');
   if ('threadsMethod' in requires) return typeof options.threads?.[requires.threadsMethod] === 'function';
   return typeof options.conversations?.[requires.method] === 'function';
 }
