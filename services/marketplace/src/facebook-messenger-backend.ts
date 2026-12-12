@@ -464,15 +464,7 @@ export class FacebookMessengerBackend implements ConversationBackend {
     if (signal.aborted) throw signal.reason ?? new Error('Browser operation aborted');
     await this.ensureUsableSession(signal);
 
-    let threadUrl: string;
-    try {
-      threadUrl = assertFacebookOrigin(buildMessengerThreadUrl({ baseUrl: this.probe.baseUrl, threadId: input.thread_id }));
-    } catch (error) {
-      if (error instanceof TypeError) {
-        throw new MarketplaceProviderError('UPSTREAM_ERROR', 'The requested Facebook Messenger thread id is invalid.');
-      }
-      throw error;
-    }
+    const threadUrl = this.resolveThreadUrl(input.thread_id);
 
     let extracted: ExtractedThreadPage;
     try {
@@ -544,15 +536,7 @@ export class FacebookMessengerBackend implements ConversationBackend {
     if (signal.aborted) throw signal.reason ?? new Error('Browser operation aborted');
     await this.ensureUsableSession(signal);
 
-    let threadUrl: string;
-    try {
-      threadUrl = assertFacebookOrigin(buildMessengerThreadUrl({ baseUrl: this.probe.baseUrl, threadId: input.thread_id }));
-    } catch (error) {
-      if (error instanceof TypeError) {
-        throw new MarketplaceProviderError('UPSTREAM_ERROR', 'The requested Facebook Messenger thread id is invalid.');
-      }
-      throw error;
-    }
+    const threadUrl = this.resolveThreadUrl(input.thread_id);
 
     // Once the Enter press is dispatched the message may already be in flight, so any failure
     // from that point on is tagged submit_triggered and must never be reported as unsent.
@@ -628,6 +612,20 @@ export class FacebookMessengerBackend implements ConversationBackend {
         logger: this.logger,
         metadata: submitTriggered ? { submit_triggered: true } : undefined
       });
+    }
+  }
+
+  // Both the read and the send resolve the caller-supplied thread id through the same guard: the
+  // URL is rebuilt from the configured origin, and an id that fails the shared grammar is a typed
+  // upstream error rather than a navigation to a caller-controlled address.
+  private resolveThreadUrl(threadId: string): string {
+    try {
+      return assertFacebookOrigin(buildMessengerThreadUrl({ baseUrl: this.probe.baseUrl, threadId }));
+    } catch (error) {
+      if (error instanceof TypeError) {
+        throw new MarketplaceProviderError('UPSTREAM_ERROR', 'The requested Facebook Messenger thread id is invalid.');
+      }
+      throw error;
     }
   }
 
