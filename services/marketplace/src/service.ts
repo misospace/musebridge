@@ -161,7 +161,7 @@ export interface MarketplaceService {
 export function createMarketplaceService(options: ServiceOptions = {}): MarketplaceService {
   // Read here at assembly time rather than at module load: a malformed value fails this call, not the import (#298).
   const host = options.host ?? parseHost(process.env.HOST);
-  const port = options.port ?? parsePort(process.env.PORT);
+  const port = options.port ?? parseConfiguredPort(process.env.PORT, 'PORT', 8080);
   const backendTimeoutMs = options.backendTimeoutMs ?? parseBackendTimeout(process.env.BACKEND_TIMEOUT_MS);
   const adminPort = options.adminPort ?? parseConfiguredPort(process.env.REAUTH_ADMIN_PORT, 'REAUTH_ADMIN_PORT', 8787);
   const viewerPort = options.reauthViewerPort ?? parseConfiguredPort(process.env.REAUTH_VIEWER_PORT, 'REAUTH_VIEWER_PORT', 6080);
@@ -380,16 +380,18 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > REAUTH_LEASE_MAX_MS) {
     throw new RangeError(`reauthLeaseMs must be a positive safe integer no greater than ${REAUTH_LEASE_MAX_MS}`);
   }
+  // Both reauth scopes log the same way: errors surface, phase transitions stay silent.
+  const reauthLogger: Pick<Console, 'error' | 'info'> = {
+    error: (...args: Parameters<Console['error']>) => logger.error(...args),
+    info: () => undefined
+  };
   const reauth = options.reauth ?? new ReauthManager({
     browser,
     runtime: options.reauthRuntime ?? new ProcessReauthRuntime(),
     ...(options.reauthTargetUrl !== undefined ? { targetUrl: options.reauthTargetUrl } : {}),
     ...(viewerPort > 0 ? { viewerPort } : {}),
     leaseMs,
-    logger: {
-      error: (...args: Parameters<Console['error']>) => logger.error(...args),
-      info: () => undefined
-    }
+    logger: reauthLogger
   });
   const admin = createReauthAdminServer({ reauth, port: adminPort, logger });
 
@@ -411,11 +413,8 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
         ?? new URL(FACEBOOK_MESSENGER_INBOX_PATH, options.messengerBaseUrl ?? options.facebookBaseUrl ?? FACEBOOK_ORIGIN).href,
       ...(messengerReauthViewerPort > 0 ? { viewerPort: messengerReauthViewerPort } : {}),
       leaseMs,
-      logger: {
-        error: (...args: Parameters<Console['error']>) => logger.error(...args),
-       info: () => undefined
-       }
-     });
+      logger: reauthLogger
+    });
   const messengerAdmin = messengerReauth === undefined
     ? undefined
     : createReauthAdminServer({ reauth: messengerReauth, port: messengerReauthAdminPort, logger });
@@ -595,23 +594,9 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
       if (backend instanceof FacebookMarketplaceBackend) await backend.close();
       if (conversations instanceof FacebookMessengerBackend) await conversations.close();
        await stopReauthBounded(reauth, logger);
-       await admin.close().catch((error: unknown) => {
-         try {
-           logger.error('Reauth admin shutdown failed:', error instanceof Error ? error.name : 'UnknownError');
-         } catch {
-           // Continue the remaining service teardown if logging fails.
-         }
-       });
+      await stopAdminBounded(admin, 'Reauth admin shutdown failed:', logger);
        if (messengerReauth !== undefined) await stopReauthBounded(messengerReauth, logger);
-       if (messengerAdmin !== undefined) {
-         await messengerAdmin.close().catch((error: unknown) => {
-           try {
-             logger.error('Messenger reauth admin shutdown failed:', error instanceof Error ? error.name : 'UnknownError');
-           } catch {
-             // Continue the remaining service teardown if logging fails.
-           }
-         });
-       }
+      if (messengerAdmin !== undefined) await stopAdminBounded(messengerAdmin, 'Messenger reauth admin shutdown failed:', logger);
        const closing = new Promise<void>((resolve, reject) => {
         if (!httpServer.listening) return resolve();
         httpServer.close((error) => error ? reject(error) : resolve());
@@ -808,14 +793,6 @@ export function parseLoginWaitMs(value: string | undefined): number {
   return seconds * 1_000;
 }
 
-function parsePort(value: string | undefined): number {
-  if (value === undefined) return 8080;
-  if (!/^\d+$/.test(value)) throw new RangeError('PORT must be an integer between 0 and 65535');
-  const port = Number(value);
-  if (!Number.isSafeInteger(port) || port > 65_535) throw new RangeError('PORT must be an integer between 0 and 65535');
-  return port;
-}
-
 function parseConfiguredPort(value: string | undefined, name: string, defaultPort: number): number {
   if (value === undefined) return defaultPort;
   if (!/^\d+$/.test(value)) throw new RangeError(`${name} must be an integer between 0 and 65535`);
@@ -944,6 +921,16 @@ async function listenServer(server: HttpServer, port: number, host: string): Pro
     server.once('error', onError);
     server.once('listening', onListening);
     server.listen(port, host);
+  });
+}
+
+async function stopAdminBounded(admin: ReauthAdminServer, logLabel: string, logger: Pick<Console, 'error'>): Promise<void> {
+  await admin.close().catch((error: unknown) => {
+    try {
+      logger.error(logLabel, error instanceof Error ? error.name : 'UnknownError');
+    } catch {
+      // Continue the remaining service teardown if logging fails.
+    }
   });
 }
 

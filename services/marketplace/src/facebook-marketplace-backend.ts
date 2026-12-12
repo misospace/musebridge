@@ -1,5 +1,5 @@
 import { marketplaceSearchDiagnostic, marketplaceSearchParseDiagnostic } from './facebook-marketplace-diagnostics.js';
-import { BrowserSessionManager, settleUntil, sleepUntilAbort } from './browser.js';
+import { BrowserSessionManager, settleUntil } from './browser.js';
 import { mapBrowserOperationError } from './browser-error-mapping.js';
 import {
   fetchInputSchema,
@@ -171,23 +171,28 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
           itemPath: MARKETPLACE_ITEM_PATH,
           limits: { ...MARKETPLACE_EXTRACT_LIMITS, maxCards: this.maxCards }
         };
-        let result = await page.evaluate(extractMarketplacePage, extractOptions);
-        const first = result;
-        let samples = 1;
+        // The shared settle idiom (browser.ts settleUntil) owns the re-extraction cadence for
+        // every backend read; the first sample and the re-extraction count here only feed the
+        // search diagnostics below.
+        let first: ExtractedMarketplacePage | undefined;
+        let samples = 0;
         const settleStartedAt = Date.now();
-        const deadline = settleStartedAt + this.settleTimeoutMs;
-        while (classifyMarketplacePage(result) === 'unknown' && Date.now() < deadline && !taskSignal.aborted) {
-          await sleepUntilAbort(200, taskSignal);
-          if (!taskSignal.aborted) {
-            // Playwright 1.63 page.evaluate accepts no abort signal. An in-flight evaluation cannot be cancelled, but in-page work is bounded by construction and the outer deadline still rejects the caller.
-            result = await page.evaluate(extractMarketplacePage, extractOptions);
+        const result = await settleUntil({
+          extract: () => {
+            // Playwright page.evaluate accepts no abort signal. An in-flight evaluation cannot be cancelled, but in-page work is bounded by construction and the settle window still rejects the caller.
             samples += 1;
-          }
-        }
-        if (taskSignal.aborted) throw taskSignal.reason ?? new Error('Browser operation aborted');
+            return page.evaluate(extractMarketplacePage, extractOptions);
+          },
+          accepted: (candidate) => {
+            first ??= candidate;
+            return classifyMarketplacePage(candidate) !== 'unknown';
+          },
+          timeoutMs: this.settleTimeoutMs,
+          signal: taskSignal
+        });
         this.logger.error('Facebook Marketplace search diagnostics:', marketplaceSearchDiagnostic({
           requestedUrl: searchUrl,
-          first,
+          first: first!,
           final: result,
           navigationMs,
           settleMs: Date.now() - settleStartedAt,
