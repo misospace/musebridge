@@ -102,6 +102,12 @@ describe('sortListingsForSearchOrder', () => {
     }
   });
 
+  it('treats a currency code differing only in case as the same unit', () => {
+    const lower = makeListing('f-case-lower', { price: 300, currency: 'usd' });
+    const upper = makeListing('f-case-upper', { price: 10, currency: 'USD' });
+    expect(ids(sortListingsForSearchOrder('price_asc', [lower, upper]))).toEqual(['f-case-upper', 'f-case-lower']);
+  });
+
   it('returns a new array and never mutates the input', () => {
     const input = [makeListing('f-mut-a', { price: 1 }), makeListing('f-mut-b', { price: 2 })];
     const original = ids(input);
@@ -201,6 +207,14 @@ describe('applyMarketplaceSearchFilters', () => {
     const outcome = applyMarketplaceSearchFilters([noPriceEur, usdB, usdC], { sort: 'price_asc' }, ['sort'], NOW);
     expect(outcome.applied).toEqual(['sort']);
     expect(ids(outcome.listings)).toEqual(['f-mix-ok-c', 'f-mix-ok-b', 'f-mix-ok-a']);
+  });
+
+  it('applies a price sort when priced rows share one unit written in mixed case (#337)', () => {
+    const lower = makeListing('f-mix-case-a', { price: 300, currency: 'usd' });
+    const upper = makeListing('f-mix-case-b', { price: 10, currency: 'USD' });
+    const outcome = applyMarketplaceSearchFilters([lower, upper], { sort: 'price_asc' }, ['sort'], NOW);
+    expect(outcome.applied).toEqual(['sort']);
+    expect(ids(outcome.listings)).toEqual(['f-mix-case-b', 'f-mix-case-a']);
   });
 
   it('treats relevance as always observed: applied and order-preserving without any ordering fact', () => {

@@ -36,8 +36,10 @@ function hasMixedPriceCurrencies(listings: readonly Listing[]): boolean {
   let unit: string | undefined;
   for (const listing of listings) {
     if (listing.price === null) continue;
-    if (unit === undefined) unit = listing.currency;
-    else if (listing.currency !== unit) return true;
+    // The Listing contract bounds the code's length, not its case, so compare the unit case-insensitively.
+    const currency = listing.currency.toUpperCase();
+    if (unit === undefined) unit = currency;
+    else if (currency !== unit) return true;
   }
   return false;
 }
