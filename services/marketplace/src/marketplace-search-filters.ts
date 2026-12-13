@@ -30,12 +30,28 @@ export function listingMatchesSearchFilters(listing: Listing, filters: Marketpla
   return true;
 }
 
+/** True when priced rows in the window carry more than one currency. Amounts in different units are
+ * incomparable, so no ranking over them is an observed fact (#337). Null prices carry no amount. */
+function hasMixedPriceCurrencies(listings: readonly Listing[]): boolean {
+  let unit: string | undefined;
+  for (const listing of listings) {
+    if (listing.price === null) continue;
+    // The Listing contract bounds the code's length, not its case, so compare the unit case-insensitively.
+    const currency = listing.currency.toUpperCase();
+    if (unit === undefined) unit = currency;
+    else if (currency !== unit) return true;
+  }
+  return false;
+}
+
 /** Stable local sort over the observed window. Unknown ordering facts sink to the end rather than
- * borrow a rank the observation never established. */
+ * borrow a rank the observation never established. A price order over a window that mixes currency
+ * units is no rank at all, so the incoming order is preserved exactly (#337). */
 export function sortListingsForSearchOrder(order: MarketplaceSortOrder, listings: readonly Listing[]): Listing[] {
   if (order === 'relevance') return [...listings];
   const ranked = [...listings];
   if (order === 'price_asc' || order === 'price_desc') {
+    if (hasMixedPriceCurrencies(listings)) return ranked;
     const direction = order === 'price_asc' ? 1 : -1;
     ranked.sort((a, b) => {
       if (a.price === null && b.price === null) return 0;
@@ -60,7 +76,9 @@ function sortFactObserved(order: MarketplaceSortOrder, listings: readonly Listin
   if (listings.length === 0) return false;
   if (order === 'relevance') return true;
   if (order === 'newest') return listings.some((listing) => postedAtMs(listing) !== null);
-  return listings.some((listing) => listing.price !== null);
+  // A price order is only an observed fact when priced rows share one currency: amounts in
+  // different units are incomparable, so the window cannot rank them (#337).
+  return listings.some((listing) => listing.price !== null) && !hasMixedPriceCurrencies(listings);
 }
 
 /** Enforces only the dimensions the backend can prove and reports the rest. A hard filter that a
