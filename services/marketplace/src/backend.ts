@@ -456,6 +456,8 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
+  // The fixture's edit clock, advanced past every marker it has already minted.
+  private lastEditTimestampMs = 0;
 
   constructor(
     private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
@@ -729,7 +731,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       ...(changes.price !== undefined ? { price: changes.price } : {}),
       ...(changes.currency !== undefined ? { currency: changes.currency } : {}),
       ...(changes.location !== undefined ? { location: changes.location } : {}),
-      updated_at: new Date().toISOString()
+      updated_at: this.nextEditTimestamp(current.record.updated_at)
     });
     const edited: FixtureEditedListing = {
       record,
@@ -741,6 +743,16 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     };
     this.editedListings.set(input.listing_id, edited);
     return { status: 'edited', listing: toEditedListing(edited) };
+  }
+
+  // The fixture's monotonic edit clock: an applied edit's `updated_at` advances past the marker it
+  // replaced, so two edits inside one millisecond still differ and a stale expectation stays stale.
+  private nextEditTimestamp(previous: string | null): string {
+    const previousMs = previous === null ? 0 : Date.parse(previous);
+    const floor = Number.isNaN(previousMs) ? 0 : previousMs;
+    const next = Math.max(Date.now(), this.lastEditTimestampMs + 1, floor + 1);
+    this.lastEditTimestampMs = next;
+    return new Date(next).toISOString();
   }
 
   // The fixture's current own-listing record for one id: an applied edit first, then the seeded

@@ -439,6 +439,38 @@ describe('marketplace_listing_edit over the fixture backend', () => {
     expect(approved.structuredContent).toMatchObject({ ok: true, status: 'edited', listing: { price: 190 } });
   });
 
+  it('advances updated_at past the marker it replaced, so two edits in one millisecond stay apart', async () => {
+    const backend = freshFixtureBackend();
+    let current = editInput();
+    let grantIndex = 0;
+    const approvalGrant = vi.fn(() => buildGrant(current, { grant_id: `grant-mono-${String(grantIndex++).padStart(20, '0')}` }));
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant });
+    // A frozen clock puts both edits in the same millisecond: only a monotonic marker keeps their
+    // expectations apart.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    try {
+      const first = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+      expect(first.structuredContent).toMatchObject({ ok: true, status: 'edited' });
+      const firstMarker = (first.structuredContent as unknown as { listing: EditedListing }).listing.updated_at!;
+
+      current = editInput({ expected: { status: 'active', updated_at: firstMarker }, changes: { price: 190 } });
+      const second = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+      expect(second.structuredContent).toMatchObject({ ok: true, status: 'edited' });
+      const secondMarker = (second.structuredContent as unknown as { listing: EditedListing }).listing.updated_at!;
+      expect(secondMarker > firstMarker).toBe(true);
+
+      // The first edit's marker is stale now, so the backend refuses it and changes nothing.
+      current = editInput({ changes: { price: 150 } });
+      const refused = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toEqual({ ok: false, error: { code: 'UPSTREAM_ERROR', message: 'The listing state no longer matches the approved expectation, so nothing was edited.' } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses a status expectation that no longer matches, never editing a listing that moved on', async () => {
     // The sold lamp: an expectation of `active` is stale even though its updated_at is untouched.
     const input = editInput({
