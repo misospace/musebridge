@@ -10,7 +10,7 @@ import {
   type ActionRequest
 } from '../src/authorization.js';
 import { InMemoryGrantConsumptionStore } from '../src/grant-state.js';
-import { FixtureBackend, ProviderError, type MarketplaceBackend } from '../src/backend.js';
+import { FixtureBackend, FixtureProviderState, ProviderError, type MarketplaceBackend } from '../src/backend.js';
 import {
   listingPublishSuccessSchema,
   type ListingPublishInput,
@@ -84,10 +84,10 @@ function payloadDigest(input: ListingPublishInput): string {
   return subjectDigest({ idempotency_token: input.idempotency_token, listing: input.listing });
 }
 
-// A fixture backend with its own pristine create store, so a scenario test never reconciles against
-// another test's provider state through the process-wide default store.
+// A fixture backend with its own pristine provider state, so a scenario test never reconciles against
+// another test's provider state through the process-wide default state.
 function freshFixtureBackend(): FixtureBackend {
-  return new FixtureBackend(undefined, undefined, new Map());
+  return new FixtureBackend(undefined, undefined, new FixtureProviderState());
 }
 
 type GrantFields = {
@@ -471,15 +471,15 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
     expect(created[0]).toMatchObject({ id: 'fixture-published-001', title: 'Synthetic kayak' });
   });
 
-  it('reconciles the replayed token through a shared create store across a simulated backend reconstruction', async () => {
+  it('reconciles the replayed token through a shared provider state across a simulated backend reconstruction', async () => {
     // A shared-provider-state simulation, NOT restart evidence: two backend instances in this one
-    // Node process share one Map, standing in for a service re-assembled over surviving provider
-    // state. A fresh grant on the second instance reconciles to the original create instead of
-    // minting fixture-published-002. Durability across a real process restart or a second replica
+    // Node process share one provider state, standing in for a service re-assembled over surviving
+    // provider state. A fresh grant on the second instance reconciles to the original create instead
+    // of minting fixture-published-002. Durability across a real process restart or a second replica
     // is unverified by any test here — a mandatory gate before any live write enables
     // (docs/seller-listing-contract-research.md gate 4).
     const input = publishInput();
-    const providerState = new Map();
+    const providerState = new FixtureProviderState();
 
     const before = register(new FixtureBackend(undefined, undefined, providerState), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
     const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing: input.listing });
@@ -497,11 +497,11 @@ describe('marketplace_listing_publish provider reconciliation boundary', () => {
     expect(rows).toHaveLength(6);
   });
 
-  it('reconciles a replay across a re-assembled backend through the default shared create store', async () => {
-    // The default wiring — the service assembles `new FixtureBackend()` with no store — keeps the
+  it('reconciles a replay across a re-assembled backend through the default shared provider state', async () => {
+    // The default wiring — the service assembles `new FixtureBackend()` with no state — keeps the
     // contract's cross-instance dedupe without injection: provider state outlives the backend
     // instance within this one process, so a re-assembled backend reconciles the replayed token to
-    // the original create. Like the injected-store case, this is a reconstruction simulation, not
+    // the original create. Like the injected-state case, this is a reconstruction simulation, not
     // evidence of durability across a real restart or replica.
     const input = publishInput();
     const before = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
