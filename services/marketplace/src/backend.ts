@@ -23,6 +23,7 @@ import {
   decodeOwnListingsCursor,
   encodeOwnListingsCursor,
   listingPublishInputSchema,
+  listingEditInputSchema,
   markListingSoldInputSchema,
   searchInputSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
@@ -44,6 +45,8 @@ import {
   type ConversationDraft,
   type EventAvailability,
   type EventsSearchCoverage,
+  type EditedListing,
+  type ListingCondition,
   type OwnListing,
   type OwnListingsAccount,
   type OwnListingsCoverage,
@@ -98,6 +101,18 @@ export interface OwnListingsPage {
 // to `unknown` without resubmitting. The backend never returns `published` for an unconfirmed submit.
 export type ListingPublishReceipt =
   | { readonly status: 'published'; readonly listing_id: string; readonly url: string | null }
+  | { readonly status: 'unknown' };
+
+// The outcome a marketplace backend reports for one approved edit (#343). `edited` is a
+// provider-confirmed edit carrying the updated seller record; `unknown` means the submit was
+// dispatched but its outcome was never confirmed. A failure that happened strictly BEFORE submit
+// is never reported here — the backend throws a typed ProviderError without `submit_triggered`, so
+// dispatch surfaces it as a not-submitted failure — and an interruption AFTER submit throws
+// TIMEOUT or a `submit_triggered` ProviderError, which dispatch maps to `unknown` without
+// resubmitting. A listing that is not in the operator's own set is null (the tool's NOT_FOUND),
+// never a fabricated edit. The backend never returns `edited` for an unconfirmed submit.
+export type ListingEditReceipt =
+  | { readonly status: 'edited'; readonly listing: EditedListing }
   | { readonly status: 'unknown' };
 
 // The mark-sold outcome a marketplace backend reports for one approved status transition.
@@ -159,12 +174,13 @@ export interface MarketplaceBackend {
   // unvalidated (docs/seller-listing-contract-research.md gates 1-3 pending), so a backend without
   // a validated own-listings source keeps the tool unregistered rather than advertising a route it
   // cannot serve. This read performs no write; the approved publish is the separate `publishListing`
-  // method (#223), and edit and removal remain out of scope here.
+  // method (#223), the approved edit the separate `editListing` method (#343), and the approved
+  // mark-sold the separate `markListingSold` transition; removal remains out of scope here.
   listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
-  // Approved listing publish (#223) — one of the surface's two approved writes, beside the mark-sold
-  // status transition below. Optional on purpose: a backend without a validated provider create path
-  // keeps the tool unregistered rather than advertising a write route it cannot serve. The input is
-  // the exact digest-bound prepared payload the single-use grant authorized
+  // Approved listing publish (#223) — the surface's create write, beside the approved edit and
+  // mark-sold transitions below. Optional on purpose: a backend without a validated provider create
+  // path keeps the tool unregistered rather than advertising a write route it cannot serve. The input
+  // is the exact digest-bound prepared payload the single-use grant authorized
   // (`{ idempotency_token, listing }`); the backend publishes it whole and adds or resolves no field
   // after authorization. It returns a `ListingPublishReceipt`: `published` with a canonical id/URL
   // only for a provider-confirmed create, `unknown` when the submit went out but its outcome was
@@ -191,6 +207,46 @@ export interface MarketplaceBackend {
   // Registration additionally requires `listOwnListings`, so publish is never advertised where
   // the documented reconcile-via-own-listings path has no read the caller can actually perform.
   publishListing?(input: ReturnType<typeof listingPublishInputSchema.parse>, signal: AbortSignal): Promise<ListingPublishReceipt> | ListingPublishReceipt;
+  // Approved listing edit (#343) — the surface's update write, separate from the create above: it
+  // changes the explicitly listed fields of ONE listing the operator already owns, authorized by a
+  // single-use grant bound to the exact edit payload. The input is
+  // `{ listing_id, operation: 'edit', expected, changes }`: `expected` is the current state — status
+  // and `updated_at` from `marketplace_my_listings`, plus the old photo set whenever the photo set
+  // changes (that read carries no images, so the caller declares its own current set and the backend
+  // re-verifies it) — and `changes` names the fields to change; omitted fields keep their current
+  // values, and a new photo set replaces the old set whole, never appends. The
+  // backend MUST verify the listing is still in the operator's own set and its current state still
+  // matches `expected` before applying anything: a listing that moved on is a typed pre-submit
+  // refusal with nothing applied, and a listing not in the operator's own set is null (the tool's
+  // NOT_FOUND), never a fabricated edit.
+  // That precondition is also this write's duplicate boundary: the edit carries no provider-side
+  // idempotency token, the grant binds the exact payload, and a repeat of that payload meets a
+  // listing whose marker already moved, so it fails closed and applies nothing. Each change sets
+  // an absolute value, so a repeat that did slip through would leave the same field values anyway.
+  // Single-use grant consumption only closes a replay of the spent grant; a retry after an
+  // `unknown` submit arrives as a fresh approval, and this precondition is what keeps that retry
+  // from duplicating the edit. A backend that cannot verify the precondition before it writes must
+  // not implement this method.
+  // A photo-changing edit that ends `unknown` stays recoverable, because the caller holds both
+  // candidate sets: the one it declared as `expected.images` and the one it sent as
+  // `changes.images`. The reconcile read carries the listing's current `updated_at`, so the caller
+  // learns whether the listing moved: an advanced marker means the edit landed and the listing
+  // holds the set the edit sent, an unchanged marker means it did not land and the listing still
+  // holds the set the edit declared. The backend's photo-set verification is the final arbiter, and
+  // a refusal there means the listing holds a set the caller never named, so the caller must not
+  // retry blindly.
+  // It returns a `ListingEditReceipt`: `edited` with the updated record only for a
+  // provider-confirmed edit, `unknown` when the submit went out but its outcome was unconfirmed.
+  // A pre-submit failure throws a typed ProviderError WITHOUT `submit_triggered` (dispatch
+  // reports not-submitted); an interruption AFTER submit throws TIMEOUT or a `submit_triggered`
+  // ProviderError (dispatch maps to `unknown` and never resubmits).
+  // An edit never changes the listing's status — mark-sold and removal are separate actions. The
+  // live Facebook edit path is unvalidated (docs/seller-listing-contract-research.md gates 2 and 5
+  // pending), so the fixture backend is the reference implementation and no live route, selector,
+  // or field may be invented. Registration additionally requires `listOwnListings`, so the edit is
+  // never advertised where the own-listings read its expectation and reconciliation point at has
+  // no read the caller can actually perform.
+  editListing?(input: ReturnType<typeof listingEditInputSchema.parse>, signal: AbortSignal): Promise<ListingEditReceipt | null> | ListingEditReceipt | null;
   // Approved listing mark-sold. Optional on purpose: a backend without a validated provider
   // status-transition path keeps the tool unregistered rather than advertising a write route it
   // cannot serve. The input is `{ idempotency_token, listing_id }`; the grant authorizes
@@ -416,6 +472,24 @@ export function renderDeliveredMessage(input: ThreadSendInput): string {
 export interface FixturePublishedListing {
   readonly payload_digest: string;
   readonly record: OwnListing;
+  // The prepared content the create carried (#343): the edit contract's description/condition/
+  // images seed from it, so an omitted edit field keeps the value the publish actually submitted.
+  readonly content?: {
+    readonly description: string;
+    readonly condition?: ListingCondition;
+    readonly images: readonly string[];
+  };
+}
+
+// One edited seller record (#343): the updated own-listing record `marketplace_my_listings`
+// serves, plus the content fields the edit contract owns, which the read's public schema does not
+// carry. Stored in the backend's edit state keyed by listing id, so an edit outlives the backend
+// instance it was applied through — within one process, exactly like the create store.
+export interface FixtureEditedListing {
+  readonly record: OwnListing;
+  readonly description: string;
+  readonly condition?: ListingCondition;
+  readonly images: readonly string[];
 }
 
 // One mark-sold transition the fixture's synthetic provider persisted for an approved status
@@ -437,15 +511,16 @@ export interface FixtureListingStatusOverride {
   readonly updated_at: string;
 }
 
-// One synthetic provider's whole own-listing state (#223, #344): the creates it persisted, the
-// approved transitions it applied, and the status overrides those transitions wrote. All three live
-// in one object, so a provider's state has one lifetime: a provider that isolates its creates
-// isolates its transitions and overrides with them, and an independently initialized provider can
-// neither inherit another provider's transition nor serve another provider's override for a listing
-// id that happens to collide. Exported because the state seam below is part of the constructor
-// signature a host or test may type against.
+// One synthetic provider's whole own-listing state (#223, #343, #344): the creates it persisted, the
+// edits it applied, the approved transitions it applied, and the status overrides those transitions
+// wrote. All live in one object, so a provider's state has one lifetime: a provider that isolates its
+// creates isolates its edits, transitions, and overrides with them, and an independently initialized
+// provider can neither inherit another provider's edit or transition nor serve another provider's
+// override for a listing id that happens to collide. Exported because the state seam below is part of
+// the constructor signature a host or test may type against.
 export class FixtureProviderState {
   readonly publishedListings = new Map<string, FixturePublishedListing>();
+  readonly editedListings = new Map<string, FixtureEditedListing>();
   readonly markSoldTokens = new Map<string, FixtureMarkSoldListing>();
   readonly listingStatusOverrides = new Map<string, FixtureListingStatusOverride>();
 }
@@ -458,6 +533,24 @@ export class FixtureProviderState {
 // provider state the interface contract requires of a live backend before any live write is enabled.
 const DEFAULT_PROVIDER_STATE = new FixtureProviderState();
 
+function toEditedListing(edited: FixtureEditedListing): EditedListing {
+  return {
+    ...edited.record,
+    description: edited.description,
+    ...(edited.condition !== undefined ? { condition: edited.condition } : {}),
+    images: [...edited.images]
+  };
+}
+
+// The declared old photo set binds content, not order: the same photos listed in another order are
+// the same set, so an equivalent declaration never refuses an edit as stale state.
+function samePhotoSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((photo, index) => photo === sortedB[index]);
+}
+
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
   // The synthetic catalog holds condition and posting time for its entries by construction, so the
@@ -465,16 +558,18 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly searchFilterSupport = ['conditions', 'max_age_days', 'sort'] as const;
   // Per-instance store of messages 'you' sent through sendThread; fixture data is never mutated.
   private readonly sentMessages = new Map<string, ConversationMessage[]>();
+  // The fixture's edit clock, advanced past every marker it has already minted.
+  private lastEditTimestampMs = 0;
 
   constructor(
     private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
     private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS,
-    // The synthetic provider's whole own-listing state (#223, #344): the creates it persisted, the
-    // approved transitions it applied, and the status overrides those transitions wrote, in one
-    // object so the provider's state cannot be split across stores of different lifetimes. It
-    // defaults to the shared process-wide provider state, so the default wiring keeps token
-    // idempotency and the reconcile read across a backend re-creation within one process; inject one
-    // to give a provider its own state.
+    // The synthetic provider's whole own-listing state (#223, #343, #344): the creates it persisted,
+    // the edits it applied, the approved transitions it applied, and the status overrides those
+    // transitions wrote, in one object so the provider's state cannot be split across stores of
+    // different lifetimes. It defaults to the shared process-wide provider state, so the default
+    // wiring keeps token idempotency and the reconcile read across a backend re-creation within one
+    // process; inject one to give a provider its own state.
     private readonly providerState: FixtureProviderState = DEFAULT_PROVIDER_STATE
   ) {}
 
@@ -637,8 +732,9 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // status filter narrows the held set before windowing; a cursor landing at or past the end (only
   // possible if the set shrank between pages) yields an empty window with 'unknown' coverage, never a
   // false completion. The window never exceeds the requested limit, and the dispatch layer computes the
-  // digest. Status overrides from approved mark-sold transitions are applied so the reconcile read
-  // reflects the transition.
+  // digest. An applied edit (#343) replaces the record it names and status overrides from approved
+  // mark-sold transitions (#344) are applied, so the reconcile read serves the edited state and the
+  // caller's next expectation check sees the new `updated_at`.
   listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
     const held = this.heldOwnListings();
     const matching = input.status === undefined
@@ -691,8 +787,63 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       posted_at: new Date().toISOString(),
       updated_at: null
     });
-    this.providerState.publishedListings.set(input.idempotency_token, { payload_digest: payloadDigest, record });
+    this.providerState.publishedListings.set(input.idempotency_token, {
+      payload_digest: payloadDigest,
+      record,
+      // The prepared content the edit contract seeds from (#343): an omitted edit field keeps the
+      // value this publish actually submitted.
+      content: {
+        description: input.listing.description,
+        ...(input.listing.condition !== undefined ? { condition: input.listing.condition } : {}),
+        images: [...input.listing.images]
+      }
+    });
     return { status: 'published', listing_id, url };
+  }
+
+  // The reference approved edit (#343): a synthetic provider update over the operator's own
+  // listing. It resolves the current record from the own-listings state (seeded records, created
+  // publishes, and every edit this provider state holds), verifies the listing is still owned and
+  // its current state still matches the approved expectation before applying anything — a mismatch
+  // is a typed stale-state refusal and nothing is edited — then applies exactly the changed fields
+  // (omitted fields keep their current values) and replaces the photo set with the new one, never
+  // appending to it. A listing not in the operator's own set is null (the tool's NOT_FOUND), never
+  // a fabricated edit. Each applied edit lands in the own-listings state `listOwnListings` serves
+  // with an advanced `updated_at`, so the reconcile read discovers it and the next expectation
+  // check sees the new state. The read carries no image set, so the photo set a listing holds now
+  // stays knowable to the caller only through the two sets it named: the reconcile read's marker
+  // says whether the edit landed, and the photo-set check above says which of the two sets the
+  // listing holds. It contacts no provider and navigates nothing.
+  editListing(input: ReturnType<typeof listingEditInputSchema.parse>, _signal: AbortSignal): ListingEditReceipt | null {
+    const current = this.currentOwnListing(input.listing_id);
+    if (!current) return null;
+    // Verify the approved expectation before applying anything: a listing whose state moved
+    // (another edit, a status transition, a changed photo set) fails closed, never edited.
+    if (current.record.status !== input.expected.status || current.record.updated_at !== input.expected.updated_at) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing state no longer matches the approved expectation, so nothing was edited.');
+    }
+    if (input.expected.images !== undefined && !samePhotoSet(current.images, input.expected.images)) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing photo set no longer matches the approved expectation, so nothing was edited.');
+    }
+    const { changes } = input;
+    const record = ownListingSchema.parse({
+      ...current.record,
+      ...(changes.title !== undefined ? { title: changes.title } : {}),
+      ...(changes.price !== undefined ? { price: changes.price } : {}),
+      ...(changes.currency !== undefined ? { currency: changes.currency } : {}),
+      ...(changes.location !== undefined ? { location: changes.location } : {}),
+      updated_at: this.nextEditTimestamp(current.record.updated_at)
+    });
+    const edited: FixtureEditedListing = {
+      record,
+      description: changes.description !== undefined ? changes.description : current.description,
+      ...(changes.condition !== undefined
+        ? { condition: changes.condition }
+        : current.condition !== undefined ? { condition: current.condition } : {}),
+      images: changes.images !== undefined ? [...changes.images] : [...current.images]
+    };
+    this.providerState.editedListings.set(input.listing_id, edited);
+    return { status: 'edited', listing: toEditedListing(edited) };
   }
 
   // The reference approved mark-sold: a synthetic provider status transition keyed by the caller's
@@ -732,16 +883,57 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     return { status: 'marked_sold', listing_id: input.listing_id };
   }
 
-  // One view of the held own-set with mark-sold status overrides applied, shared by listOwnListings
-  // and markListingSold so the two views of provider state cannot drift.
+  // The fixture's monotonic edit clock: an applied edit's `updated_at` advances past the marker it
+  // replaced, so two edits inside one millisecond still differ and a stale expectation stays stale.
+  private nextEditTimestamp(previous: string | null): string {
+    const previousMs = previous === null ? 0 : Date.parse(previous);
+    const floor = Number.isNaN(previousMs) ? 0 : previousMs;
+    const next = Math.max(Date.now(), this.lastEditTimestampMs + 1, floor + 1);
+    this.lastEditTimestampMs = next;
+    return new Date(next).toISOString();
+  }
+
+  // One view of the held own-set with applied edits and mark-sold status overrides composed, shared
+  // by listOwnListings and markListingSold so the views of provider state cannot drift. An edit
+  // (#343) replaces the record it names; a status override (#344) then sets status and `updated_at`
+  // when it differs from the composed record's.
   private heldOwnListings(): OwnListing[] {
     return [...FIXTURE_OWN_LISTINGS, ...[...this.providerState.publishedListings.values()].map(({ record }) => record)]
       .map((listing) => {
-        const override = this.providerState.listingStatusOverrides.get(listing.id);
-        return override !== undefined && override.status !== listing.status
-          ? { ...listing, status: override.status, updated_at: override.updated_at }
-          : listing;
+        const edited = this.providerState.editedListings.get(listing.id);
+        return this.withStatusOverride(edited !== undefined ? edited.record : listing);
       });
+  }
+
+  // Compose a mark-sold status override (#344) onto a record when it changes the status, so the
+  // held-own view and the edit's expectation check read the same state and cannot drift.
+  private withStatusOverride(listing: OwnListing): OwnListing {
+    const override = this.providerState.listingStatusOverrides.get(listing.id);
+    return override !== undefined && override.status !== listing.status
+      ? { ...listing, status: override.status, updated_at: override.updated_at }
+      : listing;
+  }
+
+  // The fixture's current own-listing record for one id. Membership is established first — a seeded
+  // seller record (whose synthetic content starts empty: they never carried description, condition,
+  // or images) or a create this provider state holds (whose content seeds from the prepared listing
+  // the create carried) — and only then are an applied edit and any mark-sold status override
+  // composed on top, so the expectation check sees exactly the state the reconcile read serves. An
+  // id outside this provider state's own set is not the operator's (the edit's NOT_FOUND), even when
+  // the edit store holds an entry for it.
+  private currentOwnListing(id: string): FixtureEditedListing | null {
+    const seeded = FIXTURE_OWN_LISTINGS.find((listing) => listing.id === id);
+    const published = [...this.providerState.publishedListings.values()].find(({ record }) => record.id === id);
+    if (seeded === undefined && published === undefined) return null;
+    const edited = this.providerState.editedListings.get(id);
+    if (edited !== undefined) return { ...edited, record: this.withStatusOverride(edited.record) };
+    if (seeded !== undefined) return { record: this.withStatusOverride(seeded), description: '', images: [] };
+    return {
+      record: this.withStatusOverride(published!.record),
+      description: published!.content?.description ?? '',
+      ...(published!.content?.condition !== undefined ? { condition: published!.content.condition } : {}),
+      images: published!.content ? [...published!.content.images] : []
+    };
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {
