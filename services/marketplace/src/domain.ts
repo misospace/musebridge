@@ -1549,11 +1549,13 @@ export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
 // The caller's expectation of the listing's current state. `status` and `updated_at` are read from
 // `marketplace_my_listings`, and the backend verifies both before applying anything; a mismatch is a
 // typed stale-state refusal, never an edit applied to a listing that moved on. `images` is the old
-// photo set a replacement declares — required exactly when `changes.images` is present, so the
-// approved payload always states both sides of a photo replacement. The own-listings read carries no
-// image set, so the caller supplies the set currently on the listing (the photos it was
-// prepared/published with, or the record a prior edit returned) and the backend re-verifies it
-// order-independently: the same photos listed in another order are the same set, not stale state.
+// photo set a replacement declares — required when `changes.images` is present, so the approved
+// payload always states both sides of a photo replacement. It is optional otherwise, and a declared
+// set is verified as the listing's current photo set either way, so a stale declaration still fails
+// closed. The own-listings read carries no image set, so the caller supplies the set currently on
+// the listing (the photos it was prepared/published with, or the record a prior edit returned) and
+// the backend re-verifies it order-independently: the same photos listed in another order are the
+// same set, not stale state.
 // After an unconfirmed photo edit the caller still holds both candidate sets, so this field stays
 // answerable: the reconcile read's `updated_at` says whether the edit landed, and the backend's
 // photo-set check says which set the listing holds.
