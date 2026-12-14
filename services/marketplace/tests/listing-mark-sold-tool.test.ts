@@ -317,6 +317,24 @@ describe('marketplace_listing_mark_sold provider reconciliation boundary', () =>
     expect(transitioned).toMatchObject({ status: 'sold' });
   });
 
+  it('serves the same own-listings window on repeated reads: the transition instant is recorded once, not per read', async () => {
+    const input = markSoldInput();
+    const handlers = register(freshFixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const marked = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(marked.structuredContent).toMatchObject({ ok: true, status: 'marked_sold' });
+
+    const first = await invoke(handlers, 'marketplace_my_listings', {});
+    const second = await invoke(handlers, 'marketplace_my_listings', {});
+    const instantOf = (result: ToolCallResult) =>
+      (result.structuredContent.listings as Array<{ id: string; updated_at: string | null }>)
+        .find(({ id }) => id === 'fixture-own-bike-001')?.updated_at;
+
+    expect(instantOf(first)).not.toBeNull();
+    expect(instantOf(second)).toBe(instantOf(first));
+    expect(second.structuredContent.digest).toBe(first.structuredContent.digest);
+  });
+
   it('reconciles an ambiguous submit through the own-listings read and dedupes the retried transition to the original', async () => {
     const input = markSoldInput();
     const { backend, calls } = ambiguousSubmit(freshFixtureBackend());
@@ -359,6 +377,57 @@ describe('marketplace_listing_mark_sold provider reconciliation boundary', () =>
 
     const rows = await ownListingRows(handlers);
     expect(rows.find(({ id }) => id === 'fixture-own-chair-002')).toMatchObject({ status: 'pending' });
+  });
+
+  it('reconciles the replayed token through a shared transition store across a simulated backend reconstruction', async () => {
+    // A shared-provider-state simulation, NOT restart evidence: two backend instances in this one
+    // Node process share one store, standing in for a service re-assembled over surviving provider
+    // state. A fresh grant on the second instance reconciles to the original transition instead of
+    // transitioning the listing a second time. Durability across a real process restart or a second
+    // replica is unverified by any test here — a mandatory gate before any live write enables
+    // (docs/seller-listing-contract-research.md gate 4).
+    const input = markSoldInput();
+    const transitionStore = new Map();
+    const overrideStore = new Map();
+
+    const before = register(new FixtureBackend(undefined, undefined, new Map(), transitionStore, overrideStore), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-own-bike-001' });
+
+    const after = register(new FixtureBackend(undefined, undefined, new Map(), transitionStore, overrideStore), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-reconstruct-0123456789abcdef' }))
+    });
+    const retry = await invoke(after, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-own-bike-001' });
+
+    const rows = await ownListingRows(after);
+    expect(rows.filter(({ id }) => id === 'fixture-own-bike-001')).toHaveLength(1);
+    expect(rows.find(({ id }) => id === 'fixture-own-bike-001')).toMatchObject({ status: 'sold' });
+  });
+
+  it('reconciles a replay across a re-assembled backend through the default shared transition store', async () => {
+    // The default wiring — the service assembles `new FixtureBackend()` with no store — keeps the
+    // contract's cross-instance dedupe without injection: provider state outlives the backend
+    // instance within this one process, so a re-assembled backend reconciles the replayed token to
+    // the original transition. Like the injected-store case, this is a reconstruction simulation, not
+    // evidence of durability across a real restart or replica.
+    const input = markSoldInput({ listing_id: 'fixture-own-shelf-005', idempotency_token: 'marksold-reconstruct-0123456789' });
+
+    const before = register(new FixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(first.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-own-shelf-005' });
+
+    const after = register(new FixtureBackend(), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-reassemble-0123456789abcdef' }))
+    });
+    const retry = await invoke(after, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-own-shelf-005' });
+
+    const rows = await ownListingRows(after);
+    expect(rows.filter(({ id }) => id === 'fixture-own-shelf-005')).toHaveLength(1);
+    expect(rows.find(({ id }) => id === 'fixture-own-shelf-005')).toMatchObject({ status: 'sold' });
   });
 
   it('refuses to mark a listing that is not active', async () => {
@@ -418,6 +487,16 @@ describe('marketplace_listing_mark_sold input validation and schema invariants',
 });
 
 describe('marketplace_listing_mark_sold registration', () => {
+  it('fails registration without an authorizer, so the write tool is never served unapproved', () => {
+    const marketplace = new FixtureBackend();
+    // The publish path is withheld here so the guard's failure names the mark-sold tool itself.
+    Object.defineProperty(marketplace, 'publishListing', { value: undefined, configurable: true });
+    const { server } = captureHandlers();
+
+    expect(() => registerMarketplaceTools(server, marketplace, { error: vi.fn() }, {}))
+      .toThrow('Tool marketplace_listing_mark_sold requires an authorizer for write actions');
+  });
+
   it('is advertised only when the wired backend implements a mark-sold path', async () => {
     const withMarkSold = captureHandlers();
     registerMarketplaceTools(withMarkSold.server, new FixtureBackend(), { error: vi.fn() }, { authorizer: new DenyAllAuthorizer() });

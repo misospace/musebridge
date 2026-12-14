@@ -160,13 +160,14 @@ export interface MarketplaceBackend {
   // cannot serve. This read performs no write; the approved publish is the separate `publishListing`
   // method (#223), and edit and removal remain out of scope here.
   listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
-  // Approved listing publish (#223) — the ONLY write on this surface. Optional on purpose: a backend
-  // without a validated provider create path keeps the tool unregistered rather than advertising a
-  // write route it cannot serve. The input is the exact digest-bound prepared payload the single-use
-  // grant authorized (`{ idempotency_token, listing }`); the backend publishes it whole and adds or
-  // resolves no field after authorization. It returns a `ListingPublishReceipt`: `published` with a
-  // canonical id/URL only for a provider-confirmed create, `unknown` when the submit went out but its
-  // outcome was unconfirmed. A pre-submit failure throws a typed ProviderError WITHOUT `submit_triggered`
+  // Approved listing publish (#223) — one of the surface's two approved writes, beside the mark-sold
+  // status transition below. Optional on purpose: a backend without a validated provider create path
+  // keeps the tool unregistered rather than advertising a write route it cannot serve. The input is
+  // the exact digest-bound prepared payload the single-use grant authorized
+  // (`{ idempotency_token, listing }`); the backend publishes it whole and adds or resolves no field
+  // after authorization. It returns a `ListingPublishReceipt`: `published` with a canonical id/URL
+  // only for a provider-confirmed create, `unknown` when the submit went out but its outcome was
+  // unconfirmed. A pre-submit failure throws a typed ProviderError WITHOUT `submit_triggered`
   // (dispatch reports not-submitted); an interruption AFTER submit throws TIMEOUT or a `submit_triggered`
   // ProviderError (dispatch maps to `unknown` and never resubmits). The backend never guesses a result,
   // never solves a challenge/checkpoint/2FA (those throw a session/challenge code for the human flow),
@@ -436,10 +437,20 @@ export interface FixtureMarkSoldListing {
 // caveat as the publish store above.
 const DEFAULT_MARK_SOLD_TOKENS = new Map<string, FixtureMarkSoldListing>();
 
+// One status override the fixture's synthetic provider recorded for an approved mark-sold
+// transition: the new status and the instant the transition happened. The instant is captured once
+// at the transition, so repeated reads of unchanged state return the same window digest. Exported
+// because the store seam below is part of the constructor signature a host or test may type against.
+export interface FixtureListingStatusOverride {
+  readonly status: OwnListingStatus;
+  readonly updated_at: string;
+}
+
 // Listing status overrides the fixture tracks for approved mark-sold transitions. Keyed by listing
-// id, valued by the new status. Applied when listOwnListings serves the held set so the reconcile
-// read reflects the transition. Same process-lifetime caveat as the stores above.
-const DEFAULT_LISTING_STATUS_OVERRIDES = new Map<string, OwnListingStatus>();
+// id, valued by the new status and the transition instant. Applied when listOwnListings serves the
+// held set so the reconcile read reflects the transition. Same process-lifetime caveat as the
+// stores above.
+const DEFAULT_LISTING_STATUS_OVERRIDES = new Map<string, FixtureListingStatusOverride>();
 
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
@@ -466,7 +477,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     // markListingSold, so a mark-sold transition is discoverable through the documented
     // reconcile-before-retry path. Defaults to the shared process-wide store; inject one to bind
     // provider state with a different lifetime.
-    private readonly listingStatusOverrides: Map<string, OwnListingStatus> = DEFAULT_LISTING_STATUS_OVERRIDES
+    private readonly listingStatusOverrides: Map<string, FixtureListingStatusOverride> = DEFAULT_LISTING_STATUS_OVERRIDES
   ) {}
 
   search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
@@ -714,7 +725,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       throw new ProviderError('UPSTREAM_ERROR', 'Only an active listing can be marked sold.');
     }
     this.markSoldTokens.set(input.idempotency_token, { payload_digest: payloadDigest, listing_id: input.listing_id });
-    this.listingStatusOverrides.set(input.listing_id, 'sold');
+    this.listingStatusOverrides.set(input.listing_id, { status: 'sold', updated_at: new Date().toISOString() });
     return { status: 'marked_sold', listing_id: input.listing_id };
   }
 
@@ -724,8 +735,8 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     return [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
       .map((listing) => {
         const override = this.listingStatusOverrides.get(listing.id);
-        return override !== undefined && override !== listing.status
-          ? { ...listing, status: override, updated_at: new Date().toISOString() }
+        return override !== undefined && override.status !== listing.status
+          ? { ...listing, status: override.status, updated_at: override.updated_at }
           : listing;
       });
   }
