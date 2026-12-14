@@ -10,10 +10,11 @@ import {
   type ActionRequest
 } from '../src/authorization.js';
 import { InMemoryGrantConsumptionStore } from '../src/grant-state.js';
-import { FixtureBackend, ProviderError, type MarketplaceBackend } from '../src/backend.js';
+import { FixtureBackend, FixtureProviderState, ProviderError, type ListingPublishReceipt, type MarketplaceBackend } from '../src/backend.js';
 import {
   markListingSoldSuccessSchema,
-  type MarkListingSoldInput
+  type MarkListingSoldInput,
+  type PreparedListing
 } from '../src/domain.js';
 import { registerMarketplaceTools, type MarketplaceToolOptions } from '../src/tools.js';
 
@@ -67,7 +68,7 @@ function payloadDigest(input: MarkListingSoldInput): string {
 }
 
 function freshFixtureBackend(): FixtureBackend {
-  return new FixtureBackend(undefined, undefined, new Map(), new Map(), new Map());
+  return new FixtureBackend(undefined, undefined, new FixtureProviderState());
 }
 
 type GrantFields = {
@@ -392,22 +393,21 @@ describe('marketplace_listing_mark_sold provider reconciliation boundary', () =>
     expect(rows.find(({ id }) => id === 'fixture-own-chair-002')).toMatchObject({ status: 'pending' });
   });
 
-  it('reconciles the replayed token through a shared transition store across a simulated backend reconstruction', async () => {
+  it('reconciles the replayed token through a shared provider state across a simulated backend reconstruction', async () => {
     // A shared-provider-state simulation, NOT restart evidence: two backend instances in this one
-    // Node process share one store, standing in for a service re-assembled over surviving provider
-    // state. A fresh grant on the second instance reconciles to the original transition instead of
-    // transitioning the listing a second time. Durability across a real process restart or a second
-    // replica is unverified by any test here — a mandatory gate before any live write enables
+    // Node process share one provider state, standing in for a service re-assembled over surviving
+    // provider state. A fresh grant on the second instance reconciles to the original transition
+    // instead of transitioning the listing a second time. Durability across a real process restart or
+    // a second replica is unverified by any test here — a mandatory gate before any live write enables
     // (docs/seller-listing-contract-research.md gate 4).
     const input = markSoldInput();
-    const transitionStore = new Map();
-    const overrideStore = new Map();
+    const providerState = new FixtureProviderState();
 
-    const before = register(new FixtureBackend(undefined, undefined, new Map(), transitionStore, overrideStore), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+    const before = register(new FixtureBackend(undefined, undefined, providerState), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
     const first = await invoke(before, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
     expect(first.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-own-bike-001' });
 
-    const after = register(new FixtureBackend(undefined, undefined, new Map(), transitionStore, overrideStore), {
+    const after = register(new FixtureBackend(undefined, undefined, providerState), {
       authorizer: hmacAuthorizer(),
       approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-reconstruct-0123456789abcdef' }))
     });
@@ -419,11 +419,11 @@ describe('marketplace_listing_mark_sold provider reconciliation boundary', () =>
     expect(rows.find(({ id }) => id === 'fixture-own-bike-001')).toMatchObject({ status: 'sold' });
   });
 
-  it('reconciles a replay across a re-assembled backend through the default shared transition store', async () => {
-    // The default wiring — the service assembles `new FixtureBackend()` with no store — keeps the
+  it('reconciles a replay across a re-assembled backend through the default shared provider state', async () => {
+    // The default wiring — the service assembles `new FixtureBackend()` with no state — keeps the
     // contract's cross-instance dedupe without injection: provider state outlives the backend
     // instance within this one process, so a re-assembled backend reconciles the replayed token to
-    // the original transition. Like the injected-store case, this is a reconstruction simulation, not
+    // the original transition. Like the injected-state case, this is a reconstruction simulation, not
     // evidence of durability across a real restart or replica.
     const input = markSoldInput({ listing_id: 'fixture-own-shelf-005', idempotency_token: 'marksold-reconstruct-0123456789' });
 
@@ -467,6 +467,86 @@ describe('marketplace_listing_mark_sold provider reconciliation boundary', () =>
       ok: false,
       error: { code: 'UPSTREAM_ERROR', message: 'The listing does not exist in the own-listings state.' }
     });
+  });
+
+  // The fixture's provider state is one object, so an independently initialized provider can neither
+  // confirm a transition another provider made nor serve another provider's override for a listing id
+  // that happens to collide.
+  const PUBLISHED_LISTING: PreparedListing = {
+    status: 'draft',
+    title: 'Synthetic kayak',
+    price: 240,
+    currency: 'USD',
+    location: 'Portland, OR',
+    description: '',
+    images: []
+  };
+
+  function providerWithOwnState(): FixtureBackend {
+    return new FixtureBackend(undefined, undefined, new FixtureProviderState());
+  }
+
+  function publishTo(provider: FixtureBackend, idempotencyToken: string): ListingPublishReceipt {
+    return provider.publishListing(
+      { idempotency_token: idempotencyToken, listing: PUBLISHED_LISTING },
+      new AbortController().signal
+    );
+  }
+
+  it('refuses a replayed transition in an independently initialized provider that holds no such listing', async () => {
+    // Provider A publishes its first listing and marks it sold. Provider B is independently
+    // initialized: its own provider state holds no such listing, so replaying A's token against B
+    // must not report a confirmed transition for a listing B never transitioned.
+    const providerA = providerWithOwnState();
+    expect(publishTo(providerA, 'pubtok-provider-a-012345')).toMatchObject({ status: 'published', listing_id: 'fixture-published-001' });
+    expect(providerA.markListingSold({ idempotency_token: 'marksold-provider-a-0123', listing_id: 'fixture-published-001' }, new AbortController().signal))
+      .toMatchObject({ status: 'marked_sold', listing_id: 'fixture-published-001' });
+
+    const input = markSoldInput({ idempotency_token: 'marksold-provider-a-0123', listing_id: 'fixture-published-001' });
+    const handlers = register(providerWithOwnState(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({
+      ok: false,
+      error: { code: 'UPSTREAM_ERROR', message: 'The listing does not exist in the own-listings state.' }
+    });
+  });
+
+  it("keeps a colliding listing id in an independently initialized provider out of another provider's sold override", () => {
+    const providerA = providerWithOwnState();
+    publishTo(providerA, 'pubtok-provider-a-012345');
+    providerA.markListingSold({ idempotency_token: 'marksold-provider-a-0123', listing_id: 'fixture-published-001' }, new AbortController().signal);
+
+    // Provider B's own first create reuses the same synthetic id, because ids are scoped to one
+    // provider. B must still serve its own listing as active: the override belongs to A.
+    const providerB = providerWithOwnState();
+    expect(publishTo(providerB, 'pubtok-provider-b-012345')).toMatchObject({ status: 'published', listing_id: 'fixture-published-001' });
+
+    const rows = providerB.listOwnListings({ limit: 10 }, new AbortController().signal).listings;
+    expect(rows.filter(({ id }) => id === 'fixture-published-001')).toHaveLength(1);
+    expect(rows.find(({ id }) => id === 'fixture-published-001')).toMatchObject({ status: 'active' });
+  });
+
+  it('reconciles a replay across a reconstructed backend over the same provider state and a published listing', async () => {
+    const providerState = new FixtureProviderState();
+    const before = new FixtureBackend(undefined, undefined, providerState);
+    expect(publishTo(before, 'pubtok-provider-a-012345')).toMatchObject({ status: 'published', listing_id: 'fixture-published-001' });
+    before.markListingSold({ idempotency_token: 'marksold-provider-a-0123', listing_id: 'fixture-published-001' }, new AbortController().signal);
+
+    const input = markSoldInput({ idempotency_token: 'marksold-provider-a-0123', listing_id: 'fixture-published-001' });
+    const handlers = register(new FixtureBackend(undefined, undefined, providerState), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => buildGrant(input, { grant_id: 'grant-reconstruct-published-0123' }))
+    });
+
+    const retry = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    expect(retry.structuredContent).toMatchObject({ ok: true, status: 'marked_sold', listing_id: 'fixture-published-001' });
+
+    const rows = await ownListingRows(handlers);
+    expect(rows.filter(({ id }) => id === 'fixture-published-001')).toHaveLength(1);
+    expect(rows.find(({ id }) => id === 'fixture-published-001')).toMatchObject({ status: 'sold' });
   });
 });
 
