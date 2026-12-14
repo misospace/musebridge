@@ -87,4 +87,15 @@ of the Messenger live-validation protocol apply unchanged.
   re-assembly within one Node process, so no local test demonstrates durable token dedupe
   across a process restart or a second replica. That demonstration is a mandatory gate before
   any live write path is enabled.
-- #224 needs gates 2 and 5.
+- #224 needs gates 2 and 5. Its edit child (#343) now ships as a fixture reference: the
+  `marketplace_listing_edit` contract and its fixture implementation sit behind the optional
+  `editListing` AND `listOwnListings` marketplace backend methods, so the tool is registered only
+  where a backend serves both a validated edit path and the own-listings read its expectation and
+  reconcile-before-retry contract point at. The fixture verifies the listing is still owned and its
+  state still matches the approved expectation before applying anything (a stale expectation is a
+  typed pre-submit refusal with nothing applied), applies exactly the changed fields (omitted fields
+  keep their values), and replaces the photo set with the new one whole, carrying both the old and
+  new sets in the grant-bound payload. The live Facebook backend implements neither method and is
+  withheld until gate 2 records the owned-listing detail / edit entry point and gate 5 records the
+  edit confirmation and error classes; no edit route, selector, or confirmation signal may be
+  invented before that evidence exists.
