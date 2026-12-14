@@ -10,7 +10,7 @@ import {
   type ActionRequest
 } from '../src/authorization.js';
 import { InMemoryGrantConsumptionStore } from '../src/grant-state.js';
-import { FixtureBackend, FixtureProviderState, ProviderError, type MarketplaceBackend } from '../src/backend.js';
+import { FixtureBackend, FixtureProviderState, ProviderError, type ListingEditReceipt, type MarketplaceBackend } from '../src/backend.js';
 import {
   editedListingSchema,
   listingEditInputSchema,
@@ -117,6 +117,22 @@ function preparedListingWithImages(images: string[]): PreparedListing {
 // against another test's creates, edits, or transitions through the process-wide default state.
 function freshFixtureBackend(): FixtureBackend {
   return new FixtureBackend(undefined, undefined, new FixtureProviderState());
+}
+
+// A fixture backend whose first edit applies the change and then loses the confirmation: the
+// provider applied the edit, but the caller never learns that it landed. Later edits behave as the
+// reference implementation does.
+class UnconfirmedEditBackend extends FixtureBackend {
+  private unconfirmed = true;
+
+  override editListing(input: ReturnType<typeof listingEditInputSchema.parse>, signal: AbortSignal): ListingEditReceipt | null {
+    const receipt = super.editListing(input, signal);
+    if (this.unconfirmed) {
+      this.unconfirmed = false;
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing edit could not be confirmed.', { submit_triggered: true });
+    }
+    return receipt;
+  }
 }
 
 type GrantFields = {
@@ -629,6 +645,53 @@ describe('marketplace_listing_edit over the fixture backend', () => {
 
     expect(result.isError).toBe(false);
     expect((result.structuredContent as unknown as { listing: EditedListing }).listing.images).toEqual(newImages);
+  });
+
+  it('recovers a photo edit whose outcome stayed unconfirmed: the reconcile read and the photo-set check resolve the current set', async () => {
+    const backend = new UnconfirmedEditBackend(undefined, undefined, new FixtureProviderState());
+    const oldImages = ['https://fbcdn.net/synthetic/kayak-old-1.jpg'];
+    const newImages = ['https://fbcdn.net/synthetic/kayak-new-1.jpg'];
+    const nextImages = ['https://fbcdn.net/synthetic/kayak-newest-1.jpg'];
+    backend.publishListing({ idempotency_token: 'pubtok-0123456789abcdef', listing: preparedListingWithImages(oldImages) }, new AbortController().signal);
+
+    let current = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: null, images: oldImages },
+      changes: { images: newImages }
+    });
+    let grantIndex = 0;
+    const approvalGrant = vi.fn(() => buildGrant(current, { grant_id: `grant-rec-${String(grantIndex++).padStart(20, '0')}` }));
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant });
+
+    // The edit went out, but the outcome never came back.
+    const unconfirmed = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+    expect(unconfirmed.structuredContent).toMatchObject({ ok: true, status: 'unknown', reconciliation: 'reconcile_before_retry' });
+
+    // The reconcile read shows the listing moved, so the edit landed and the listing holds the set
+    // the edit sent.
+    const page = await invoke(handlers, 'marketplace_my_listings', {});
+    const row = (page.structuredContent.listings as Array<{ id: string; updated_at: string | null }>).find(({ id }) => id === 'fixture-published-001');
+    const landed = row?.updated_at ?? null;
+    expect(landed).not.toBeNull();
+
+    // The old set is not the one the listing holds now: the backend refuses it and changes nothing.
+    current = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: landed, images: oldImages },
+      changes: { images: nextImages }
+    });
+    const refused = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toEqual({ ok: false, error: { code: 'UPSTREAM_ERROR', message: 'The listing photo set no longer matches the approved expectation, so nothing was edited.' } });
+
+    // The set the edit sent is the one the listing holds, so the next photo edit declares it and applies.
+    current = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: landed, images: newImages },
+      changes: { images: nextImages }
+    });
+    const applied = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+    expect(applied.structuredContent).toMatchObject({ ok: true, status: 'edited', listing: { images: nextImages } });
   });
 
   it('refuses an edit with no changed fields as InvalidParams', async () => {

@@ -95,7 +95,11 @@ of the Messenger live-validation protocol apply unchanged.
   state still matches the approved expectation before applying anything (a stale expectation is a
   typed pre-submit refusal with nothing applied), applies exactly the changed fields (omitted fields
   keep their values), and replaces the photo set with the new one whole, carrying both the old and
-  new sets in the grant-bound payload. The live Facebook backend implements neither method and is
+  new sets in the grant-bound payload. That expectation check is also the edit path's duplicate
+  boundary, because the edit carries no provider-side idempotency token, and it is what makes an
+  unconfirmed photo edit recoverable: the caller holds both candidate photo sets, the reconcile
+  read's `updated_at` marker says whether the edit landed, and the photo-set check says which set
+  the listing holds. The live Facebook backend implements neither method and is
   withheld until gate 2 records the owned-listing detail / edit entry point and gate 5 records the
   edit confirmation and error classes; no edit route, selector, or confirmation signal may be
   invented before that evidence exists.

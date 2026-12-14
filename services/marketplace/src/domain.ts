@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.24.0';
+export const SCHEMA_VERSION = '1.25.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -1554,6 +1554,9 @@ export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
 // image set, so the caller supplies the set currently on the listing (the photos it was
 // prepared/published with, or the record a prior edit returned) and the backend re-verifies it
 // order-independently: the same photos listed in another order are the same set, not stale state.
+// After an unconfirmed photo edit the caller still holds both candidate sets, so this field stays
+// answerable: the reconcile read's `updated_at` says whether the edit landed, and the backend's
+// photo-set check says which set the listing holds.
 const listingEditExpectedSchema = z.object({
   status: ownListingStatusSchema,
   updated_at: isoDateTimeSchema.nullable(),
@@ -1609,7 +1612,10 @@ export type EditedListing = z.infer<typeof editedListingSchema>;
 // Edit outcome vocabulary, mirroring the publish contract (#223). `edited` is a provider-confirmed
 // edit carrying the updated record; `unknown` means the submit was dispatched but its outcome was
 // never confirmed, so the caller reconciles against own-listing state before any retry and never
-// blind-resubmits. An ambiguous submit is never reported as a guessed success or failure.
+// blind-resubmits. An ambiguous submit is never reported as a guessed success or failure. A
+// photo-changing edit that lands here keeps both candidate photo sets with the caller (the set it
+// declared and the set it sent), so the reconcile read's `updated_at` marker and the backend's
+// photo-set check still resolve the set the listing holds.
 export const listingEditStatusSchema = z.enum(['edited', 'unknown']);
 export type ListingEditStatus = z.infer<typeof listingEditStatusSchema>;
 

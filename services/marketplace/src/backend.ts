@@ -218,11 +218,28 @@ export interface MarketplaceBackend {
   // backend MUST verify the listing is still in the operator's own set and its current state still
   // matches `expected` before applying anything: a listing that moved on is a typed pre-submit
   // refusal with nothing applied, and a listing not in the operator's own set is null (the tool's
-  // NOT_FOUND), never a fabricated edit. It returns a `ListingEditReceipt`: `edited` with the
-  // updated record only for a provider-confirmed edit, `unknown` when the submit went out but its
-  // outcome was unconfirmed. A pre-submit failure throws a typed ProviderError WITHOUT
-  // `submit_triggered` (dispatch reports not-submitted); an interruption AFTER submit throws
-  // TIMEOUT or a `submit_triggered` ProviderError (dispatch maps to `unknown` and never resubmits).
+  // NOT_FOUND), never a fabricated edit.
+  // That precondition is also this write's duplicate boundary: the edit carries no provider-side
+  // idempotency token, the grant binds the exact payload, and a repeat of that payload meets a
+  // listing whose marker already moved, so it fails closed and applies nothing. Each change sets
+  // an absolute value, so a repeat that did slip through would leave the same field values anyway.
+  // Single-use grant consumption only closes a replay of the spent grant; a retry after an
+  // `unknown` submit arrives as a fresh approval, and this precondition is what keeps that retry
+  // from duplicating the edit. A backend that cannot verify the precondition before it writes must
+  // not implement this method.
+  // A photo-changing edit that ends `unknown` stays recoverable, because the caller holds both
+  // candidate sets: the one it declared as `expected.images` and the one it sent as
+  // `changes.images`. The reconcile read carries the listing's current `updated_at`, so the caller
+  // learns whether the listing moved: an advanced marker means the edit landed and the listing
+  // holds the set the edit sent, an unchanged marker means it did not land and the listing still
+  // holds the set the edit declared. The backend's photo-set verification is the final arbiter, and
+  // a refusal there means the listing holds a set the caller never named, so the caller must not
+  // retry blindly.
+  // It returns a `ListingEditReceipt`: `edited` with the updated record only for a
+  // provider-confirmed edit, `unknown` when the submit went out but its outcome was unconfirmed.
+  // A pre-submit failure throws a typed ProviderError WITHOUT `submit_triggered` (dispatch
+  // reports not-submitted); an interruption AFTER submit throws TIMEOUT or a `submit_triggered`
+  // ProviderError (dispatch maps to `unknown` and never resubmits).
   // An edit never changes the listing's status — mark-sold and removal are separate actions. The
   // live Facebook edit path is unvalidated (docs/seller-listing-contract-research.md gates 2 and 5
   // pending), so the fixture backend is the reference implementation and no live route, selector,
@@ -793,7 +810,10 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // appending to it. A listing not in the operator's own set is null (the tool's NOT_FOUND), never
   // a fabricated edit. Each applied edit lands in the own-listings state `listOwnListings` serves
   // with an advanced `updated_at`, so the reconcile read discovers it and the next expectation
-  // check sees the new state. It contacts no provider and navigates nothing.
+  // check sees the new state. The read carries no image set, so the photo set a listing holds now
+  // stays knowable to the caller only through the two sets it named: the reconcile read's marker
+  // says whether the edit landed, and the photo-set check above says which of the two sets the
+  // listing holds. It contacts no provider and navigates nothing.
   editListing(input: ReturnType<typeof listingEditInputSchema.parse>, _signal: AbortSignal): ListingEditReceipt | null {
     const current = this.currentOwnListing(input.listing_id);
     if (!current) return null;
