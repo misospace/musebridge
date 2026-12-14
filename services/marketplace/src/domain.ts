@@ -85,7 +85,7 @@ export function isValidThreadId(value: string): boolean {
   return value.length <= MAX_THREAD_ID_LENGTH && THREAD_ID_PATTERN.test(value);
 }
 
-export const listingIdSchema = z.string().min(1).max(MAX_LISTING_ID_LENGTH);
+const listingIdSchema = z.string().min(1).max(MAX_LISTING_ID_LENGTH);
 
 export const sellerSchema = z.object({
   id: z.string().min(1).max(128).optional(),
@@ -1552,7 +1552,8 @@ export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
 // photo set a replacement declares — required exactly when `changes.images` is present, so the
 // approved payload always states both sides of a photo replacement. The own-listings read carries no
 // image set, so the caller supplies the set currently on the listing (the photos it was
-// prepared/published with, or the record a prior edit returned) and the backend re-verifies it.
+// prepared/published with, or the record a prior edit returned) and the backend re-verifies it
+// order-independently: the same photos listed in another order are the same set, not stale state.
 const listingEditExpectedSchema = z.object({
   status: ownListingStatusSchema,
   updated_at: isoDateTimeSchema.nullable(),

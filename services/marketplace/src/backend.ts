@@ -449,6 +449,15 @@ function toEditedListing(edited: FixtureEditedListing): EditedListing {
   };
 }
 
+// The declared old photo set binds content, not order: the same photos listed in another order are
+// the same set, so an equivalent declaration never refuses an edit as stale state.
+function samePhotoSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((photo, index) => photo === sortedB[index]);
+}
+
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
   // The synthetic catalog holds condition and posting time for its entries by construction, so the
@@ -721,7 +730,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     if (current.record.status !== input.expected.status || current.record.updated_at !== input.expected.updated_at) {
       throw new ProviderError('UPSTREAM_ERROR', 'The listing state no longer matches the approved expectation, so nothing was edited.');
     }
-    if (input.expected.images !== undefined && JSON.stringify(current.images) !== JSON.stringify(input.expected.images)) {
+    if (input.expected.images !== undefined && !samePhotoSet(current.images, input.expected.images)) {
       throw new ProviderError('UPSTREAM_ERROR', 'The listing photo set no longer matches the approved expectation, so nothing was edited.');
     }
     const { changes } = input;

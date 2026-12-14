@@ -582,6 +582,25 @@ describe('marketplace_listing_edit over the fixture backend', () => {
     expect(result.structuredContent).toEqual({ ok: false, error: { code: 'UPSTREAM_ERROR', message: 'The listing photo set no longer matches the approved expectation, so nothing was edited.' } });
   });
 
+  it('accepts a declared old photo set listed in a different order as the same set', async () => {
+    const backend = freshFixtureBackend();
+    const oldImages = ['https://fbcdn.net/synthetic/kayak-old-1.jpg', 'https://fbcdn.net/synthetic/kayak-old-2.jpg'];
+    const newImages = ['https://fbcdn.net/synthetic/kayak-new-1.jpg'];
+    backend.publishListing({ idempotency_token: 'pubtok-0123456789abcdef', listing: preparedListingWithImages(oldImages) }, new AbortController().signal);
+
+    const input = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: null, images: [...oldImages].reverse() },
+      changes: { images: newImages }
+    });
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, input as unknown as Record<string, unknown>);
+
+    expect(result.isError).toBe(false);
+    expect((result.structuredContent as unknown as { listing: EditedListing }).listing.images).toEqual(newImages);
+  });
+
   it('refuses an edit with no changed fields as InvalidParams', async () => {
     const handlers = register(freshFixtureBackend(), { authorizer: new DenyAllAuthorizer() });
     await expect(invoke(handlers, TOOL, editInput({ changes: {} }) as unknown as Record<string, unknown>)).rejects.toMatchObject({
