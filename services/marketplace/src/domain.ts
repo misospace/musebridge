@@ -1504,11 +1504,12 @@ export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, 
 // Approved listing edit (#343). The seller surface's second write, separate from the publish
 // above: it changes the explicitly listed fields of ONE listing the operator already owns, and a
 // single-use approval grant binds the exact edit payload — the listing id, the explicit operation
-// marker, the expected current state the caller read from `marketplace_my_listings`, and the
-// changed fields only. Omitted fields keep their current values, and an explicit new photo set
-// replaces the old set whole, never appends to it: when the photo set changes, the payload must
-// carry both the old set the caller expects and the new set that replaces it, so the approval
-// covers the complete replacement. The backend re-verifies the listing's ownership and current
+// marker, the expected current state — `status`/`updated_at` from `marketplace_my_listings`, plus the
+// old photo set a replacement declares — and the changed fields only. Omitted fields keep their
+// current values, and an explicit new photo set replaces the old set whole, never appends to it: the
+// own-listings read carries no images, so the old set is the caller's own current one (prepared or
+// previously-edited photos) that the payload carries beside the new set, covering the replacement.
+// The backend re-verifies the listing's ownership and current
 // state before applying anything, so a stale expectation fails closed instead of editing a
 // listing that moved on. Risk class `send` — it needs a single-use approval grant and never
 // self-issues one. Mark-sold and removal are separate actions and are never conflated with edit;
@@ -1545,12 +1546,13 @@ const listingEditChangesSchema = z.object({
 
 export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
 
-// The caller's expectation of the listing's current state, read from `marketplace_my_listings`
-// before the edit was approved: the seller-facing status and the last-update marker. The backend
-// verifies both before applying anything; a mismatch is a typed stale-state refusal, never an
-// edit applied to a listing that moved on. `images` is the old photo set the replacement carries,
-// required exactly when `changes.images` is present, so the approved payload always states both
-// sides of a photo replacement.
+// The caller's expectation of the listing's current state. `status` and `updated_at` are read from
+// `marketplace_my_listings`, and the backend verifies both before applying anything; a mismatch is a
+// typed stale-state refusal, never an edit applied to a listing that moved on. `images` is the old
+// photo set a replacement declares — required exactly when `changes.images` is present, so the
+// approved payload always states both sides of a photo replacement. The own-listings read carries no
+// image set, so the caller supplies the set currently on the listing (the photos it was
+// prepared/published with, or the record a prior edit returned) and the backend re-verifies it.
 const listingEditExpectedSchema = z.object({
   status: ownListingStatusSchema,
   updated_at: isoDateTimeSchema.nullable(),

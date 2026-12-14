@@ -303,7 +303,7 @@ export const TOOLS = [
   },
   {
     name: 'marketplace_listing_edit',
-    description: 'Edit one of the operator\'s OWN marketplace listings, authorized by a single-use approval grant bound to the exact edit payload: the listing id, the explicit edit operation marker, the expected current state the caller read from marketplace_my_listings (status and updated_at, plus the old photo set whenever the photo set changes), and the explicitly changed fields only — omitted fields keep their current values, and a new photo set replaces the old set whole, never appending. This is a real external write and a separate action from marketplace_listing_publish: a publish approval can never authorize an edit, and an edit never changes the listing status. The backend verifies the listing is still in the operator\'s own set and its current state still matches the expectation before applying anything, so a stale expectation fails closed with nothing applied. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed edit (the updated record) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing edits autonomously.',
+    description: 'Edit one of the operator\'s OWN marketplace listings, authorized by a single-use approval grant bound to the exact edit payload: the listing id, the explicit edit operation marker, the expected current state — status and updated_at read from marketplace_my_listings, plus the old photo set whenever the photo set changes (that read carries no images, so the caller declares the set currently on the listing and the backend re-verifies it) — and the explicitly changed fields only — omitted fields keep their current values, and a new photo set replaces the old set whole, never appending. This is a real external write and a separate action from marketplace_listing_publish: a publish approval can never authorize an edit, and an edit never changes the listing status. The backend verifies the listing is still in the operator\'s own set and its current state still matches the expectation before applying anything, so a stale expectation fails closed with nothing applied. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed edit (the updated record) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing edits autonomously.',
     inputSchema: listingEditInputSchema,
     outputSchema: listingEditOutputSchema,
     requires: { marketplaceMethods: ['editListing', 'listOwnListings'] },
@@ -779,16 +779,10 @@ export function registerMarketplaceTools(
           const editListing = backend.editListing;
           if (!editListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing edit path.');
           const editInput = parsed.data as z.infer<typeof listingEditInputSchema>;
-          // The grant was consumed above against subjectDigest(parsed.data) — exactly the edit
-          // payload (listing id, operation marker, expected state, changed fields) the approval was
-          // granted over — so this call is authorized for precisely this edit and ships the input
-          // whole, adding or resolving no field after authorization. It runs exactly ONCE: dispatch
-          // never resubmits. A submit interrupted after it went out (TIMEOUT, or a failure tagged
-          // submit_triggered) is reported unknown — never a guessed success, never a resend. A
-          // failure strictly before submit (including the typed stale-state refusal) keeps its
-          // typed error shape, so the caller learns nothing was edited. Reconciliation before any
-          // retry is the caller's own-listing read, and the registration gate guarantees the same
-          // backend serves it. A listing not in the operator's own set is the tool's NOT_FOUND.
+          // The grant was consumed above against subjectDigest(parsed.data), authorizing exactly this
+          // edit payload — it ships whole and resolves no field after authorization. The edit runs
+          // exactly ONCE and is never resubmitted: an interrupted submit reports unknown, a
+          // pre-submit failure keeps its typed error (outcome vocabulary mirrors the publish branch).
           let receipt: ListingEditReceipt | null;
           try {
             receipt = await runOperation((signal) => editListing.call(backend, editInput, signal));

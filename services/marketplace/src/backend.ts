@@ -194,10 +194,11 @@ export interface MarketplaceBackend {
   // Approved listing edit (#343) — the surface's update write, separate from the create above: it
   // changes the explicitly listed fields of ONE listing the operator already owns, authorized by a
   // single-use grant bound to the exact edit payload. The input is
-  // `{ listing_id, operation: 'edit', expected, changes }`: `expected` is the current state the
-  // caller read from `marketplace_my_listings` (status and `updated_at`, plus the old photo set
-  // whenever the photo set changes), and `changes` names the fields to change — omitted fields keep
-  // their current values, and a new photo set replaces the old set whole, never appends. The
+   // `{ listing_id, operation: 'edit', expected, changes }`: `expected` is the current state — status
+   // and `updated_at` from `marketplace_my_listings`, plus the old photo set whenever the photo set
+   // changes (that read carries no images, so the caller declares its own current set and the backend
+   // re-verifies it) — and `changes` names the fields to change; omitted fields keep their current
+   // values, and a new photo set replaces the old set whole, never appends. The
   // backend MUST verify the listing is still in the operator's own set and its current state still
   // matches `expected` before applying anything: a listing that moved on is a typed pre-submit
   // refusal with nothing applied, and a listing not in the operator's own set is null (the tool's
