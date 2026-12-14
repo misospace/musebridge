@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type ListingMarkSoldReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -47,6 +47,8 @@ import {
   listingPrepareOutputSchema,
   listingPublishInputSchema,
   listingPublishOutputSchema,
+  markListingSoldInputSchema,
+  markListingSoldOutputSchema,
   canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
@@ -297,6 +299,14 @@ export const TOOLS = [
     inputSchema: listingPublishInputSchema,
     outputSchema: listingPublishOutputSchema,
     requires: { marketplaceMethods: ['publishListing', 'listOwnListings'] },
+    definition: { riskClass: 'send', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_mark_sold',
+    description: 'Mark one active marketplace listing as sold, authorized by a single-use approval grant bound to the exact listing and idempotency token. This is a real external write: it transitions the listing status from active to sold, and is registered only when the configured backend implements both a validated provider status-transition path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed transition (canonical listing id) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original transition instead of a second mark-sold. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing marks sold autonomously.',
+    inputSchema: markListingSoldInputSchema,
+    outputSchema: markListingSoldOutputSchema,
+    requires: { marketplaceMethods: ['markListingSold', 'listOwnListings'] },
     definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
@@ -763,6 +773,35 @@ export function registerMarketplaceTools(
           output = receipt.status === 'published'
             ? { ok: true, backend: backendName, status: 'published', listing_id: receipt.listing_id, url: receipt.url, idempotency_token: publishInput.idempotency_token }
             : { ok: true, backend: backendName, status: 'unknown', listing_id: null, url: null, idempotency_token: publishInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
+        } else if (name === 'marketplace_listing_mark_sold') {
+          // The registration gate withheld this tool when the backend lacks the status-transition path;
+          // this check keeps a directly-invoked dispatch path honest about the same boundary.
+          const markListingSold = backend.markListingSold;
+          if (!markListingSold) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing mark-sold path.');
+          const markSoldInput = parsed.data as z.infer<typeof markListingSoldInputSchema>;
+          // The grant was consumed above against subjectDigest(parsed.data) — exactly the digest over
+          // { idempotency_token, listing_id } — so this call is authorized for precisely the approved
+          // payload and transitions it whole, adding no field. It runs ONCE: dispatch never resubmits.
+          // A submit interrupted after it went out (TIMEOUT, or a failure whose submit was triggered) is
+          // reported as unknown — never a guessed success, never a resend. A failure strictly before
+          // submit keeps its typed error shape, so the caller learns nothing was marked sold and may seek
+          // a fresh approval. Reconciliation before any retry is the caller's own-listing read, and the
+          // registration gate guarantees the same backend serves it. The spent grant only closes a blind
+          // replay of itself; a retry arrives as a fresh approval, and what keeps it from duplicating the
+          // transition is the backend's provider-side idempotency boundary on the token (interface
+          // contract in backend.ts), not grant consumption.
+          let receipt: ListingMarkSoldReceipt;
+          try {
+            receipt = await runOperation((signal) => markListingSold.call(backend, markSoldInput, signal));
+          } catch (error) {
+            const reconcilable = error instanceof ProviderError
+              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
+            if (!reconcilable) throw error;
+            receipt = { status: 'unknown' };
+          }
+          output = receipt.status === 'marked_sold'
+            ? { ok: true, backend: backendName, status: 'marked_sold', listing_id: receipt.listing_id, idempotency_token: markSoldInput.idempotency_token }
+            : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: markSoldInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));

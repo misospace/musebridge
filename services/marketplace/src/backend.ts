@@ -23,6 +23,7 @@ import {
   decodeOwnListingsCursor,
   encodeOwnListingsCursor,
   listingPublishInputSchema,
+  markListingSoldInputSchema,
   searchInputSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
@@ -46,6 +47,7 @@ import {
   type OwnListing,
   type OwnListingsAccount,
   type OwnListingsCoverage,
+  type OwnListingStatus,
   type ProductOffer,
   type ProviderErrorCode,
   type ProviderErrorMetadata,
@@ -98,6 +100,17 @@ export type ListingPublishReceipt =
   | { readonly status: 'published'; readonly listing_id: string; readonly url: string | null }
   | { readonly status: 'unknown' };
 
+// The mark-sold outcome a marketplace backend reports for one approved status transition.
+// `marked_sold` is a provider-confirmed transition carrying a canonical listing id; `unknown` means
+// the submit was dispatched but its outcome was never confirmed. A failure that happened strictly
+// BEFORE submit is never reported here — the backend throws a typed ProviderError without
+// `submit_triggered`, so dispatch surfaces it as a not-submitted failure. An interruption AFTER
+// submit throws TIMEOUT or a `submit_triggered` ProviderError, which dispatch maps to `unknown`
+// without resubmitting. The backend never returns `marked_sold` for an unconfirmed submit.
+export type ListingMarkSoldReceipt =
+  | { readonly status: 'marked_sold'; readonly listing_id: string }
+  | { readonly status: 'unknown' };
+
 // One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
 // block was attributed to, and the listing it was read from. The reference lookup ties an
 // observation to the listing's own current seller and refuses contradiction rather than serving it.
@@ -145,7 +158,7 @@ export interface MarketplaceBackend {
   // unvalidated (docs/seller-listing-contract-research.md gates 1-3 pending), so a backend without
   // a validated own-listings source keeps the tool unregistered rather than advertising a route it
   // cannot serve. This read performs no write; the approved publish is the separate `publishListing`
-  // method (#223), and edit, mark-sold, and removal remain out of scope here.
+  // method (#223), and edit and removal remain out of scope here.
   listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
   // Approved listing publish (#223) — the ONLY write on this surface. Optional on purpose: a backend
   // without a validated provider create path keeps the tool unregistered rather than advertising a
@@ -175,6 +188,35 @@ export interface MarketplaceBackend {
   // Registration additionally requires `listOwnListings`, so publish is never advertised where
   // the documented reconcile-via-own-listings path has no read the caller can actually perform.
   publishListing?(input: ReturnType<typeof listingPublishInputSchema.parse>, signal: AbortSignal): Promise<ListingPublishReceipt> | ListingPublishReceipt;
+  // Approved listing mark-sold. Optional on purpose: a backend without a validated provider
+  // status-transition path keeps the tool unregistered rather than advertising a write route it
+  // cannot serve. The input is `{ idempotency_token, listing_id }`; the grant authorizes
+  // `subjectDigest({ idempotency_token, listing_id })`, so the single-use grant binds the exact
+  // listing and token the caller intends to mark sold. It returns a `ListingMarkSoldReceipt`:
+  // `marked_sold` with a canonical listing id for a provider-confirmed transition, `unknown` when
+  // the submit went out but its outcome was unconfirmed. A pre-submit failure throws a typed
+  // ProviderError WITHOUT `submit_triggered` (dispatch reports not-submitted); an interruption AFTER
+  // submit throws TIMEOUT or a `submit_triggered` ProviderError (dispatch maps to `unknown` and
+  // never resubmits). The backend never guesses a result and never solves a challenge/checkpoint/2FA
+  // (those throw a session/challenge code for the human flow). The live Facebook status-transition
+  // path is unvalidated (docs/seller-listing-contract-research.md) — so the fixture backend is the
+  // reference implementation and no live route, selector, or field may be invented. A backend that
+  // implements this method takes on the retry-safety boundary the `unknown` result advertises: the
+  // `idempotency_token` must dedupe against provider state that survives a service restart or a
+  // second replica, bound to the EXACT payload the grant authorized — a replay of the token with the
+  // same payload reconciles to the original transition, a replay with a different payload is a typed
+  // pre-submit refusal, never a second transition and never another payload's receipt. Single-use
+  // grant consumption only stops replay of the spent grant; a retry after an `unknown` submit is a
+  // fresh approval, and this provider-side boundary is what keeps it from duplicating. A backend whose
+  // idempotency state cannot cross a restart cannot establish that boundary and must not implement
+  // this method. The shipped fixture models the boundary with a process-lifetime in-memory store: it
+  // survives backend re-assembly inside one Node process and proves nothing about a real restart or a
+  // second replica — acceptable because its transitions are synthetic with no external side effect to
+  // survive. For a live backend, demonstrating this idempotency across real process boundaries is a
+  // mandatory gate (docs/seller-listing-contract-research.md gate 4) before any live write is enabled.
+  // Registration additionally requires `listOwnListings`, so mark-sold is never advertised where
+  // the documented reconcile-via-own-listings path has no read the caller can actually perform.
+  markListingSold?(input: ReturnType<typeof markListingSoldInputSchema.parse>, signal: AbortSignal): Promise<ListingMarkSoldReceipt> | ListingMarkSoldReceipt;
 }
 
 // The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
@@ -379,6 +421,26 @@ export interface FixturePublishedListing {
 // interface contract requires of a live backend before any live write is enabled.
 const DEFAULT_PUBLISHED_LISTINGS = new Map<string, FixturePublishedListing>();
 
+// One mark-sold transition the fixture's synthetic provider persisted for an approved status
+// change: the digest of the exact payload the transition was authorized for, plus the listing id
+// the transition applied to. Exported because the store seam below is part of the constructor
+// signature a host or test may type against.
+export interface FixtureMarkSoldListing {
+  readonly payload_digest: string;
+  readonly listing_id: string;
+}
+
+// The mark-sold token store every FixtureBackend that does not inject one shares, so provider state
+// outlives the backend instance it was created through and a reassembled service reconciles a
+// replayed token to the original transition instead of minting a duplicate. Same process-lifetime
+// caveat as the publish store above.
+const DEFAULT_MARK_SOLD_TOKENS = new Map<string, FixtureMarkSoldListing>();
+
+// Listing status overrides the fixture tracks for approved mark-sold transitions. Keyed by listing
+// id, valued by the new status. Applied when listOwnListings serves the held set so the reconcile
+// read reflects the transition. Same process-lifetime caveat as the stores above.
+const DEFAULT_LISTING_STATUS_OVERRIDES = new Map<string, OwnListingStatus>();
+
 export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   readonly name = 'fixture';
   // The synthetic catalog holds condition and posting time for its entries by construction, so the
@@ -395,7 +457,15 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     // discoverable through the documented reconcile-before-retry path. It defaults to the shared
     // process-wide store, so the default wiring keeps the token idempotency across a backend
     // re-creation within the same process; inject one to bind provider state with a different lifetime.
-    private readonly publishedListings: Map<string, FixturePublishedListing> = DEFAULT_PUBLISHED_LISTINGS
+    private readonly publishedListings: Map<string, FixturePublishedListing> = DEFAULT_PUBLISHED_LISTINGS,
+    // The synthetic provider's approved mark-sold transitions, keyed by the caller's idempotency token.
+    // Defaults to the shared process-wide store so token idempotency survives backend re-assembly
+    // within one Node process; inject one to bind provider state with a different lifetime.
+    private readonly markSoldTokens: Map<string, FixtureMarkSoldListing> = DEFAULT_MARK_SOLD_TOKENS,
+    // Listing status overrides applied when listOwnListings serves the held set, so a mark-sold
+    // transition is discoverable through the documented reconcile-before-retry path. Defaults to the
+    // shared process-wide store; inject one to bind provider state with a different lifetime.
+    private readonly listingStatusOverrides: Map<string, OwnListingStatus> = DEFAULT_LISTING_STATUS_OVERRIDES
   ) {}
 
   search(input: ReturnType<typeof searchInputSchema.parse>, _signal: AbortSignal): MarketplaceSearchPage {
@@ -557,9 +627,16 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // status filter narrows the held set before windowing; a cursor landing at or past the end (only
   // possible if the set shrank between pages) yields an empty window with 'unknown' coverage, never a
   // false completion. The window never exceeds the requested limit, and the dispatch layer computes the
-  // digest.
+  // digest. Status overrides from approved mark-sold transitions are applied so the reconcile read
+  // reflects the transition.
   listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
-    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)];
+    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
+      .map((listing) => {
+        const override = this.listingStatusOverrides.get(listing.id);
+        return override !== undefined && override !== listing.status
+          ? { ...listing, status: override, updated_at: new Date().toISOString() }
+          : listing;
+      });
     const matching = input.status === undefined
       ? held
       : held.filter((listing) => listing.status === input.status);
@@ -612,6 +689,46 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     });
     this.publishedListings.set(input.idempotency_token, { payload_digest: payloadDigest, record });
     return { status: 'published', listing_id, url };
+  }
+
+  // The reference approved mark-sold: a synthetic provider status transition keyed by the caller's
+  // idempotency token AND bound to the exact authorized payload. A replay of the token carrying the
+  // same payload — a fresh grant re-presenting the same transition after an unknown submit —
+  // reconciles to the original transition rather than minting a duplicate; a replay of the token under a
+  // DIFFERENT payload is refused as a typed pre-submit error, so a separately approved changed payload
+  // can never return an unrelated prior receipt. Each transition lands in the own-listings state this
+  // backend serves through a status override, so the reconcile read can discover it. It holds the
+  // transition set in full by construction, so it confirms and returns a canonical listing id; it
+  // contacts no provider and navigates nothing. Pre-submit failures and post-submit unknown outcomes
+  // are exercised through injected backends, exactly as publishListing's timeout path is.
+  markListingSold(input: ReturnType<typeof markListingSoldInputSchema.parse>, _signal: AbortSignal): ListingMarkSoldReceipt {
+    const payloadDigest = subjectDigest({ idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    const existing = this.markSoldTokens.get(input.idempotency_token);
+    if (existing) {
+      if (existing.payload_digest !== payloadDigest) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The idempotency token is already bound to a different mark-sold payload.');
+      }
+      return { status: 'marked_sold', listing_id: existing.listing_id };
+    }
+    // Find the listing in the combined own-listings state, applying any existing status overrides
+    // to determine its current status.
+    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
+      .map((listing) => {
+        const override = this.listingStatusOverrides.get(listing.id);
+        return override !== undefined && override !== listing.status
+          ? { ...listing, status: override, updated_at: new Date().toISOString() }
+          : listing;
+      });
+    const listing = held.find(({ id }) => id === input.listing_id);
+    if (!listing) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing does not exist in the own-listings state.');
+    }
+    if (listing.status !== 'active') {
+      throw new ProviderError('UPSTREAM_ERROR', 'Only an active listing can be marked sold.');
+    }
+    this.markSoldTokens.set(input.idempotency_token, { payload_digest: payloadDigest, listing_id: input.listing_id });
+    this.listingStatusOverrides.set(input.listing_id, 'sold');
+    return { status: 'marked_sold', listing_id: input.listing_id };
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {
