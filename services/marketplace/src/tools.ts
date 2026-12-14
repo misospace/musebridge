@@ -779,17 +779,10 @@ export function registerMarketplaceTools(
           const markListingSold = backend.markListingSold;
           if (!markListingSold) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing mark-sold path.');
           const markSoldInput = parsed.data as z.infer<typeof markListingSoldInputSchema>;
-          // The grant was consumed above against subjectDigest(parsed.data) — exactly the digest over
-          // { idempotency_token, listing_id } — so this call is authorized for precisely the approved
-          // payload and transitions it whole, adding no field. It runs ONCE: dispatch never resubmits.
-          // A submit interrupted after it went out (TIMEOUT, or a failure whose submit was triggered) is
-          // reported as unknown — never a guessed success, never a resend. A failure strictly before
-          // submit keeps its typed error shape, so the caller learns nothing was marked sold and may seek
-          // a fresh approval. Reconciliation before any retry is the caller's own-listing read, and the
-          // registration gate guarantees the same backend serves it. The spent grant only closes a blind
-          // replay of itself; a retry arrives as a fresh approval, and what keeps it from duplicating the
-          // transition is the backend's provider-side idempotency boundary on the token (interface
-          // contract in backend.ts), not grant consumption.
+          // Same run-once contract as marketplace_listing_publish above: the grant was consumed against
+          // the digest over { idempotency_token, listing_id }, dispatch never resubmits, a TIMEOUT or
+          // submit-triggered failure becomes 'unknown' for reconcile-before-retry, and duplicate
+          // protection is the backend's provider-side token idempotency, not grant consumption.
           let receipt: ListingMarkSoldReceipt;
           try {
             receipt = await runOperation((signal) => markListingSold.call(backend, markSoldInput, signal));

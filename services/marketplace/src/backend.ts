@@ -462,9 +462,10 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     // Defaults to the shared process-wide store so token idempotency survives backend re-assembly
     // within one Node process; inject one to bind provider state with a different lifetime.
     private readonly markSoldTokens: Map<string, FixtureMarkSoldListing> = DEFAULT_MARK_SOLD_TOKENS,
-    // Listing status overrides applied when listOwnListings serves the held set, so a mark-sold
-    // transition is discoverable through the documented reconcile-before-retry path. Defaults to the
-    // shared process-wide store; inject one to bind provider state with a different lifetime.
+    // Listing status overrides applied to the held own-set shared by listOwnListings and
+    // markListingSold, so a mark-sold transition is discoverable through the documented
+    // reconcile-before-retry path. Defaults to the shared process-wide store; inject one to bind
+    // provider state with a different lifetime.
     private readonly listingStatusOverrides: Map<string, OwnListingStatus> = DEFAULT_LISTING_STATUS_OVERRIDES
   ) {}
 
@@ -630,13 +631,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // digest. Status overrides from approved mark-sold transitions are applied so the reconcile read
   // reflects the transition.
   listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
-    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
-      .map((listing) => {
-        const override = this.listingStatusOverrides.get(listing.id);
-        return override !== undefined && override !== listing.status
-          ? { ...listing, status: override, updated_at: new Date().toISOString() }
-          : listing;
-      });
+    const held = this.heldOwnListings();
     const matching = input.status === undefined
       ? held
       : held.filter((listing) => listing.status === input.status);
@@ -710,15 +705,7 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       }
       return { status: 'marked_sold', listing_id: existing.listing_id };
     }
-    // Find the listing in the combined own-listings state, applying any existing status overrides
-    // to determine its current status.
-    const held = [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
-      .map((listing) => {
-        const override = this.listingStatusOverrides.get(listing.id);
-        return override !== undefined && override !== listing.status
-          ? { ...listing, status: override, updated_at: new Date().toISOString() }
-          : listing;
-      });
+    const held = this.heldOwnListings();
     const listing = held.find(({ id }) => id === input.listing_id);
     if (!listing) {
       throw new ProviderError('UPSTREAM_ERROR', 'The listing does not exist in the own-listings state.');
@@ -729,6 +716,18 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     this.markSoldTokens.set(input.idempotency_token, { payload_digest: payloadDigest, listing_id: input.listing_id });
     this.listingStatusOverrides.set(input.listing_id, 'sold');
     return { status: 'marked_sold', listing_id: input.listing_id };
+  }
+
+  // One view of the held own-set with mark-sold status overrides applied, shared by listOwnListings
+  // and markListingSold so the two views of provider state cannot drift.
+  private heldOwnListings(): OwnListing[] {
+    return [...FIXTURE_OWN_LISTINGS, ...[...this.publishedListings.values()].map(({ record }) => record)]
+      .map((listing) => {
+        const override = this.listingStatusOverrides.get(listing.id);
+        return override !== undefined && override !== listing.status
+          ? { ...listing, status: override, updated_at: new Date().toISOString() }
+          : listing;
+      });
   }
 
   listThreads(input: ReturnType<typeof threadsListInputSchema.parse>, _signal: AbortSignal): ConversationThreadListPage {
