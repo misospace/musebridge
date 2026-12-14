@@ -792,6 +792,11 @@ export function registerMarketplaceTools(
             if (!reconcilable) throw error;
             receipt = { status: 'unknown' };
           }
+          // The receipt must answer the listing the grant authorized: one naming another listing is
+          // rejected rather than reported as a confirmed transition, the same guard seller_info applies.
+          if (receipt.status === 'marked_sold' && receipt.listing_id !== markSoldInput.listing_id) {
+            throw new TypeError('The mark-sold receipt names a different listing than the request.');
+          }
           output = receipt.status === 'marked_sold'
             ? { ok: true, backend: backendName, status: 'marked_sold', listing_id: receipt.listing_id, idempotency_token: markSoldInput.idempotency_token }
             : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: markSoldInput.idempotency_token, reconciliation: 'reconcile_before_retry' };

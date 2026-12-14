@@ -97,7 +97,7 @@ function buildGrant(input: MarkListingSoldInput, overrides: Partial<GrantFields>
   });
 }
 
-type MarkSoldBehavior = 'marked_sold' | 'unknown' | 'timeout' | 'submit-upstream' | 'upstream' | 'session-invalid';
+type MarkSoldBehavior = 'marked_sold' | 'other-listing' | 'unknown' | 'timeout' | 'submit-upstream' | 'upstream' | 'session-invalid';
 
 function fakeMarketplace(behavior: MarkSoldBehavior) {
   const calls = { markListingSold: 0 };
@@ -109,6 +109,7 @@ function fakeMarketplace(behavior: MarkSoldBehavior) {
     markListingSold: () => {
       calls.markListingSold += 1;
       if (behavior === 'marked_sold') return { status: 'marked_sold', listing_id: 'fixture-own-bike-001' };
+      if (behavior === 'other-listing') return { status: 'marked_sold', listing_id: 'fixture-own-chair-002' };
       if (behavior === 'unknown') return { status: 'unknown' };
       if (behavior === 'timeout') throw new ProviderError('TIMEOUT', 'The backend operation exceeded its deadline.');
       if (behavior === 'submit-upstream') throw new ProviderError('UPSTREAM_ERROR', 'The listing status transition could not be confirmed.', { submit_triggered: true });
@@ -273,6 +274,18 @@ describe('marketplace_listing_mark_sold outcomes', () => {
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({ ok: false, error: { code: 'SESSION_INVALID', message: 'The marketplace session is no longer valid.' } });
+    expect(calls.markListingSold).toBe(1);
+  });
+
+  it('rejects a receipt naming a different listing than the grant authorized', async () => {
+    const input = markSoldInput();
+    const { backend, calls } = fakeMarketplace('other-listing');
+    const handlers = register(backend, { authorizer: new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() }), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, { idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
     expect(calls.markListingSold).toBe(1);
   });
 });

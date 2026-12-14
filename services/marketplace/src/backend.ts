@@ -101,12 +101,13 @@ export type ListingPublishReceipt =
   | { readonly status: 'unknown' };
 
 // The mark-sold outcome a marketplace backend reports for one approved status transition.
-// `marked_sold` is a provider-confirmed transition carrying a canonical listing id; `unknown` means
-// the submit was dispatched but its outcome was never confirmed. A failure that happened strictly
-// BEFORE submit is never reported here — the backend throws a typed ProviderError without
-// `submit_triggered`, so dispatch surfaces it as a not-submitted failure. An interruption AFTER
-// submit throws TIMEOUT or a `submit_triggered` ProviderError, which dispatch maps to `unknown`
-// without resubmitting. The backend never returns `marked_sold` for an unconfirmed submit.
+// `marked_sold` is a provider-confirmed transition carrying the canonical id of the listing the
+// grant authorized; `unknown` means the submit was dispatched but its outcome was never
+// confirmed. A failure that happened strictly BEFORE submit is never reported here — the backend
+// throws a typed ProviderError without `submit_triggered`, so dispatch surfaces it as a
+// not-submitted failure. An interruption AFTER submit throws TIMEOUT or a `submit_triggered`
+// ProviderError, which dispatch maps to `unknown` without resubmitting. The backend never returns
+// `marked_sold` for an unconfirmed submit.
 export type ListingMarkSoldReceipt =
   | { readonly status: 'marked_sold'; readonly listing_id: string }
   | { readonly status: 'unknown' };
@@ -194,13 +195,14 @@ export interface MarketplaceBackend {
   // cannot serve. The input is `{ idempotency_token, listing_id }`; the grant authorizes
   // `subjectDigest({ idempotency_token, listing_id })`, so the single-use grant binds the exact
   // listing and token the caller intends to mark sold. It returns a `ListingMarkSoldReceipt`:
-  // `marked_sold` with a canonical listing id for a provider-confirmed transition, `unknown` when
-  // the submit went out but its outcome was unconfirmed. A pre-submit failure throws a typed
-  // ProviderError WITHOUT `submit_triggered` (dispatch reports not-submitted); an interruption AFTER
-  // submit throws TIMEOUT or a `submit_triggered` ProviderError (dispatch maps to `unknown` and
-  // never resubmits). The backend never guesses a result and never solves a challenge/checkpoint/2FA
-  // (those throw a session/challenge code for the human flow). The live Facebook status-transition
-  // path is unvalidated (docs/seller-listing-contract-research.md) — so the fixture backend is the
+  // `marked_sold` with the canonical listing id the grant authorized for a provider-confirmed
+  // transition, `unknown` when the submit went out but its outcome was unconfirmed. A pre-submit
+  // failure throws a typed ProviderError WITHOUT `submit_triggered` (dispatch reports
+  // not-submitted); an interruption AFTER submit throws TIMEOUT or a `submit_triggered` ProviderError
+  // (dispatch maps to `unknown` and never resubmits). The backend never guesses a result and never
+  // solves a challenge/checkpoint/2FA (those throw a session/challenge code for the human flow). The
+  // live Facebook status-transition path is unvalidated
+  // (docs/seller-listing-contract-research.md) — so the fixture backend is the
   // reference implementation and no live route, selector, or field may be invented. A backend that
   // implements this method takes on the retry-safety boundary the `unknown` result advertises: the
   // `idempotency_token` must dedupe against provider state that survives a service restart or a
