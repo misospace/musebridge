@@ -113,6 +113,7 @@ describe('tool registry declaration', () => {
       'consumer_threads_list',
       'consumer_threads_search',
       'marketplace_listing_edit',
+      'marketplace_listing_mark_sold',
       'marketplace_listing_publish',
       'marketplace_my_listings',
       'marketplace_saved_listings',

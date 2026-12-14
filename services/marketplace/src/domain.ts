@@ -1501,7 +1501,7 @@ export const listingPublishSuccessSchema = z.object({
 
 export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, runtimeFailureSchema]);
 
-// Approved listing edit (#343). The seller surface's second write, separate from the publish
+// Approved listing edit (#343). The seller surface's update write, separate from the publish
 // above: it changes the explicitly listed fields of ONE listing the operator already owns, and a
 // single-use approval grant binds the exact edit payload — the listing id, the explicit operation
 // marker, the expected current state — `status`/`updated_at` from `marketplace_my_listings`, plus the
@@ -1641,7 +1641,51 @@ export const listingEditSuccessSchema = z.object({
   }
 });
 
+// Approved marketplace listing mark-sold. The input is `{ idempotency_token, listing_id }`:
+// the grant authorizes `subjectDigest({ idempotency_token, listing_id })`, binding the exact
+// listing and token the caller intends to mark sold. Risk class `send` — it needs a single-use
+// approval grant and never self-issues one.
+export const markListingSoldInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing_id: listingIdSchema
+}).strict();
+
+export type MarkListingSoldInput = z.infer<typeof markListingSoldInputSchema>;
+
+// Mark-sold outcome vocabulary. `marked_sold` is a provider-confirmed status transition carrying a
+// canonical listing id; `unknown` means the submit was dispatched but its outcome was never confirmed,
+// so the caller reconciles against own-listing state before any retry and never blind-resubmits.
+export const markListingSoldStatusSchema = z.enum(['marked_sold', 'unknown']);
+export type MarkListingSoldStatus = z.infer<typeof markListingSoldStatusSchema>;
+
+export const markListingSoldSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  status: markListingSoldStatusSchema,
+  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+  idempotency_token: idempotencyTokenSchema,
+  reconciliation: z.literal('reconcile_before_retry').optional()
+}).strict().superRefine((result, ctx) => {
+  if (result.status === 'marked_sold') {
+    if (result.listing_id === null) {
+      ctx.addIssue({ code: 'custom', message: 'a marked_sold result must carry a canonical provider listing id', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'a confirmed mark-sold has nothing to reconcile before retry', path: ['reconciliation'] });
+    }
+  }
+  if (result.status === 'unknown') {
+    if (result.listing_id !== null) {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== 'reconcile_before_retry') {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+    }
+  }
+});
+
 export const listingEditOutputSchema = z.union([listingEditSuccessSchema, runtimeFailureSchema]);
+export const markListingSoldOutputSchema = z.union([markListingSoldSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];

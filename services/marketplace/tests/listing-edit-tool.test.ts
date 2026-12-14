@@ -10,7 +10,7 @@ import {
   type ActionRequest
 } from '../src/authorization.js';
 import { InMemoryGrantConsumptionStore } from '../src/grant-state.js';
-import { FixtureBackend, ProviderError, type MarketplaceBackend } from '../src/backend.js';
+import { FixtureBackend, FixtureProviderState, ProviderError, type MarketplaceBackend } from '../src/backend.js';
 import {
   editedListingSchema,
   listingEditInputSchema,
@@ -114,9 +114,9 @@ function preparedListingWithImages(images: string[]): PreparedListing {
 }
 
 // A fixture backend with its own pristine provider state, so a scenario test never reconciles
-// against another test's creates or edits through the process-wide default stores.
+// against another test's creates, edits, or transitions through the process-wide default state.
 function freshFixtureBackend(): FixtureBackend {
-  return new FixtureBackend(undefined, undefined, new Map(), new Map());
+  return new FixtureBackend(undefined, undefined, new FixtureProviderState());
 }
 
 type GrantFields = {
@@ -150,7 +150,7 @@ function hmacAuthorizer(): HmacGrantAuthorizer {
   return new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() });
 }
 
-type EditBehavior = 'edited' | 'unknown' | 'timeout' | 'submit-upstream' | 'upstream' | 'session-invalid' | 'stale' | 'not-found';
+type EditBehavior = 'edited' | 'unknown' | 'timeout' | 'submit-upstream' | 'upstream' | 'session-invalid' | 'stale' | 'not-found' | 'other-listing' | 'wrong-status';
 
 // A marketplace backend whose editListing serves one behavior and counts every call, so a test can
 // assert the authorized edit runs exactly once and is never resubmitted. The registration gate
@@ -166,6 +166,8 @@ function fakeMarketplace(behavior: EditBehavior) {
     editListing: () => {
       calls.editListing += 1;
       if (behavior === 'edited') return { status: 'edited', listing: editedRecord() };
+      if (behavior === 'other-listing') return { status: 'edited', listing: editedRecord({ id: 'fixture-own-shelf-002' }) };
+      if (behavior === 'wrong-status') return { status: 'edited', listing: editedRecord({ status: 'sold' }) };
       if (behavior === 'unknown') return { status: 'unknown' };
       if (behavior === 'timeout') throw new ProviderError('TIMEOUT', 'The backend operation exceeded its deadline.');
       if (behavior === 'submit-upstream') throw new ProviderError('UPSTREAM_ERROR', 'The listing edit could not be confirmed.', { submit_triggered: true });
@@ -376,6 +378,34 @@ describe('marketplace_listing_edit outcomes', () => {
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No listing matched the supplied identifier.' } });
+    expect(calls.editListing).toBe(1);
+  });
+
+  it('rejects a confirmed receipt naming a different listing than the grant authorized', async () => {
+    // A host backend that confirms an edit on the wrong listing must not be reported as success: the
+    // receipt has to answer the listing the grant authorized, so dispatch fails it closed.
+    const input = editInput();
+    const { backend, calls } = fakeMarketplace('other-listing');
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, input as unknown as Record<string, unknown>);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
+    expect(calls.editListing).toBe(1);
+  });
+
+  it('rejects a confirmed receipt whose status moved off the approved expectation: an edit never changes status', async () => {
+    // The grant authorized an edit of an active listing; a receipt reporting it sold contradicts the
+    // expectation an edit cannot change the status, so dispatch fails it closed rather than confirm it.
+    const input = editInput();
+    const { backend, calls } = fakeMarketplace('wrong-status');
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, input as unknown as Record<string, unknown>);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
     expect(calls.editListing).toBe(1);
   });
 });
@@ -606,6 +636,47 @@ describe('marketplace_listing_edit over the fixture backend', () => {
     await expect(invoke(handlers, TOOL, editInput({ changes: {} }) as unknown as Record<string, unknown>)).rejects.toMatchObject({
       code: ErrorCode.InvalidParams
     });
+  });
+});
+
+describe('marketplace_listing_edit provider state isolation and reconstruction', () => {
+  it('keeps an applied edit in the provider state that made it: an independently initialized provider still serves the pristine record', async () => {
+    const input = editInput({ changes: { title: 'Vintage road bike, fully restored', price: 210 } });
+    const handlersA = register(freshFixtureBackend(), { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const applied = await invoke(handlersA, TOOL, input as unknown as Record<string, unknown>);
+    expect(applied.structuredContent).toMatchObject({ ok: true, status: 'edited' });
+
+    // Provider B is independently initialized: its own pristine state holds no such edit, so its
+    // reconcile read serves the original record even though the listing id is the same.
+    const rowB = freshFixtureBackend()
+      .listOwnListings({ limit: 10 }, new AbortController().signal)
+      .listings.find(({ id }) => id === 'fixture-own-bike-001');
+    expect(rowB).toMatchObject({ title: 'Vintage road bike', price: 240 });
+  });
+
+  it('reconciles an applied edit across a reconstructed backend over the same provider state', async () => {
+    const providerState = new FixtureProviderState();
+    const before = new FixtureBackend(undefined, undefined, providerState);
+    const input = editInput({ changes: { title: 'Vintage road bike, fully restored', price: 210 } });
+    const handlersBefore = register(before, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const applied = await invoke(handlersBefore, TOOL, input as unknown as Record<string, unknown>);
+    expect(applied.structuredContent).toMatchObject({ ok: true, status: 'edited' });
+    const marker = (applied.structuredContent as unknown as { listing: EditedListing }).listing.updated_at!;
+
+    // A backend re-created over the same provider state serves the edited record on the reconcile
+    // read, because the provider's state has one lifetime across its creates, edits, and transitions.
+    const after = new FixtureBackend(undefined, undefined, providerState);
+    const row = after.listOwnListings({ limit: 10 }, new AbortController().signal)
+      .listings.find(({ id }) => id === 'fixture-own-bike-001');
+    expect(row).toMatchObject({ title: 'Vintage road bike, fully restored', price: 210 });
+
+    // The next edit expects the advanced marker the reconcile read serves, so it applies on top.
+    const next = editInput({ expected: { status: 'active', updated_at: marker }, changes: { price: 190 } });
+    const handlersAfter = register(after, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(next, { grant_id: 'grant-reconstruct-edit-0123456789ab' })) });
+    const second = await invoke(handlersAfter, TOOL, next as unknown as Record<string, unknown>);
+    expect(second.structuredContent).toMatchObject({ ok: true, status: 'edited', listing: { price: 190 } });
   });
 });
 
