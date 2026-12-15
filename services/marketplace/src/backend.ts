@@ -24,6 +24,7 @@ import {
   encodeOwnListingsCursor,
   listingPublishInputSchema,
   markListingSoldInputSchema,
+  removeListingInputSchema,
   searchInputSchema,
   MAX_LISTING_DESCRIPTION_LENGTH,
   MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH,
@@ -112,6 +113,19 @@ export type ListingMarkSoldReceipt =
   | { readonly status: 'marked_sold'; readonly listing_id: string }
   | { readonly status: 'unknown' };
 
+// The remove outcome a marketplace backend reports for one approved permanent deletion.
+// `removed` is a provider-confirmed deletion carrying the canonical id of the listing the grant
+// authorized; `unknown` means the submit was dispatched but its outcome was never confirmed. A
+// failure that happened strictly BEFORE submit is never reported here — the backend throws a typed
+// ProviderError without `submit_triggered`, so dispatch surfaces it as a not-submitted failure. An
+// interruption AFTER submit throws TIMEOUT or a `submit_triggered` ProviderError, which dispatch
+// maps to `unknown` without resubmitting. The backend never returns `removed` for an unconfirmed
+// submit. Removal is permanent and distinct from the mark-sold transition: it deletes the listing
+// rather than changing its status, and it carries its own authorization.
+export type ListingRemoveReceipt =
+  | { readonly status: 'removed'; readonly listing_id: string }
+  | { readonly status: 'unknown' };
+
 // One sanitized seller-page reading (#278): the reputation attributes, the seller identity the
 // block was attributed to, and the listing it was read from. The reference lookup ties an
 // observation to the listing's own current seller and refuses contradiction rather than serving it.
@@ -158,13 +172,15 @@ export interface MarketplaceBackend {
   // Own-listings read path (#222). Optional on purpose: the live Facebook seller surface is
   // unvalidated (docs/seller-listing-contract-research.md gates 1-3 pending), so a backend without
   // a validated own-listings source keeps the tool unregistered rather than advertising a route it
-  // cannot serve. This read performs no write; the approved publish is the separate `publishListing`
-  // method (#223), and edit and removal remain out of scope here.
+  // cannot serve. This read performs no write; the approved publish, mark-sold transition, and
+  // removal are the separate `publishListing` (#223), `markListingSold` (#344), and
+  // `removeListing` (#345) methods, and edit remains out of scope here.
   listOwnListings?(input: ReturnType<typeof ownListingsInputSchema.parse>, signal: AbortSignal): Promise<OwnListingsPage> | OwnListingsPage;
-  // Approved listing publish (#223) — one of the surface's two approved writes, beside the mark-sold
-  // status transition below. Optional on purpose: a backend without a validated provider create path
-  // keeps the tool unregistered rather than advertising a write route it cannot serve. The input is
-  // the exact digest-bound prepared payload the single-use grant authorized
+  // Approved listing publish (#223) — one of the surface's three approved writes, beside the
+  // mark-sold status transition and the approved listing remove below. Optional on purpose: a
+  // backend without a validated provider create path keeps the tool unregistered rather than
+  // advertising a write route it cannot serve. The input is the exact digest-bound prepared payload
+  // the single-use grant authorized
   // (`{ idempotency_token, listing }`); the backend publishes it whole and adds or resolves no field
   // after authorization. It returns a `ListingPublishReceipt`: `published` with a canonical id/URL
   // only for a provider-confirmed create, `unknown` when the submit went out but its outcome was
@@ -222,6 +238,38 @@ export interface MarketplaceBackend {
   // Registration additionally requires `listOwnListings`, so mark-sold is never advertised where
   // the documented reconcile-via-own-listings path has no read the caller can actually perform.
   markListingSold?(input: ReturnType<typeof markListingSoldInputSchema.parse>, signal: AbortSignal): Promise<ListingMarkSoldReceipt> | ListingMarkSoldReceipt;
+  // Approved listing remove. Optional on purpose: a backend without a validated provider removal
+  // path keeps the tool unregistered rather than advertising a write route it cannot serve. The
+  // input is `{ idempotency_token, listing_id }`; the grant authorizes
+  // `subjectDigest({ idempotency_token, listing_id })`, so the single-use grant binds the exact
+  // listing and token the caller intends to remove. Removal is a permanent deletion distinct from
+  // the mark-sold transition and carries its own action and digest, so a publish, mark-sold, or
+  // edit approval never authorizes a remove. It returns a `ListingRemoveReceipt`: `removed` with
+  // the canonical listing id the grant authorized for a provider-confirmed deletion, `unknown` when
+  // the submit went out but its outcome was unconfirmed. A pre-submit failure throws a typed
+  // ProviderError WITHOUT `submit_triggered` (dispatch reports not-submitted); an interruption
+  // AFTER submit throws TIMEOUT or a `submit_triggered` ProviderError (dispatch maps to `unknown`
+  // and never resubmits). The backend never guesses a result and never solves a
+  // challenge/checkpoint/2FA (those throw a session/challenge code for the human flow). The live
+  // Facebook removal path is unvalidated (docs/seller-listing-contract-research.md) — so the
+  // fixture backend is the reference implementation and no live route, selector, or field may be
+  // invented. A backend that implements this method takes on the retry-safety boundary the
+  // `unknown` result advertises: the `idempotency_token` must dedupe against provider state that
+  // survives a service restart or a second replica, bound to the EXACT payload the grant
+  // authorized — a replay of the token with the same payload reconciles to the original removal, a
+  // replay with a different payload is a typed pre-submit refusal, never a second removal and
+  // never another payload's receipt. Single-use grant consumption only stops replay of the spent
+  // grant; a retry after an `unknown` submit is a fresh approval, and this provider-side boundary
+  // is what keeps it from duplicating. A backend whose idempotency state cannot cross a restart
+  // cannot establish that boundary and must not implement this method. The shipped fixture models
+  // the boundary with a process-lifetime in-memory provider state: it survives backend re-assembly
+  // inside one Node process and proves nothing about a real restart or a second replica —
+  // acceptable because its removals are synthetic with no external side effect to survive. For a
+  // live backend, demonstrating this idempotency across real process boundaries is a mandatory
+  // gate (docs/seller-listing-contract-research.md gate 4) before any live write is enabled.
+  // Registration additionally requires `listOwnListings`, so remove is never advertised where the
+  // documented reconcile-via-own-listings path has no read the caller can actually perform.
+  removeListing?(input: ReturnType<typeof removeListingInputSchema.parse>, signal: AbortSignal): Promise<ListingRemoveReceipt> | ListingRemoveReceipt;
 }
 
 // The strong identifier decides identity: an id outranks a URL, a URL outranks a bare name, and a
@@ -427,6 +475,15 @@ export interface FixtureMarkSoldListing {
   readonly listing_id: string;
 }
 
+// One remove the fixture's synthetic provider persisted for an approved permanent deletion (#345):
+// the digest of the exact payload the removal was authorized for, plus the listing id the removal
+// deleted. Exported because the provider-state seam below is part of the constructor signature a
+// host or test may type against.
+export interface FixtureRemovedListing {
+  readonly payload_digest: string;
+  readonly listing_id: string;
+}
+
 // One status override the fixture's synthetic provider recorded for an approved mark-sold
 // transition: the new status and the instant the transition happened. The instant is captured once
 // at the transition, so repeated reads of unchanged state return the same window digest. Exported
@@ -437,17 +494,19 @@ export interface FixtureListingStatusOverride {
   readonly updated_at: string;
 }
 
-// One synthetic provider's whole own-listing state (#223, #344): the creates it persisted, the
-// approved transitions it applied, and the status overrides those transitions wrote. All three live
-// in one object, so a provider's state has one lifetime: a provider that isolates its creates
-// isolates its transitions and overrides with them, and an independently initialized provider can
-// neither inherit another provider's transition nor serve another provider's override for a listing
-// id that happens to collide. Exported because the state seam below is part of the constructor
-// signature a host or test may type against.
+// One synthetic provider's whole own-listing state (#223, #344, #345): the creates it persisted, the
+// approved transitions it applied, the status overrides those transitions wrote, and the approved
+// permanent removals it applied. All live in one object, so a provider's state has one lifetime: a
+// provider that isolates its creates isolates its transitions, overrides, and removals with them,
+// and an independently initialized provider can neither inherit another provider's transition nor
+// serve another provider's override or removal for a listing id that happens to collide. Exported
+// because the state seam below is part of the constructor signature a host or test may type against.
 export class FixtureProviderState {
   readonly publishedListings = new Map<string, FixturePublishedListing>();
   readonly markSoldTokens = new Map<string, FixtureMarkSoldListing>();
   readonly listingStatusOverrides = new Map<string, FixtureListingStatusOverride>();
+  readonly removeTokens = new Map<string, FixtureRemovedListing>();
+  readonly removedListingIds = new Set<string>();
 }
 
 // The provider state every FixtureBackend that does not inject one shares, so provider state
@@ -469,12 +528,12 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   constructor(
     private readonly listings: readonly Listing[] = FIXTURE_LISTINGS,
     private readonly sellerReputations: readonly SellerReputationObservation[] = FIXTURE_SELLER_REPUTATION_OBSERVATIONS,
-    // The synthetic provider's whole own-listing state (#223, #344): the creates it persisted, the
-    // approved transitions it applied, and the status overrides those transitions wrote, in one
-    // object so the provider's state cannot be split across stores of different lifetimes. It
-    // defaults to the shared process-wide provider state, so the default wiring keeps token
-    // idempotency and the reconcile read across a backend re-creation within one process; inject one
-    // to give a provider its own state.
+    // The synthetic provider's whole own-listing state (#223, #344, #345): the creates it persisted,
+    // the approved transitions it applied, the status overrides those transitions wrote, and the
+    // approved permanent removals it applied, in one object so the provider's state cannot be split
+    // across stores of different lifetimes. It defaults to the shared process-wide provider state, so
+    // the default wiring keeps token idempotency and the reconcile read across a backend re-creation
+    // within one process; inject one to give a provider its own state.
     private readonly providerState: FixtureProviderState = DEFAULT_PROVIDER_STATE
   ) {}
 
@@ -638,7 +697,8 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // possible if the set shrank between pages) yields an empty window with 'unknown' coverage, never a
   // false completion. The window never exceeds the requested limit, and the dispatch layer computes the
   // digest. Status overrides from approved mark-sold transitions are applied so the reconcile read
-  // reflects the transition.
+  // reflects the transition, and listings an approved remove deleted are absent so the reconcile
+  // read reflects the deletion.
   listOwnListings(input: ReturnType<typeof ownListingsInputSchema.parse>, _signal: AbortSignal): OwnListingsPage {
     const held = this.heldOwnListings();
     const matching = input.status === undefined
@@ -675,6 +735,11 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     if (existing) {
       if (existing.payload_digest !== payloadDigest) {
         throw new ProviderError('UPSTREAM_ERROR', 'The idempotency token is already bound to a different listing payload.');
+      }
+      // A replay confirms only a create this provider still holds: an approved remove deleted the
+      // listing permanently, so a 'published' receipt would contradict that deletion.
+      if (!this.heldOwnListings().some(({ id }) => id === existing.record.id)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The recorded create does not name a listing this provider holds.');
       }
       return { status: 'published', listing_id: existing.record.id, url: existing.record.url };
     }
@@ -732,10 +797,47 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     return { status: 'marked_sold', listing_id: input.listing_id };
   }
 
-  // One view of the held own-set with mark-sold status overrides applied, shared by listOwnListings
-  // and markListingSold so the two views of provider state cannot drift.
+  // The reference approved remove (#345): a synthetic provider permanent deletion keyed by the
+  // caller's idempotency token AND bound to the exact authorized payload. A replay of the token
+  // carrying the same payload — a fresh grant re-presenting the same removal after an unknown
+  // submit — reconciles to the original removal rather than deleting a second time; a replay of the
+  // token under a DIFFERENT payload is refused as a typed pre-submit error, so a separately approved
+  // changed payload can never return an unrelated prior receipt. Each removal deletes the listing
+  // from the own-listings state this backend serves, so the reconcile read can discover the deletion
+  // (the listing is simply absent). It holds the removal set in full by construction, so it confirms
+  // and returns a canonical listing id; it contacts no provider and navigates nothing. Pre-submit
+  // failures and post-submit unknown outcomes are exercised through injected backends, exactly as
+  // markListingSold's timeout path is.
+  removeListing(input: ReturnType<typeof removeListingInputSchema.parse>, _signal: AbortSignal): ListingRemoveReceipt {
+    const payloadDigest = subjectDigest({ idempotency_token: input.idempotency_token, listing_id: input.listing_id });
+    const existing = this.providerState.removeTokens.get(input.idempotency_token);
+    if (existing) {
+      if (existing.payload_digest !== payloadDigest) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The idempotency token is already bound to a different listing-remove payload.');
+      }
+      // A replay confirms only a removal this provider recorded: unlike a mark-sold transition the
+      // listing is intentionally no longer held once removed, so the recorded token IS the evidence
+      // the deletion happened. A provider that never recorded this token falls through to the fresh
+      // path below and fails closed on a listing it does not hold.
+      return { status: 'removed', listing_id: existing.listing_id };
+    }
+    const held = this.heldOwnListings();
+    const listing = held.find(({ id }) => id === input.listing_id);
+    if (!listing) {
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing does not exist in the own-listings state.');
+    }
+    this.providerState.removeTokens.set(input.idempotency_token, { payload_digest: payloadDigest, listing_id: input.listing_id });
+    this.providerState.removedListingIds.add(input.listing_id);
+    return { status: 'removed', listing_id: input.listing_id };
+  }
+
+  // One view of the held own-set with mark-sold status overrides applied and approved removals
+  // dropped, shared by listOwnListings and the write methods so their views of provider state
+  // cannot drift. A removed listing leaves the held set entirely: removal is a permanent deletion,
+  // not a status the seller-facing vocabulary carries.
   private heldOwnListings(): OwnListing[] {
     return [...FIXTURE_OWN_LISTINGS, ...[...this.providerState.publishedListings.values()].map(({ record }) => record)]
+      .filter(({ id }) => !this.providerState.removedListingIds.has(id))
       .map((listing) => {
         const override = this.providerState.listingStatusOverrides.get(listing.id);
         return override !== undefined && override.status !== listing.status

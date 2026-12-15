@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type ListingMarkSoldReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type ListingMarkSoldReceipt, type ListingRemoveReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -49,6 +49,8 @@ import {
   listingPublishOutputSchema,
   markListingSoldInputSchema,
   markListingSoldOutputSchema,
+  removeListingInputSchema,
+  removeListingOutputSchema,
   canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
@@ -307,6 +309,14 @@ export const TOOLS = [
     inputSchema: markListingSoldInputSchema,
     outputSchema: markListingSoldOutputSchema,
     requires: { marketplaceMethods: ['markListingSold', 'listOwnListings'] },
+    definition: { riskClass: 'send', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_remove',
+    description: 'Permanently remove one marketplace listing, authorized by a single-use approval grant bound to the exact listing and idempotency token. This is a real external write and a permanent deletion — distinct from the mark-sold transition, which only changes a listing\'s status — and is registered only when the configured backend implements both a validated provider removal path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed removal (canonical listing id) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original removal instead of a second delete. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing removes autonomously.',
+    inputSchema: removeListingInputSchema,
+    outputSchema: removeListingOutputSchema,
+    requires: { marketplaceMethods: ['removeListing', 'listOwnListings'] },
     definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
@@ -800,6 +810,33 @@ export function registerMarketplaceTools(
           output = receipt.status === 'marked_sold'
             ? { ok: true, backend: backendName, status: 'marked_sold', listing_id: receipt.listing_id, idempotency_token: markSoldInput.idempotency_token }
             : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: markSoldInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
+        } else if (name === 'marketplace_listing_remove') {
+          // The registration gate withheld this tool when the backend lacks the removal path; this
+          // check keeps a directly-invoked dispatch path honest about the same boundary.
+          const removeListing = backend.removeListing;
+          if (!removeListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing remove path.');
+          const removeInput = parsed.data as z.infer<typeof removeListingInputSchema>;
+          // Same run-once contract as marketplace_listing_publish above: the grant was consumed against
+          // the digest over { idempotency_token, listing_id }, dispatch never resubmits, a TIMEOUT or
+          // submit-triggered failure becomes 'unknown' for reconcile-before-retry, and duplicate
+          // protection is the backend's provider-side token idempotency, not grant consumption.
+          let receipt: ListingRemoveReceipt;
+          try {
+            receipt = await runOperation((signal) => removeListing.call(backend, removeInput, signal));
+          } catch (error) {
+            const reconcilable = error instanceof ProviderError
+              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
+            if (!reconcilable) throw error;
+            receipt = { status: 'unknown' };
+          }
+          // The receipt must answer the listing the grant authorized: one naming another listing is
+          // rejected rather than reported as a confirmed removal, the same guard seller_info applies.
+          if (receipt.status === 'removed' && receipt.listing_id !== removeInput.listing_id) {
+            throw new TypeError('The remove receipt names a different listing than the request.');
+          }
+          output = receipt.status === 'removed'
+            ? { ok: true, backend: backendName, status: 'removed', listing_id: receipt.listing_id, idempotency_token: removeInput.idempotency_token }
+            : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: removeInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
