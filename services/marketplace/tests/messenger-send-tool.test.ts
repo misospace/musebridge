@@ -505,11 +505,13 @@ describe('messenger_send registration', () => {
   it('fails registration when the conversation surface is configured without an authorizer', () => {
     const { conversations } = fakeConversations('ok', 'confirmed', sendInput());
     const { server } = captureHandlers();
-    // A marketplace backend without the publish or mark-sold paths keeps messenger_send the only
-    // registered write tool here, so the authorizer guard's failure names messenger_send specifically.
+    // A marketplace backend without the publish, mark-sold, or remove paths keeps messenger_send
+    // the only registered write tool here, so the authorizer guard's failure names messenger_send
+    // specifically.
     const marketplace = new FixtureBackend();
     Object.defineProperty(marketplace, 'publishListing', { value: undefined, configurable: true });
     Object.defineProperty(marketplace, 'markListingSold', { value: undefined, configurable: true });
+    Object.defineProperty(marketplace, 'removeListing', { value: undefined, configurable: true });
 
     expect(() => registerMarketplaceTools(server, marketplace, { error: vi.fn() }, { conversations }))
       .toThrow('Tool messenger_send requires an authorizer for write actions');
