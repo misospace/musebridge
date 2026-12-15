@@ -602,6 +602,38 @@ describe('marketplace_listing_remove provider reconciliation boundary', () => {
       error: { code: 'UPSTREAM_ERROR', message: 'The recorded transition does not name a listing this provider holds.' }
     });
   });
+
+  it('refuses a publish replay for a listing this provider has already removed', async () => {
+    // Removal deletes the listing from the held own-set, so a publish create recorded for it under
+    // its original token can no longer reconcile: the receipt would name a listing the provider no
+    // longer holds.
+    const providerState = new FixtureProviderState();
+    const provider = new FixtureBackend(undefined, undefined, providerState);
+    publishTo(provider, 'pubtok-before-remove-012345');
+    provider.removeListing({ idempotency_token: 'remove-after-publish-01234', listing_id: 'fixture-published-001' }, new AbortController().signal);
+
+    const idempotency_token = 'pubtok-before-remove-012345';
+    const handlers = register(new FixtureBackend(undefined, undefined, providerState), {
+      authorizer: hmacAuthorizer(),
+      approvalGrant: vi.fn(() => signEnvelope({
+        grant_id: 'grant-publish-replay-0123456789',
+        provider: 'facebook',
+        account: 'default',
+        surface: 'marketplace',
+        action: 'marketplace_listing_publish',
+        subject_digest: subjectDigest({ idempotency_token, listing: PUBLISHED_LISTING }),
+        expires_at: EXPIRES_AT
+      }))
+    });
+
+    const result = await invoke(handlers, 'marketplace_listing_publish', { idempotency_token, listing: PUBLISHED_LISTING });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({
+      ok: false,
+      error: { code: 'UPSTREAM_ERROR', message: 'The recorded create does not name a listing this provider holds.' }
+    });
+  });
 });
 
 describe('marketplace_listing_remove input validation and schema invariants', () => {

@@ -736,6 +736,11 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       if (existing.payload_digest !== payloadDigest) {
         throw new ProviderError('UPSTREAM_ERROR', 'The idempotency token is already bound to a different listing payload.');
       }
+      // A replay confirms only a create this provider still holds: an approved remove deleted the
+      // listing permanently, so a 'published' receipt would contradict that deletion.
+      if (!this.heldOwnListings().some(({ id }) => id === existing.record.id)) {
+        throw new ProviderError('UPSTREAM_ERROR', 'The recorded create does not name a listing this provider holds.');
+      }
       return { status: 'published', listing_id: existing.record.id, url: existing.record.url };
     }
     const listing_id = `fixture-published-${String(this.providerState.publishedListings.size + 1).padStart(3, '0')}`;
