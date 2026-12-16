@@ -529,6 +529,18 @@ function requireBackend<T>(backend: T | undefined, message: string): T {
   return backend;
 }
 
+/**
+ * Whether a failed approved write was interrupted after its submit was dispatched — a TIMEOUT, or
+ * a failure the backend tagged `submit_triggered` — so dispatch reports the shared 'unknown'
+ * receipt instead of surfacing a not-submitted failure. Any other failure keeps its typed
+ * pre-submit shape. The publish, mark-sold, remove, and messenger-send paths all apply this one
+ * run-once rule, so it is stated here once instead of restated per catch block.
+ */
+function isReconcilableSubmitFailure(error: unknown): boolean {
+  return error instanceof ProviderError
+    && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
+}
+
 export function registerMarketplaceTools(
   server: Server,
   backend: MarketplaceBackend,
@@ -775,9 +787,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => publishListing.call(backend, publishInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           output = receipt.status === 'published'
@@ -797,9 +807,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => markListingSold.call(backend, markSoldInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           // The receipt must answer the listing the grant authorized: one naming another listing is
@@ -824,9 +832,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => removeListing.call(backend, removeInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           // The receipt must answer the listing the grant authorized: one naming another listing is
@@ -903,9 +909,7 @@ export function registerMarketplaceTools(
           try {
             await runOperation((signal) => conversations.sendThread(sendInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
           }
           // The single observation reads the thread for the idempotency token bound to this
           // grant; a missing token or a failed read yields 'unknown', and the message is never
