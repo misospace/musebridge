@@ -1518,31 +1518,47 @@ export type MarkListingSoldInput = z.infer<typeof markListingSoldInputSchema>;
 export const markListingSoldStatusSchema = z.enum(['marked_sold', 'unknown']);
 export type MarkListingSoldStatus = z.infer<typeof markListingSoldStatusSchema>;
 
-export const markListingSoldSuccessSchema = z.object({
-  ok: z.literal(true),
-  backend: backendNameSchema,
-  status: markListingSoldStatusSchema,
-  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
-  idempotency_token: idempotencyTokenSchema,
-  reconciliation: z.literal('reconcile_before_retry').optional()
-}).strict().superRefine((result, ctx) => {
-  if (result.status === 'marked_sold') {
-    if (result.listing_id === null) {
-      ctx.addIssue({ code: 'custom', message: 'a marked_sold result must carry a canonical provider listing id', path: ['listing_id'] });
+// The success contract shared by the two approved writes that target one listing by id
+// (#344, #345), stated once: `ok`, the configured backend, the outcome status, the canonical
+// listing id proven only when the result is confirmed, the echoed idempotency token, and the
+// reconcile-before-retry directive that only an unknown submit may carry. The cross-field
+// invariant is one rule per outcome: a confirmed result must carry the canonical identity and
+// nothing to reconcile, and an unknown result must name no identity — only the directive. Only
+// the confirmed outcome's vocabulary and its drift-message wording differ per action; the
+// publish contract (#223) additionally proves a canonical URL, so its schema stays explicit.
+function listingTargetWriteSuccessSchema<const Confirmed extends 'marked_sold' | 'removed'>(options: {
+  readonly confirmedStatus: Confirmed;
+  /** The action's own wording for the confirmed outcome, as the schema's drift message states it. */
+  readonly confirmedNoun: string;
+}) {
+  return z.object({
+    ok: z.literal(true),
+    backend: backendNameSchema,
+    status: z.enum([options.confirmedStatus, 'unknown'] as const),
+    listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+    idempotency_token: idempotencyTokenSchema,
+    reconciliation: z.literal('reconcile_before_retry').optional()
+  }).strict().superRefine((result, ctx) => {
+    if (result.status === options.confirmedStatus) {
+      if (result.listing_id === null) {
+        ctx.addIssue({ code: 'custom', message: `a ${options.confirmedStatus} result must carry a canonical provider listing id`, path: ['listing_id'] });
+      }
+      if (result.reconciliation !== undefined) {
+        ctx.addIssue({ code: 'custom', message: `a confirmed ${options.confirmedNoun} has nothing to reconcile before retry`, path: ['reconciliation'] });
+      }
     }
-    if (result.reconciliation !== undefined) {
-      ctx.addIssue({ code: 'custom', message: 'a confirmed mark-sold has nothing to reconcile before retry', path: ['reconciliation'] });
+    if (result.status === 'unknown') {
+      if (result.listing_id !== null) {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+      }
+      if (result.reconciliation !== 'reconcile_before_retry') {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+      }
     }
-  }
-  if (result.status === 'unknown') {
-    if (result.listing_id !== null) {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
-    }
-    if (result.reconciliation !== 'reconcile_before_retry') {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
-    }
-  }
-});
+  });
+}
+
+export const markListingSoldSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'marked_sold', confirmedNoun: 'mark-sold' });
 
 export const markListingSoldOutputSchema = z.union([markListingSoldSuccessSchema, runtimeFailureSchema]);
 
@@ -1566,31 +1582,7 @@ export type RemoveListingInput = z.infer<typeof removeListingInputSchema>;
 export const removeListingStatusSchema = z.enum(['removed', 'unknown']);
 export type RemoveListingStatus = z.infer<typeof removeListingStatusSchema>;
 
-export const removeListingSuccessSchema = z.object({
-  ok: z.literal(true),
-  backend: backendNameSchema,
-  status: removeListingStatusSchema,
-  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
-  idempotency_token: idempotencyTokenSchema,
-  reconciliation: z.literal('reconcile_before_retry').optional()
-}).strict().superRefine((result, ctx) => {
-  if (result.status === 'removed') {
-    if (result.listing_id === null) {
-      ctx.addIssue({ code: 'custom', message: 'a removed result must carry a canonical provider listing id', path: ['listing_id'] });
-    }
-    if (result.reconciliation !== undefined) {
-      ctx.addIssue({ code: 'custom', message: 'a confirmed removal has nothing to reconcile before retry', path: ['reconciliation'] });
-    }
-  }
-  if (result.status === 'unknown') {
-    if (result.listing_id !== null) {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
-    }
-    if (result.reconciliation !== 'reconcile_before_retry') {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
-    }
-  }
-});
+export const removeListingSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'removed', confirmedNoun: 'removal' });
 
 export const removeListingOutputSchema = z.union([removeListingSuccessSchema, runtimeFailureSchema]);
 
