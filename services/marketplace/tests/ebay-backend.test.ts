@@ -566,3 +566,70 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
     expect(JSON.stringify(parsed)).not.toContain('V6B');
   });
 });
+
+describe('EbayShoppingBackend stock availability from item detail (#351)', () => {
+  const baseItem = () => fixture('item-success.json');
+  const stub = (payload: unknown) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const fetchInput = shoppingFetchInputSchema.parse({ id: 'v1|123456789012|0' });
+
+  it.each([
+    ['IN_STOCK', 'in_stock'],
+    ['LIMITED_STOCK', 'in_stock'],
+    ['OUT_OF_STOCK', 'out_of_stock']
+  ])('maps the detail estimatedAvailabilityStatus %s to %s', async (status, expected) => {
+    const offer = await stub({ ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: status }] })
+      .fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(offer).availability).toBe(expected);
+  });
+
+  it('keeps availability unknown when the detail carries no stock evidence', async () => {
+    const withoutEvidence = baseItem();
+    delete withoutEvidence.estimatedAvailabilities;
+    for (const payload of [withoutEvidence, { ...baseItem(), estimatedAvailabilities: [] }]) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
+  it('keeps availability unknown for unrecognized, malformed, or non-object stock evidence', async () => {
+    const payloads = [
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'OUT_OF_STOCKISH' }] },
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailableQuantity: 5 }] },
+      { ...baseItem(), estimatedAvailabilities: [null, 'IN_STOCK', { estimatedAvailabilityStatus: 42 }] },
+      { ...baseItem(), estimatedAvailabilities: { estimatedAvailabilityStatus: 'IN_STOCK' } }
+    ];
+    for (const payload of payloads) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
+  it('keeps availability unknown when the detail entries contradict each other', async () => {
+    const offer = await stub({ ...baseItem(), estimatedAvailabilities: [
+      { estimatedAvailabilityStatus: 'IN_STOCK' },
+      { estimatedAvailabilityStatus: 'OUT_OF_STOCK' }
+    ] }).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+  });
+
+  it('never reports an expired listing in stock even when its snapshot says IN_STOCK', async () => {
+    const offer = await stub({ ...baseItem(), itemEndDate: '2001-01-01T00:00:00Z', estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'IN_STOCK' }] })
+      .fetch(fetchInput, signal());
+    const parsed = productOfferSchema.parse(offer);
+    expect(parsed.availability).toBe('unknown');
+    expect(parsed.state).toBe('unknown');
+  });
+
+  it('keeps search availability unknown because summaries carry no stock evidence', async () => {
+    const offers = await stub({ itemSummaries: [{ ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'IN_STOCK' }] }], total: 1 })
+      .search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).availability).toBe('unknown');
+  });
+});

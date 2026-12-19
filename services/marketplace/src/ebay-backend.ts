@@ -131,13 +131,14 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const country = item.itemLocation?.country;
   const location = typeof city === 'string' && city ? `${city}${typeof country === 'string' && country ? `, ${country}` : ''}` : typeof country === 'string' && country ? country : null;
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
+  const expired = Number.isFinite(end) && end <= Date.now();
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
     // A provider-returned currency is always kept as-is; only an offer with no price at all
     // takes the deployment's configured marketplace currency, where there is no amount to misread (#286).
     price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : client.marketplace.currency,
     condition: condition(item.condition),
-    availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
+    availability: detail ? availabilityFromDetail(item, expired) : 'unknown',
     shipping_cost: shipping === undefined ? null : shippingCost,
     // Currency is only meaningful paired with a numeric cost — a currency without a cost
     // (unspecified value, free shipping) is not interpretable.
@@ -146,10 +147,38 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
     location, seller: typeof item.seller?.username === 'string' && item.seller.username ? { name: item.seller.username } : null,
     posted_at: null, updated_at: null,
     images: [item.image?.imageUrl, ...(Array.isArray(item.additionalImages) ? item.additionalImages.map((image: any) => image?.imageUrl) : [])].filter((image): image is string => typeof image === 'string').slice(0, 6),
-    state: Number.isFinite(end) && end <= Date.now() ? 'unknown' : 'active'
+    state: expired ? 'unknown' : 'active'
   };
   const parsed = productOfferSchema.safeParse(offer);
   return parsed.success ? parsed.data : null;
+}
+
+// eBay Browse stock evidence (#351): each `estimatedAvailabilities` entry carries an
+// `estimatedAvailabilityStatus` of IN_STOCK, LIMITED_STOCK, or OUT_OF_STOCK. LIMITED_STOCK
+// still states stock exists, so it folds to in_stock. Missing, unrecognized, or conflicting
+// evidence stays unknown — never a guessed stock state — and an expired listing (itemEndDate
+// in the past) never claims in_stock: its snapshot is stale. Search summaries carry no
+// stock evidence and never reach this path.
+const AVAILABILITY_STATUS = new Map<string, ProductOffer['availability']>([
+  ['IN_STOCK', 'in_stock'],
+  ['LIMITED_STOCK', 'in_stock'],
+  ['OUT_OF_STOCK', 'out_of_stock']
+]);
+
+function availabilityFromDetail(item: Record<string, any>, expired: boolean): ProductOffer['availability'] {
+  if (expired) return 'unknown';
+  const collections = item.estimatedAvailabilities;
+  if (!Array.isArray(collections)) return 'unknown';
+  let settled: ProductOffer['availability'] | undefined;
+  for (const entry of collections) {
+    // A Map lookup, not a plain-object index: inherited keys answer undefined (#248).
+    const raw = entry && typeof entry === 'object' ? (entry as Record<string, unknown>).estimatedAvailabilityStatus : undefined;
+    const status = typeof raw === 'string' ? AVAILABILITY_STATUS.get(raw) : undefined;
+    if (status === undefined) continue;
+    if (settled !== undefined && settled !== status) return 'unknown';
+    settled = status;
+  }
+  return settled ?? 'unknown';
 }
 
 // eBay's consumer item hosts: ebay.com (EBAY_US) and ebay.ca (EBAY_CA). Search returns
