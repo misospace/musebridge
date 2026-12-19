@@ -447,3 +447,80 @@ describe('TicketmasterEventsBackend page metadata (#281)', () => {
   });
 });
 
+describe('TicketmasterEventsBackend event timing mapping (#282)', () => {
+  const row = (id: string, dates?: unknown) => ({ id, name: `Synthetic ${id}`, url: `https://www.ticketmaster.com/event/${id}`, ...(dates === undefined ? {} : { dates }) });
+  const timingOf = async (dates?: unknown) => {
+    const page = await stubBackend(searchPayload([row('tm1', dates)])).search(searchInput, signal());
+    const event = page.events[0]!;
+    eventAvailabilitySchema.parse(event);
+    expect('local_date' in event && 'time_precision' in event).toBe(true);
+    return { starts_at: event.starts_at, local_date: event.local_date ?? null, time_precision: event.time_precision, timezone: event.timezone };
+  };
+
+  it('maps a date-only time-TBA row to a confirmed local date with the provider timezone', async () => {
+    expect(await timingOf({ start: { localDate: '2025-09-12', timeTBA: true, dateTBD: false, dateTBA: false }, timezone: 'Europe/Berlin', status: { code: 'onsale' } }))
+      .toEqual({ starts_at: null, local_date: '2025-09-12', time_precision: 'date', timezone: 'Europe/Berlin' });
+  });
+
+  it('keeps a date-only row confirmed when the timezone is absent', async () => {
+    expect(await timingOf({ start: { localDate: '2025-09-12', timeTBA: true } }))
+      .toEqual({ starts_at: null, local_date: '2025-09-12', time_precision: 'date', timezone: null });
+  });
+
+  it.each([
+    ['a localDate without any flag', { start: { localDate: '2025-09-12' } }, { starts_at: null, local_date: '2025-09-12', time_precision: 'date', timezone: null }],
+    ['time TBA beside an authoritative instant', { start: { dateTime: '2025-12-31T22:00:00-05:00', localDate: '2025-12-31', timeTBA: true } }, { starts_at: '2025-12-31T22:00:00-05:00', local_date: '2025-12-31', time_precision: 'instant', timezone: null }],
+    ['the date-TBD flag invalidates a present localDate', { start: { localDate: '2025-10-03', dateTBD: true } }, { starts_at: null, local_date: null, time_precision: 'unknown', timezone: null }],
+    ['the date-TBA flag invalidates a present localDate', { start: { localDate: '2025-10-03', dateTBA: true } }, { starts_at: null, local_date: null, time_precision: 'unknown', timezone: null }],
+    ['a TBA status code invalidates a present localDate', { start: { localDate: '2025-10-03' }, status: { code: 'TBA' } }, { starts_at: null, local_date: null, time_precision: 'unknown', timezone: null }],
+    ['a TBD status code invalidates a present localDate', { start: { localDate: '2025-10-03' }, status: { code: ' tbd ' } }, { starts_at: null, local_date: null, time_precision: 'unknown', timezone: null }],
+    ['an invalid leap localDate beside a valid instant', { start: { localDate: '2025-02-29', dateTime: '2025-02-28T20:00:00-05:00' } }, { starts_at: '2025-02-28T20:00:00-05:00', local_date: null, time_precision: 'instant', timezone: null }],
+    ['a valid leap localDate alone', { start: { localDate: '2024-02-29' } }, { starts_at: null, local_date: '2024-02-29', time_precision: 'date', timezone: null }],
+    ['a numeric localDate', { start: { localDate: 12345, dateTime: '2025-06-01T19:30:00-04:00' } }, { starts_at: '2025-06-01T19:30:00-04:00', local_date: null, time_precision: 'instant', timezone: null }],
+    ['an empty localDate', { start: { localDate: '', dateTime: '2025-06-01T19:30:00-04:00' } }, { starts_at: '2025-06-01T19:30:00-04:00', local_date: null, time_precision: 'instant', timezone: null }],
+    ['conflicting instant and local date, both kept verbatim', { start: { localDate: '2025-07-14', dateTime: '2025-07-15T22:00:00-04:00' } }, { starts_at: '2025-07-15T22:00:00-04:00', local_date: '2025-07-14', time_precision: 'instant', timezone: null }]
+  ] as const)('maps %s', async (_label, dates, expected) => {
+    expect(await timingOf(dates)).toEqual(expected);
+  });
+
+  it('maps a row with no dates container to unknown timing', async () => {
+    expect(await timingOf()).toEqual({ starts_at: null, local_date: null, time_precision: 'unknown', timezone: null });
+  });
+
+  it('reports the same timing fields through fetch as through search', async () => {
+    const dates = { start: { localDate: '2025-09-12', timeTBA: true, dateTBD: false, dateTBA: false }, timezone: 'Europe/Berlin', status: { code: 'onsale' } };
+    const searched = (await stubBackend(searchPayload([row('d1', dates)])).search(searchInput, signal())).events[0]!;
+    const fetched = await stubBackend(row('d1', dates)).fetch(eventsFetchInputSchema.parse({ id: 'd1' }), signal());
+    expect(fetched).not.toBeNull();
+    eventAvailabilitySchema.parse(fetched);
+    expect(fetched).toMatchObject({ id: 'd1', starts_at: searched.starts_at, local_date: searched.local_date, time_precision: searched.time_precision, timezone: searched.timezone });
+  });
+});
+
+describe('eventAvailabilitySchema timing consistency (#282)', () => {
+  const base = {
+    provider: 'ticketmaster', id: 'd1', url: 'https://example.com/events/d1', name: 'Synthetic Timing',
+    starts_at: null, timezone: null, status: 'on_sale',
+    price_min: null, price_max: null, currency: null, venue: null, location: null,
+    on_sale_start: null, on_sale_end: null, classifications: [], images: []
+  };
+  it.each([
+    ['instant precision without an instant', { time_precision: 'instant' }],
+    ['date precision with an instant present', { starts_at: '2025-06-01T19:30:00Z', local_date: '2025-06-01', time_precision: 'date' }],
+    ['date precision with a null local_date', { local_date: null, time_precision: 'date' }],
+    ['unknown precision with an instant present', { starts_at: '2025-06-01T19:30:00Z', time_precision: 'unknown' }],
+    ['unknown precision with a confirmed local_date', { local_date: '2025-06-01', time_precision: 'unknown' }],
+    ['an invalid leap local_date', { local_date: '2025-02-29', time_precision: 'date' }]
+  ])('refuses %s', (_label, extra) => {
+    expect(eventAvailabilitySchema.safeParse({ ...base, ...extra }).success).toBe(false);
+  });
+  it('accepts a legacy record omitting both timing fields', () => {
+    expect(eventAvailabilitySchema.safeParse(base).success).toBe(true);
+  });
+  it('accepts consistent timing records, including a local date that disagrees with the instant day', () => {
+    expect(eventAvailabilitySchema.safeParse({ ...base, starts_at: '2025-06-01T19:30:00Z', local_date: '2025-06-01', time_precision: 'instant' }).success).toBe(true);
+    expect(eventAvailabilitySchema.safeParse({ ...base, local_date: '2025-09-12', time_precision: 'date' }).success).toBe(true);
+    expect(eventAvailabilitySchema.safeParse({ ...base, starts_at: '2025-07-15T02:00:00Z', local_date: '2025-07-14', time_precision: 'instant' }).success).toBe(true);
+  });
+});
+

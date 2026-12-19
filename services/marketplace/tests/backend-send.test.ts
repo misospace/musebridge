@@ -5,7 +5,6 @@ import {
   sendDeliveryStatusSchema,
   sendOutputSchema,
   sendSuccessSchema,
-  threadReadInputSchema,
   threadSendInputSchema
 } from '../src/domain.js';
 

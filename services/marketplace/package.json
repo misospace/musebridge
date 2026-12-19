@@ -15,18 +15,20 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "lint": "npm run typecheck",
+    "lint": "oxlint --type-aware src tests scripts",
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "playwright": "1.65.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "playwright": "1.66.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
-    "typescript": "7.0.2",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }

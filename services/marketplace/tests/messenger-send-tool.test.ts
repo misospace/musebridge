@@ -169,7 +169,7 @@ describe('messenger_send grant enforcement', () => {
   it('sends exactly once with a valid signed grant and confirms delivery through one thread read', async () => {
     const input = sendInput();
     const { conversations, calls } = fakeConversations('ok', 'confirmed', input);
-    const approvalGrant = vi.fn((request: ActionRequest) => buildGrant(input));
+    const approvalGrant = vi.fn((_request: ActionRequest) => buildGrant(input));
     const authorizer = new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() });
     const handlers = register({ conversations, authorizer, approvalGrant });
 
@@ -192,7 +192,7 @@ describe('messenger_send grant enforcement', () => {
   it('refuses a grant whose subject_digest was computed over a different message without sending', async () => {
     const input = sendInput();
     const { conversations, calls } = fakeConversations('ok', 'confirmed', input);
-    const approvalGrant = vi.fn((request: ActionRequest) =>
+    const approvalGrant = vi.fn((_request: ActionRequest) =>
       buildGrant(input, { subject_digest: subjectDigest({ ...input, message: 'A different message than the granted one.' }) }));
     const authorizer = new HmacGrantAuthorizer({ secret: SECRET, store: new InMemoryGrantConsumptionStore() });
     const handlers = register({ conversations, authorizer, approvalGrant });
@@ -505,8 +505,15 @@ describe('messenger_send registration', () => {
   it('fails registration when the conversation surface is configured without an authorizer', () => {
     const { conversations } = fakeConversations('ok', 'confirmed', sendInput());
     const { server } = captureHandlers();
+    // A marketplace backend without the publish, mark-sold, or remove paths keeps messenger_send
+    // the only registered write tool here, so the authorizer guard's failure names messenger_send
+    // specifically.
+    const marketplace = new FixtureBackend();
+    Object.defineProperty(marketplace, 'publishListing', { value: undefined, configurable: true });
+    Object.defineProperty(marketplace, 'markListingSold', { value: undefined, configurable: true });
+    Object.defineProperty(marketplace, 'removeListing', { value: undefined, configurable: true });
 
-    expect(() => registerMarketplaceTools(server, new FixtureBackend(), { error: vi.fn() }, { conversations }))
+    expect(() => registerMarketplaceTools(server, marketplace, { error: vi.fn() }, { conversations }))
       .toThrow('Tool messenger_send requires an authorizer for write actions');
   });
 

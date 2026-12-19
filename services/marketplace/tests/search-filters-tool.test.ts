@@ -2,14 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { DenyAllAuthorizer } from '../src/authorization.js';
 import { FixtureBackend, type MarketplaceBackend, type MarketplaceSearchPage } from '../src/backend.js';
 import { listingSchema, type Listing, type MarketplaceSearchFilterField } from '../src/domain.js';
 import { registerMarketplaceTools } from '../src/tools.js';
 
 const TOOL = 'marketplace_search';
-const signal = new AbortController().signal;
 
 function makeListing(id: string, overrides: Partial<Listing> = {}): Listing {
   return listingSchema.parse({

@@ -111,6 +111,7 @@ export const FIXTURE_EVENTS: readonly EventAvailability[] = [
     provider: 'ticketmaster', id: 'synth-event-001',
     url: 'https://example.com/events/synth-event-001', name: 'SYNTHETIC Evening Orchestra',
     starts_at: '2025-06-01T19:30:00.000Z', timezone: 'America/Los_Angeles',
+    local_date: '2025-06-01', time_precision: 'instant',
     status: 'on_sale', price_min: 25, price_max: 95, currency: 'USD',
     venue: 'Synthetic Concert Hall', location: 'Portland, US',
     on_sale_start: '2025-03-01T17:00:00.000Z', on_sale_end: '2025-06-01T18:00:00.000Z',
@@ -129,6 +130,7 @@ export const FIXTURE_EVENTS: readonly EventAvailability[] = [
     provider: 'ticketmaster', id: 'synth-event-003',
     url: 'https://example.com/events/synth-event-003', name: 'SYNTHETIC Stadium Final',
     starts_at: '2025-07-15T02:00:00.000Z', timezone: 'America/New_York',
+    local_date: '2025-07-14', time_precision: 'instant',
     status: 'sold_out', price_min: null, price_max: null, currency: null,
     venue: null, location: null,
     on_sale_start: null, on_sale_end: null,
@@ -160,6 +162,16 @@ export const FIXTURE_EVENTS: readonly EventAvailability[] = [
     venue: null, location: 'London, GB',
     on_sale_start: null, on_sale_end: null,
     classifications: ['Arts & Theatre', 'Fine Art'], images: []
+  },
+  {
+    provider: 'ticketmaster', id: 'synth-event-007',
+    url: 'https://example.com/events/synth-event-007', name: 'SYNTHETIC Date-Only Recital',
+    starts_at: null, timezone: 'Europe/Berlin',
+    local_date: '2025-09-12', time_precision: 'date',
+    status: 'on_sale', price_min: 18, price_max: 40, currency: 'EUR',
+    venue: 'Synthetic Recital Hall', location: 'Berlin, DE',
+    on_sale_start: null, on_sale_end: null,
+    classifications: ['Music'], images: []
   }
 ].map((event) => eventAvailabilitySchema.parse(event));
 
@@ -171,7 +183,8 @@ const FIXTURE_EVENT_REGIONS = new Map<string, { state?: string; country?: string
   ['synth-event-003', { state: 'NJ', country: 'US' }],
   ['synth-event-004', { state: 'OR', country: 'US' }],
   ['synth-event-005', { state: 'IL', country: 'US' }],
-  ['synth-event-006', { country: 'GB' }]
+  ['synth-event-006', { country: 'GB' }],
+  ['synth-event-007', { country: 'DE' }]
 ]);
 
 // Undated (TBD/TBA) rows sort last in either direction; starts_at is schema-validated ISO with an offset.

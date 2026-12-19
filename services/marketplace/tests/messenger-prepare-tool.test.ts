@@ -211,7 +211,7 @@ describe('messenger_prepare payload parity with messenger_send', () => {
     const prepared = await prepare(prepareSurface(conversations));
     const sendInput = preparedSendInput(prepared);
 
-    const approvalGrant = vi.fn((request: ActionRequest) => buildGrant(sendInput));
+    const approvalGrant = vi.fn((_request: ActionRequest) => buildGrant(sendInput));
     const handlers = register({ conversations, authorizer: grantAuthorizer(), approvalGrant });
 
     const sent = await invoke(handlers, 'messenger_send', { ...sendInput });

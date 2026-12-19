@@ -91,6 +91,24 @@ describe('sortListingsForSearchOrder', () => {
     expect(ids(sortListingsForSearchOrder('newest', [noDate, sameB, older, sameA]))).toEqual(['f-n-same-b', 'f-n-same-a', 'f-n-old', 'f-n-null']);
   });
 
+  it('a price order over a window that mixes currency units preserves the incoming order exactly', () => {
+    const eur = makeListing('f-mix-eur', { price: 5, currency: 'EUR' });
+    const usdHigh = makeListing('f-mix-usd-high', { price: 300 });
+    const noPriceJpy = makeListing('f-mix-jpy', { price: null, currency: 'JPY' });
+    const usdLow = makeListing('f-mix-usd-low', { price: 10 });
+    const input = [eur, usdHigh, noPriceJpy, usdLow];
+    for (const order of ['price_asc', 'price_desc'] as const) {
+      expect(ids(sortListingsForSearchOrder(order, input))).toEqual(['f-mix-eur', 'f-mix-usd-high', 'f-mix-jpy', 'f-mix-usd-low']);
+    }
+  });
+
+  it('treats a currency code differing only in case as the same unit', () => {
+    // #315 keeps served listings upper-case; these rows exercise the helper's case-insensitive grouping directly.
+    const lower = { ...makeListing('f-case-lower'), price: 300, currency: 'usd' };
+    const upper = { ...makeListing('f-case-upper'), price: 10, currency: 'USD' };
+    expect(ids(sortListingsForSearchOrder('price_asc', [lower, upper]))).toEqual(['f-case-upper', 'f-case-lower']);
+  });
+
   it('returns a new array and never mutates the input', () => {
     const input = [makeListing('f-mut-a', { price: 1 }), makeListing('f-mut-b', { price: 2 })];
     const original = ids(input);
@@ -169,6 +187,36 @@ describe('applyMarketplaceSearchFilters', () => {
       expect(outcome.applied).toEqual([]);
       expect(outcome.unapplied).toEqual(['sort']);
     }
+  });
+
+  it('reports a price sort unapplied, order untouched, when the window mixes currencies (#337)', () => {
+    const eur = makeListing('f-mix-a', { price: 5, currency: 'EUR' });
+    const usdB = makeListing('f-mix-b', { price: 300 });
+    const usdC = makeListing('f-mix-c', { price: 10 });
+    for (const sort of ['price_asc', 'price_desc'] as const) {
+      const outcome = applyMarketplaceSearchFilters([eur, usdB, usdC], { sort }, ['sort'], NOW);
+      expect(outcome.applied).toEqual([]);
+      expect(outcome.unapplied).toEqual(['sort']);
+      expect(ids(outcome.listings)).toEqual(['f-mix-a', 'f-mix-b', 'f-mix-c']);
+    }
+  });
+
+  it('applies a price sort when null-priced rows carry a different currency (no amount, no conflict)', () => {
+    const noPriceEur = makeListing('f-mix-ok-a', { price: null, currency: 'EUR' });
+    const usdB = makeListing('f-mix-ok-b', { price: 300 });
+    const usdC = makeListing('f-mix-ok-c', { price: 10 });
+    const outcome = applyMarketplaceSearchFilters([noPriceEur, usdB, usdC], { sort: 'price_asc' }, ['sort'], NOW);
+    expect(outcome.applied).toEqual(['sort']);
+    expect(ids(outcome.listings)).toEqual(['f-mix-ok-c', 'f-mix-ok-b', 'f-mix-ok-a']);
+  });
+
+  it('applies a price sort when priced rows share one unit written in mixed case (#337)', () => {
+    // As above: mixed-case rows exist only to exercise the helper's grouping (#315 pin).
+    const lower = { ...makeListing('f-mix-case-a'), price: 300, currency: 'usd' };
+    const upper = { ...makeListing('f-mix-case-b'), price: 10, currency: 'USD' };
+    const outcome = applyMarketplaceSearchFilters([lower, upper], { sort: 'price_asc' }, ['sort'], NOW);
+    expect(outcome.applied).toEqual(['sort']);
+    expect(ids(outcome.listings)).toEqual(['f-mix-case-b', 'f-mix-case-a']);
   });
 
   it('treats relevance as always observed: applied and order-preserving without any ordering fact', () => {
@@ -273,6 +321,16 @@ describe('FixtureBackend.search with filters', () => {
     const page = new FixtureBackend(listings).search(testItemSearch({ filters: { sort: 'price_asc' }, limit: 2 }), signal);
     expect(ids(page.listings)).toEqual(['f-lim-10', 'f-lim-20']);
     expect(page.coverage).toMatchObject({ observed_cards: 4, truncated: true });
+  });
+
+  it('keeps catalog order before the limit slice when a price sort faces mixed currencies (#337)', () => {
+    const listings = [
+      makeListing('f-mix-lim-a', { price: 500, currency: 'EUR' }),
+      makeListing('f-mix-lim-b', { price: 10 }),
+      makeListing('f-mix-lim-c', { price: 30, currency: 'GBP' })
+    ];
+    const page = new FixtureBackend(listings).search(testItemSearch({ filters: { sort: 'price_asc' }, limit: 2 }), signal);
+    expect(ids(page.listings)).toEqual(['f-mix-lim-a', 'f-mix-lim-b']);
   });
 
   it('leaves listings unfiltered for delivery: the fixture observes no delivery fact and reports nothing', () => {

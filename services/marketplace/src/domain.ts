@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.22.0';
+export const SCHEMA_VERSION = '1.26.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -331,8 +331,12 @@ export type ThreadsListInput = z.infer<typeof threadsListInputSchema>;
 export type ThreadReadInput = z.infer<typeof threadReadInputSchema>;
 
 // Shared outbound shapes so a prepared draft and a sent message can never drift apart.
+// oxlint-disable-next-line no-control-regex -- rejecting control characters is the contract itself
 const outboundMessageSchema = z.string().min(1).max(2000).regex(/^[^\u0000-\u001F\u007F]+$/, 'message must not contain control characters');
-const idempotencyTokenSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/);
+// Shared by messenger prepare/send and marketplace listing prepare/publish: the same token grammar
+// binds a prepared payload to its later approved action, so a #223 publish carries the token #222
+// minted and digests identically to the prepare payload the grant was approved over.
+export const idempotencyTokenSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/);
 
 // Messenger send contract (#63). The idempotency token is embedded in the sent message so a
 // timed-out send can be reconciled against the thread before any retry (never resent blindly).
@@ -512,6 +516,19 @@ export const shoppingFetchOutputSchema = z.union([shoppingFetchSuccessSchema, ru
 // inventory, so `sold_out` is deliberately not produced by the live provider.
 export const eventStatusSchema = z.enum(['on_sale', 'off_sale', 'sold_out', 'cancelled', 'postponed', 'rescheduled', 'unknown']);
 
+// A confirmed local calendar date (#282), validated as a real proleptic date (leap-aware)
+// without ever parsing in the server timezone: each component must survive a UTC round trip.
+export const calendarDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYYY-MM-DD date').refine((value) => {
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}, 'Must be a valid calendar date');
+
+// How much of an event's start time the provider actually confirmed (#282): a validated
+// offset instant, a local calendar date with no usable time, or neither.
+export const eventTimePrecisionSchema = z.enum(['instant', 'date', 'unknown']);
+export type EventTimePrecision = z.infer<typeof eventTimePrecisionSchema>;
+
 export const eventAvailabilitySchema = z.object({
   provider: z.literal('ticketmaster'),
   id: listingIdSchema,
@@ -528,8 +545,21 @@ export const eventAvailabilitySchema = z.object({
   on_sale_start: isoDateTimeSchema.nullable(),
   on_sale_end: isoDateTimeSchema.nullable(),
   classifications: z.array(z.string().min(1).max(64)).max(6),
-  images: z.array(httpUrlSchema).max(6)
-}).strict();
+  images: z.array(httpUrlSchema).max(6),
+  local_date: calendarDateSchema.nullable().optional(),
+  time_precision: eventTimePrecisionSchema.optional()
+}).strict().superRefine((event, ctx) => {
+  // Consistency applies only when timing fields are present; local_date is never required to match starts_at's local day.
+  if (event.time_precision === 'instant' && event.starts_at === null) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision instant requires starts_at', path: ['time_precision'] });
+  }
+  if (event.time_precision === 'date' && !(event.starts_at === null && typeof event.local_date === 'string')) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision date requires starts_at null and local_date present', path: ['time_precision'] });
+  }
+  if (event.time_precision === 'unknown' && !(event.starts_at === null && (event.local_date === null || event.local_date === undefined))) {
+    ctx.addIssue({ code: 'custom', message: 'time_precision unknown requires starts_at null and no confirmed local_date', path: ['time_precision'] });
+  }
+});
 
 export type EventAvailability = z.infer<typeof eventAvailabilitySchema>;
 
@@ -1003,6 +1033,7 @@ export const consumerThreadsSearchInputSchema = z.object({
   // Strict query input: trimmed, bounded, non-blank, and free of control characters — the same
   // character discipline as the outbound message contract, documented in the tool contract (#79).
   query: z.string().trim().min(1).max(MAX_QUERY_LENGTH)
+    // oxlint-disable-next-line no-control-regex -- rejecting control characters is the contract itself
     .regex(/^[^\u0000-\u001F\u007F]+$/, 'query must not contain control characters')
     .regex(/\S/),
   limit: z.number().int().min(1).max(20).default(10)
@@ -1420,6 +1451,144 @@ export const listingPrepareSuccessSchema = z.object({
 }).strict();
 
 export const listingPrepareOutputSchema = z.union([listingPrepareSuccessSchema, runtimeFailureSchema]);
+
+// Approved marketplace listing publish (#223). The input is exactly the prepare-published payload —
+// `{ idempotency_token, listing }` where `listing` is the canonical `PreparedListing` #222 returned —
+// so dispatch's `subjectDigest(parsed.data)` reproduces prepare's `subject_digest` and the single-use
+// grant authorizes precisely this publish. `listing` reuses `preparedListingSchema` unchanged, and no
+// field is added or resolved after authorization: publish ships the approved listing whole, never the
+// raw #222 input. Risk class `send` — it needs a single-use approval grant and never self-issues one.
+export const listingPublishInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing: preparedListingSchema
+}).strict();
+
+export type ListingPublishInput = z.infer<typeof listingPublishInputSchema>;
+
+// Publish outcome vocabulary. `published` is a provider-confirmed create carrying a canonical listing
+// id (and a canonical URL when the provider proves one); `unknown` means the submit was dispatched but
+// its outcome was never confirmed, so the caller reconciles against own-listing state before any retry
+// and never blind-resubmits. An ambiguous submit is never reported as a guessed success or failure.
+export const listingPublishStatusSchema = z.enum(['published', 'unknown']);
+export type ListingPublishStatus = z.infer<typeof listingPublishStatusSchema>;
+
+export const listingPublishSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  status: listingPublishStatusSchema,
+  // Canonical provider identity, proven only when `status` is `published`.
+  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+  url: httpUrlSchema.nullable(),
+  // Echo of the token the grant was bound to, so the caller reconciles this publish later.
+  idempotency_token: idempotencyTokenSchema,
+  // Only on an unconfirmed submit: the required next step, and the reason a retry is a new approval.
+  // A confirmed publish has nothing left to reconcile, so it must not carry the directive.
+  reconciliation: z.literal('reconcile_before_retry').optional()
+}).strict().superRefine((result, ctx) => {
+  if (result.status === 'published') {
+    if (result.listing_id === null) {
+      ctx.addIssue({ code: 'custom', message: 'a published result must carry a canonical provider listing id', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'a confirmed publish has nothing to reconcile before retry', path: ['reconciliation'] });
+    }
+  }
+  if (result.status === 'unknown') {
+    if (result.listing_id !== null || result.url !== null) {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+    }
+    if (result.reconciliation !== 'reconcile_before_retry') {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+    }
+  }
+});
+
+export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, runtimeFailureSchema]);
+
+// Approved marketplace listing mark-sold. The input is `{ idempotency_token, listing_id }`:
+// the grant authorizes `subjectDigest({ idempotency_token, listing_id })`, binding the exact
+// listing and token the caller intends to mark sold. Risk class `send` — it needs a single-use
+// approval grant and never self-issues one.
+export const markListingSoldInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing_id: listingIdSchema
+}).strict();
+
+export type MarkListingSoldInput = z.infer<typeof markListingSoldInputSchema>;
+
+// Mark-sold outcome vocabulary. `marked_sold` is a provider-confirmed status transition carrying a
+// canonical listing id; `unknown` means the submit was dispatched but its outcome was never confirmed,
+// so the caller reconciles against own-listing state before any retry and never blind-resubmits.
+export const markListingSoldStatusSchema = z.enum(['marked_sold', 'unknown']);
+export type MarkListingSoldStatus = z.infer<typeof markListingSoldStatusSchema>;
+
+// The success contract shared by the two approved writes that target one listing by id
+// (#344, #345), stated once: `ok`, the configured backend, the outcome status, the canonical
+// listing id proven only when the result is confirmed, the echoed idempotency token, and the
+// reconcile-before-retry directive that only an unknown submit may carry. The cross-field
+// invariant is one rule per outcome: a confirmed result must carry the canonical identity and
+// nothing to reconcile, and an unknown result must name no identity — only the directive. Only
+// the confirmed outcome's vocabulary and its drift-message wording differ per action; the
+// publish contract (#223) additionally proves a canonical URL, so its schema stays explicit.
+function listingTargetWriteSuccessSchema<const Confirmed extends 'marked_sold' | 'removed'>(options: {
+  readonly confirmedStatus: Confirmed;
+  /** The action's own wording for the confirmed outcome, as the schema's drift message states it. */
+  readonly confirmedNoun: string;
+}) {
+  return z.object({
+    ok: z.literal(true),
+    backend: backendNameSchema,
+    status: z.enum([options.confirmedStatus, 'unknown'] as const),
+    listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+    idempotency_token: idempotencyTokenSchema,
+    reconciliation: z.literal('reconcile_before_retry').optional()
+  }).strict().superRefine((result, ctx) => {
+    if (result.status === options.confirmedStatus) {
+      if (result.listing_id === null) {
+        ctx.addIssue({ code: 'custom', message: `a ${options.confirmedStatus} result must carry a canonical provider listing id`, path: ['listing_id'] });
+      }
+      if (result.reconciliation !== undefined) {
+        ctx.addIssue({ code: 'custom', message: `a confirmed ${options.confirmedNoun} has nothing to reconcile before retry`, path: ['reconciliation'] });
+      }
+    }
+    if (result.status === 'unknown') {
+      if (result.listing_id !== null) {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+      }
+      if (result.reconciliation !== 'reconcile_before_retry') {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+      }
+    }
+  });
+}
+
+export const markListingSoldSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'marked_sold', confirmedNoun: 'mark-sold' });
+
+export const markListingSoldOutputSchema = z.union([markListingSoldSuccessSchema, runtimeFailureSchema]);
+
+// Approved marketplace listing remove. The input is `{ idempotency_token, listing_id }`:
+// the grant authorizes `subjectDigest({ idempotency_token, listing_id })`, binding the exact
+// listing and token the caller intends to remove. Removal is a permanent deletion distinct from
+// the mark-sold transition, so it carries its own action and digest and never reuses the
+// mark-sold or publish authorization. Risk class `send` — it needs a single-use approval grant
+// and never self-issues one.
+export const removeListingInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing_id: listingIdSchema
+}).strict();
+
+export type RemoveListingInput = z.infer<typeof removeListingInputSchema>;
+
+// Remove outcome vocabulary. `removed` is a provider-confirmed permanent deletion carrying a
+// canonical listing id; `unknown` means the submit was dispatched but its outcome was never
+// confirmed, so the caller reconciles against own-listing state before any retry and never
+// blind-resubmits.
+export const removeListingStatusSchema = z.enum(['removed', 'unknown']);
+export type RemoveListingStatus = z.infer<typeof removeListingStatusSchema>;
+
+export const removeListingSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'removed', confirmedNoun: 'removal' });
+
+export const removeListingOutputSchema = z.union([removeListingSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];

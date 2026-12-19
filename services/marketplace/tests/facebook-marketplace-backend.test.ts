@@ -284,7 +284,7 @@ describe.skipIf(!browserAvailable)('Facebook Marketplace backend', () => {
 
   it('logs only the error name for unexpected search failures', async () => {
     synthetic.configure('results-normal.html', 'results-normal.html');
-    const { backend, browser } = createBackend();
+    const { browser } = createBackend();
     const probe = new FacebookSessionProbe({ browser, baseUrl: synthetic.origin, navigationTimeoutMs: 5_000, settleTimeoutMs: 100 });
     const logger = { error: vi.fn() };
     const loggingBackend = new FacebookMarketplaceBackend({ browser, probe, logger });
