@@ -611,6 +611,19 @@ describe('EbayShoppingBackend stock availability from item detail (#351)', () =>
     }
   });
 
+  it('keeps availability unknown for prototype-inherited status keys', async () => {
+    // `__proto__` and `constructor` are inherited by every plain object; the Map lookup
+    // must answer undefined for them so they never settle a stock state.
+    const payloads = [
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: '__proto__' }] },
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'constructor' }] }
+    ];
+    for (const payload of payloads) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
   it('keeps availability unknown when the detail entries contradict each other', async () => {
     const offer = await stub({ ...baseItem(), estimatedAvailabilities: [
       { estimatedAvailabilityStatus: 'IN_STOCK' },
