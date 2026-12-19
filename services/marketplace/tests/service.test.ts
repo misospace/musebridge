@@ -389,6 +389,9 @@ describe('fixture MCP service', () => {
     const searchListingProperties = isRecord(searchListingItems) ? searchListingItems.properties : undefined;
     expect(isRecord(searchListingProperties) ? searchListingProperties.description : undefined)
       .toMatchObject({ type: 'string', maxLength: MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH });
+    // The currency pin is advertised, not only enforced at parse time (#315).
+    expect(isRecord(searchListingProperties) ? searchListingProperties.currency : undefined)
+      .toMatchObject({ type: 'string', pattern: '^[A-Z]{3}$' });
     const fetchOutputSchema: unknown = tools.tools.find(({ name }) => name === 'marketplace_fetch')?.outputSchema;
     const fetchSuccessProperties = isRecord(fetchOutputSchema) && Array.isArray(fetchOutputSchema.anyOf) && isRecord(fetchOutputSchema.anyOf[0])
       ? fetchOutputSchema.anyOf[0].properties
@@ -398,6 +401,8 @@ describe('fixture MCP service', () => {
       : undefined;
     expect(isRecord(fetchListingProperties) ? fetchListingProperties.description : undefined)
       .toMatchObject({ type: 'string', maxLength: MAX_LISTING_DESCRIPTION_LENGTH });
+    expect(isRecord(fetchListingProperties) ? fetchListingProperties.currency : undefined)
+      .toMatchObject({ type: 'string', pattern: '^[A-Z]{3}$' });
     const result = await client.callTool({ name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } });
     const output = structured(result);
     expect(output.backend).toBe('fixture');
@@ -1220,7 +1225,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.25.0',
+      schema_version: '1.26.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1358,7 +1363,7 @@ describe('fixture MCP service', () => {
     expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.25.0');
+    expect(customStatus.schema_version).toBe('1.26.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1497,6 +1502,23 @@ describe('fixture MCP service', () => {
     const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
     expect(fetched.listing.description).toBe(oversized);
     expect(fetched.listing.description_coverage).toBe('observed_full');
+  });
+
+  // A host backend serving a currency outside the #315 pin fails closed on both surfaces.
+  it('refuses a host-injected listing whose currency is not an upper-case 3-letter code', async () => {
+    await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+    await service.close();
+    const backend: MarketplaceBackend = {
+      name: 'bad-currency',
+      search: () => [{ ...FIXTURE_LISTINGS[0]!, currency: 'US' }],
+      fetch: () => ({ ...FIXTURE_LISTINGS[0]!, currency: 'usd' })
+    };
+    await startServiceWith(backend, { error: vi.fn() });
+    const client = await connectClient();
+    const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'portland' } }));
+    expect(searched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
+    const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
+    expect(fetched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
   });
 
   it('refuses an oversized host search listing regardless of the coverage label it omits or claims', async () => {
@@ -1735,7 +1757,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.25.0');
+    expect(structured(third).schema_version).toBe('1.26.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {

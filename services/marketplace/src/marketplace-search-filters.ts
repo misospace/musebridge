@@ -36,7 +36,7 @@ function hasMixedPriceCurrencies(listings: readonly Listing[]): boolean {
   let unit: string | undefined;
   for (const listing of listings) {
     if (listing.price === null) continue;
-    // The Listing contract bounds the code's length, not its case, so compare the unit case-insensitively.
+    // #315 pins served codes to upper case; keep the grouping case-insensitive as defense in depth.
     const currency = listing.currency.toUpperCase();
     if (unit === undefined) unit = currency;
     else if (currency !== unit) return true;
