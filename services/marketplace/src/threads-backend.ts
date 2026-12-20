@@ -1,10 +1,8 @@
-import { z } from 'zod';
 import { ProviderError, type ThreadsBackend, type ThreadsMentionPage, type ThreadsPostPage, type ThreadsReplyPage } from './backend.js';
 import { MAX_THREADS_BIOGRAPHY_LENGTH, MAX_THREADS_MEDIA_URLS, MAX_THREADS_PROFILE_NAME_LENGTH, MAX_THREADS_REPLY_COUNT, isOfficialThreadsMediaUrl, threadsPostSchema, threadsProfileSchema, threadsReplySchema, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
 import { ThreadsClient, ThreadsHttpError, type ThreadsClientOptions } from './threads.js';
+import { isoWithOffset } from './provider-parse.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
-
-const isoOffsetSchema = z.string().datetime({ offset: true });
 
 // Bounded cursor following: each call may walk at most this many upstream pages, so a
 // pathological provider cannot make one tool call unbounded. Reaching the bound with a
@@ -238,11 +236,6 @@ const MEDIA_TYPE = new Map<string, ThreadsPost['media_type']>([
 function mediaTypeFromCode(value: unknown): ThreadsPost['media_type'] {
   if (typeof value !== 'string') return 'UNKNOWN';
   return MEDIA_TYPE.get(value) ?? 'UNKNOWN';
-}
-
-function isoWithOffset(value: unknown): string | null {
-  const parsed = isoOffsetSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
 }
 
 function finiteCount(value: unknown): number | null {
