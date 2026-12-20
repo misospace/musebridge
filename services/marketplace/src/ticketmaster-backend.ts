@@ -1,10 +1,8 @@
-import { z } from 'zod';
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
 import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
-
-const isoOffsetSchema = z.string().datetime({ offset: true });
+import { isoWithOffset } from './provider-parse.js';
 
 export class TicketmasterEventsBackend implements EventsBackend {
   readonly name = 'ticketmaster';
@@ -212,11 +210,6 @@ function eventIdFromUrl(value: string): string | null {
   if (typeof id !== 'string' || id.length === 0) return null;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) return null;
   return id;
-}
-
-function isoWithOffset(value: unknown): string | null {
-  const parsed = isoOffsetSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
 }
 
 // A date placeholder is never a confirmed calendar date; Set lookup per #248.

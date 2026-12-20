@@ -1,17 +1,9 @@
 import { consumerThreadSchema, type ConsumerThread, type ProviderErrorCode } from './domain.js';
 import { CONSUMER_MENU_PATHNAME } from './facebook-consumer-url.js';
 import type { ExtractedConsumerMenuPage } from './facebook-consumer-extract.js';
+import { isExpectedPathname } from './provider-parse.js';
 
 export type ConsumerMenuPageKind = 'captcha' | 'checkpoint' | 'login' | 'menu' | 'empty' | 'unknown';
-
-function isExpectedPathname(url: string, baseUrl: string, expectedPathname: (pathname: string) => boolean): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === new URL(baseUrl).origin && expectedPathname(parsed.pathname);
-  } catch {
-    return false;
-  }
-}
 
 export function classifyConsumerMenuPage(page: ExtractedConsumerMenuPage): ConsumerMenuPageKind {
   // Same visible-evidence gate as the other Messenger surfaces (#168): dormant captcha markup or

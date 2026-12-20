@@ -15,18 +15,10 @@ import {
 } from './facebook-messenger-extract.js';
 import { buildMessengerThreadUrl } from './facebook-messenger-url.js';
 import type { MessengerInboxGraphQLObservation } from './facebook-messenger-inbox-graphql.js';
+import { isExpectedPathname } from './provider-parse.js';
 
 export type MessengerInboxPageKind = 'captcha' | 'checkpoint' | 'login' | 'threads' | 'empty' | 'unknown';
 export type MessengerThreadPageKind = 'captcha' | 'checkpoint' | 'login' | 'messages' | 'unavailable' | 'unknown';
-
-function isExpectedPathname(url: string, baseUrl: string, expectedPathname: (pathname: string) => boolean): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === new URL(baseUrl).origin && expectedPathname(parsed.pathname);
-  } catch {
-    return false;
-  }
-}
 
 export function classifyMessengerInboxPage(page: ExtractedInboxPage): MessengerInboxPageKind {
   // Captcha requires visible challenge evidence (#168), mirroring the session probe's gate on
