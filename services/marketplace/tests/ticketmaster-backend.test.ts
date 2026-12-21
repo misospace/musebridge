@@ -679,5 +679,46 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     const empty = '{"page":{"size":10,"totalElements":1e-400,"totalPages":0,"number":0}}';
     await expect(rawBackend(empty).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
   });
+
+  it('keeps the surviving occurrence of a duplicated bound instead of refusing it', async () => {
+    // JSON.parse keeps the last duplicate key, so the range states min 25. The earlier underflowing
+    // token states no surviving amount and must not mark the bound the mapper actually reads.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":25,"max":50}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });
+  });
+
+  it('refuses a duplicated bound whose surviving occurrence is the underflow', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":25,"min":1e-400,"max":50}]}]}}';
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('does not refuse a bound whose underflow is overwritten by a genuine zero', async () => {
+    // The surviving occurrence states a plain zero, so there is no underflow to refuse.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":0,"max":50}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 50, currency: 'USD' });
+  });
+
+  it('keeps the surviving priceRanges container when a duplicated key overwrites an enclosing object', async () => {
+    // The first priceRanges array is discarded by JSON.parse; its underflowed bound states no
+    // surviving amount and must not mark the bounds of the array that is actually read.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":99}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('keeps the surviving occurrence of a duplicated bound on the fetch path', async () => {
+    const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":25,"max":50}]}';
+    expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });
+  });
+
+  it('scans a deeply nested ignored field without exhausting the call stack', async () => {
+    // A valid event carrying a deeply nested ignored field must not turn into UPSTREAM_ERROR: the
+    // underflow scan walks the body on an explicit frame stack, not the call stack (#367).
+    const depth = 20_000;
+    const nested = '{"a":'.repeat(depth) + '1' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested}}]}}`;
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1' });
+  });
 });
 

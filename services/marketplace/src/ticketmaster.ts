@@ -115,82 +115,189 @@ export interface TicketmasterDecodedResponse {
 // A path segment from the response root to a value: an object key or an array index.
 type PathSegment = { key: string } | { index: number };
 
-// Scan the raw body for underflowed number tokens and resolve each to the decoded object and key
-// that carried it. Runs only after JSON.parse succeeds, so the structure walked is guaranteed
-// valid JSON and an invalid body is never silently repaired. Only the significand states an
-// amount, so `0e-400` is a genuine zero and is never marked.
+// The path and the object-key occurrence chain are persistent linked nodes: every descent conses
+// one node instead of copying the whole path, so a deeply nested response costs O(depth) memory,
+// not O(depth^2), and the walk runs on an explicit frame stack instead of the call stack (#367).
+type PathNode = { seg: PathSegment; prev: PathNode | null };
+type ChainNode = { oid: number; key: string; occ: number; prev: ChainNode | null };
+
+// One underflowed token: the path it sat at plus the object-key occurrences that carried it.
+type UnderflowRecord = { path: PathNode | null; chain: ChainNode | null };
+
+// One open container during the walk. `seen`/`key`/`occ` serve objects (per-key occurrence
+// counting); `index` serves arrays. `state` is the position within the container.
+type ScanFrame = {
+  kind: 'object' | 'array';
+  oid: number;
+  path: PathNode | null;
+  chain: ChainNode | null;
+  seen: Map<string, number>;
+  key: string;
+  occ: number;
+  index: number;
+  state: 'key' | 'value' | 'sep';
+};
+
+// Scan the raw body for number tokens that state a nonzero amount but decode to zero, recording
+// each only against the object-key occurrence that survives JSON.parse's duplicate-key collapse.
+// Runs only after JSON.parse succeeds, so the structure walked is guaranteed valid JSON and an
+// invalid body is never silently repaired. Only the significand states an amount, so `0e-400` is
+// a genuine zero and is never recorded.
 function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnderflow {
   const underflowed = new TicketmasterUnderflow();
-  const paths: PathSegment[][] = [];
-  scanValue(body, 0, [], paths);
-  for (const path of paths) {
-    if (path.length === 0) continue;
-    let parent: unknown = payload;
-    for (let i = 0; i < path.length - 1; i++) {
-      const segment = path[i]!;
-      if ('index' in segment) {
-        if (!Array.isArray(parent)) { parent = undefined; break; }
-        parent = parent[segment.index];
-      } else {
-        if (parent === null || typeof parent !== 'object') { parent = undefined; break; }
-        parent = (parent as Record<string, unknown>)[segment.key];
+  const records: UnderflowRecord[] = [];
+  // oid -> final per-key occurrence counts, captured as each object closes.
+  const finalCounts = new Map<number, Map<string, number>>();
+  let nextOid = 1;
+  const stack: ScanFrame[] = [];
+  let pos = 0;
+
+  // A value just completed; its container now expects a separator or its close bracket.
+  const valueDone = (): void => {
+    const parent = stack[stack.length - 1];
+    if (parent !== undefined) parent.state = 'sep';
+  };
+
+  const closeFrame = (): void => {
+    const frame = stack.pop()!;
+    if (frame.kind === 'object') finalCounts.set(frame.oid, frame.seen);
+    pos += 1;
+    valueDone();
+  };
+
+  // Scan one value at `pos`, threading the persistent path/chain for the occurrence audit.
+  const scanValue = (path: PathNode | null, chain: ChainNode | null): void => {
+    const char = body[pos] ?? '';
+    if (char === '{' || char === '[') {
+      stack.push({
+        kind: char === '{' ? 'object' : 'array',
+        oid: nextOid++,
+        path,
+        chain,
+        seen: new Map(),
+        key: '',
+        occ: 0,
+        index: 0,
+        state: char === '{' ? 'key' : 'value'
+      });
+      pos += 1;
+      return;
+    }
+    if (char === '"') {
+      pos = skipString(body, pos);
+      valueDone();
+      return;
+    }
+    if (char === '-' || (char >= '0' && char <= '9')) {
+      const end = scanNumber(body, pos);
+      const token = body.slice(pos, end);
+      if (tokenUnderflowsToZero(token)) records.push({ path, chain });
+      pos = end;
+      valueDone();
+      return;
+    }
+    if (body.startsWith('true', pos)) { pos += 4; valueDone(); return; }
+    if (body.startsWith('false', pos)) { pos += 5; valueDone(); return; }
+    if (body.startsWith('null', pos)) { pos += 4; valueDone(); return; }
+    pos += 1;
+    valueDone();
+  };
+
+  while (pos < body.length) {
+    pos = skipWhitespace(body, pos);
+    if (pos >= body.length) break;
+    const char = body[pos]!;
+    const frame = stack[stack.length - 1];
+    if (frame === undefined) {
+      scanValue(null, null);
+      continue;
+    }
+    if (frame.kind === 'object') {
+      if (frame.state === 'key') {
+        if (char === '}') { closeFrame(); continue; }
+        if (char === '"') {
+          const key = readStringValue(body, pos);
+          pos = key.end;
+          const occ = (frame.seen.get(key.value) ?? 0) + 1;
+          frame.seen.set(key.value, occ);
+          frame.key = key.value;
+          frame.occ = occ;
+          pos = skipWhitespace(body, pos);
+          if (body[pos] === ':') pos += 1;
+          frame.state = 'value';
+          continue;
+        }
+        break;
       }
+      if (frame.state === 'value') {
+        scanValue(
+          { seg: { key: frame.key }, prev: frame.path },
+          { oid: frame.oid, key: frame.key, occ: frame.occ, prev: frame.chain }
+        );
+        continue;
+      }
+      if (char === ',') { pos += 1; frame.state = 'key'; continue; }
+      if (char === '}') { closeFrame(); continue; }
+      break;
     }
-    const last = path[path.length - 1]!;
-    if (parent !== null && typeof parent === 'object' && !Array.isArray(parent)) {
-      underflowed.mark(parent, 'key' in last ? last.key : last.index);
+    if (frame.state === 'value') {
+      if (char === ']') { closeFrame(); continue; }
+      scanValue({ seg: { index: frame.index }, prev: frame.path }, frame.chain);
+      continue;
     }
+    if (char === ',') { pos += 1; frame.index += 1; frame.state = 'value'; continue; }
+    if (char === ']') { closeFrame(); continue; }
+    break;
+  }
+
+  for (const record of records) {
+    if (!everyOccurrenceIsLast(record.chain, finalCounts)) continue;
+    const resolved = resolveUnderflowPath(payload, record.path);
+    if (resolved !== null) underflowed.mark(resolved.parent, resolved.key);
   }
   return underflowed;
 }
 
-function scanValue(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
-  pos = skipWhitespace(body, pos);
-  const char = body[pos] ?? '';
-  if (char === '{') return scanObject(body, pos + 1, path, paths);
-  if (char === '[') return scanArray(body, pos + 1, path, paths);
-  if (char === '"') return skipString(body, pos);
-  if (char === '-' || (char >= '0' && char <= '9')) {
-    const end = scanNumber(body, pos);
-    const token = body.slice(pos, end);
-    const significand = token.split(/[eE]/)[0] ?? token;
-    if (/[1-9]/.test(significand) && Number(token) === 0) paths.push(path);
-    return end;
+// A recorded token survives only when every object key on its path was that key's last occurrence
+// in its container; a duplicate key overwritten by a later occurrence states no surviving amount,
+// so it must not mark the property JSON.parse actually kept (#367).
+function everyOccurrenceIsLast(chain: ChainNode | null, finalCounts: Map<number, Map<string, number>>): boolean {
+  for (let node = chain; node !== null; node = node.prev) {
+    const counts = finalCounts.get(node.oid);
+    if (counts === undefined || counts.get(node.key) !== node.occ) return false;
   }
-  if (body.startsWith('true', pos)) return pos + 4;
-  if (body.startsWith('false', pos)) return pos + 5;
-  if (body.startsWith('null', pos)) return pos + 4;
-  return pos + 1;
+  return true;
 }
 
-function scanObject(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
-  pos = skipWhitespace(body, pos);
-  if (body[pos] === '}') return pos + 1;
-  while (true) {
-    pos = skipWhitespace(body, pos);
-    if (body[pos] !== '"') break;
-    const key = readStringValue(body, pos);
-    pos = skipWhitespace(body, key.end);
-    if (body[pos] === ':') pos++;
-    pos = scanValue(body, pos, [...path, { key: key.value }], paths);
-    pos = skipWhitespace(body, pos);
-    if (body[pos] === ',') { pos++; continue; }
-    break;
+// Walk a recorded path against the decoded payload and return the object member it names, or null
+// when the path does not land on an object member. The mapper only consults object members, so a
+// path ending in an array element is never marked.
+function resolveUnderflowPath(payload: unknown, path: PathNode | null): { parent: object; key: string | number } | null {
+  const segments: PathSegment[] = [];
+  for (let node = path; node !== null; node = node.prev) segments.push(node.seg);
+  segments.reverse();
+  if (segments.length === 0) return null;
+  let parent: unknown = payload;
+  for (let i = 0; i < segments.length - 1; i++) {
+    const segment = segments[i]!;
+    if ('index' in segment) {
+      if (!Array.isArray(parent)) return null;
+      parent = parent[segment.index];
+    } else {
+      if (parent === null || typeof parent !== 'object') return null;
+      parent = (parent as Record<string, unknown>)[segment.key];
+    }
   }
-  return pos + 1;
+  if (parent === null || typeof parent !== 'object' || Array.isArray(parent)) return null;
+  const last = segments[segments.length - 1]!;
+  return { parent, key: 'index' in last ? last.index : last.key };
 }
 
-function scanArray(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
-  pos = skipWhitespace(body, pos);
-  if (body[pos] === ']') return pos + 1;
-  let index = 0;
-  while (true) {
-    pos = scanValue(body, pos, [...path, { index }], paths);
-    pos = skipWhitespace(body, pos);
-    if (body[pos] === ',') { pos++; index++; continue; }
-    break;
-  }
-  return pos + 1;
+// Only the significand states an amount: `1e-400` states one and underflows, `0e-400` states
+// exactly zero and does not.
+function tokenUnderflowsToZero(token: string): boolean {
+  const significand = token.split(/[eE]/)[0] ?? token;
+  return /[1-9]/.test(significand) && Number(token) === 0;
 }
 
 function skipWhitespace(body: string, pos: number): number {
