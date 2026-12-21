@@ -124,6 +124,14 @@ type ChainNode = { oid: number; key: string; occ: number; prev: ChainNode | null
 // One underflowed token: the path it sat at plus the object-key occurrences that carried it.
 type UnderflowRecord = { path: PathNode | null; chain: ChainNode | null };
 
+// The mapper consults underflow marks for exactly these object-member keys: price-range bounds
+// (`min`/`max` in readPriceBound) and page-metadata counts (`size`/`totalElements`/`totalPages`/
+// `number` in readPageMeta). Auditing every underflowed token instead would replay each token's
+// ancestor chain and re-resolve its path, so a deeply nested ignored field carrying an underflow
+// at each level would make the post-scan pass quadratic in the response (#367). Only these keys
+// are recorded; the set must stay in step with the keys the mapper reads.
+const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', 'totalPages', 'number']);
+
 // One open container during the walk. `seen`/`key`/`occ` serve objects (per-key occurrence
 // counting); `index` serves arrays. `state` is the position within the container.
 type ScanFrame = {
@@ -190,8 +198,10 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     }
     if (char === '-' || (char >= '0' && char <= '9')) {
       const end = scanNumber(body, pos);
-      const token = body.slice(pos, end);
-      if (tokenUnderflowsToZero(token)) records.push({ path, chain });
+      if (path !== null && 'key' in path.seg && AUDITED_UNDERFLOW_KEYS.has(path.seg.key)) {
+        const token = body.slice(pos, end);
+        if (tokenUnderflowsToZero(token)) records.push({ path, chain });
+      }
       pos = end;
       valueDone();
       return;

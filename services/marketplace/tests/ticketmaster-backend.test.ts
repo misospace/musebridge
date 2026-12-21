@@ -720,5 +720,17 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     expect(page.events).toHaveLength(1);
     expect(page.events[0]).toMatchObject({ id: 'b1' });
   });
+
+  it('keeps the event valid when a deeply nested ignored field underflows at every level', async () => {
+    // The audit records only the object-member keys the mapper consults, so underflows in a deeply
+    // nested ignored field produce no records and the post-scan pass stays linear in the response
+    // (#367). An underflow at each level would otherwise make that pass quadratic.
+    const depth = 20_000;
+    const nested = '{"x":1e-400,"n":'.repeat(depth) + '0' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested},"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
 });
 
