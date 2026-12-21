@@ -97,6 +97,10 @@ function parseProviderPrice(value: unknown): number | null {
   if (typeof value !== 'string' || !DECIMAL_PRICE.test(value)) throw malformedPrice();
   const amount = Number(value);
   if (!Number.isFinite(amount)) throw malformedPrice();
+  // A decimal string that states a positive amount but converts to zero has underflowed
+  // (e.g., "0.000...0001" with enough zeros); reject it rather than publish a false zero.
+  // Literal zeros ("0", "0.0", "0.00") are legitimate and stay.
+  if (amount === 0 && !/^0(?:\.0+)?$/.test(value)) throw malformedPrice();
   return amount;
 }
 

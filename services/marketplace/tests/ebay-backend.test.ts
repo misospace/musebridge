@@ -667,7 +667,12 @@ describe('EbayShoppingBackend malformed prices (#362)', () => {
     ['a signed string', '-5.00'],
     ['a trailing-point string', '12.'],
     ['a padded string', ' 12.50 '],
-    ['a numeric value', 12.5]
+    ['a numeric value', 12.5],
+    // A decimal string that underflows to zero (positive digits beyond floating-point precision)
+    // is provider drift: eBay stated a positive amount but JavaScript converted it to 0.
+    ['an underflow decimal with 323 zeros', '0.' + '0'.repeat(323) + '1'],
+    ['an underflow decimal with 324 zeros', '0.' + '0'.repeat(324) + '1'],
+    ['an underflow decimal with 330 zeros', '0.' + '0'.repeat(330) + '9']
   ];
   const searchRow = (itemId: string, price: unknown) => ({
     itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`, price
@@ -687,7 +692,11 @@ describe('EbayShoppingBackend malformed prices (#362)', () => {
   it.each<[string, number]>([
     ['12.50', 12.5],
     ['0.00', 0],
-    ['7', 7]
+    ['7', 7],
+    // Literal zeros must stay as zero prices, not be rejected as underflow.
+    ['0', 0],
+    ['0.0', 0],
+    ['0.000', 0]
   ])('maps the provider decimal %s to the amount %s', async (value, amount) => {
     const offers = await stub(page([searchRow('v1|9301|0', { value, currency: 'USD' })])).search(searchInput, signal());
     expect(productOfferSchema.parse(offers[0]).price).toBe(amount);
