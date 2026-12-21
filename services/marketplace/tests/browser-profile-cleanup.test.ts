@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -78,15 +78,22 @@ describe('browser profile cleanup', () => {
       try {
         await waitForWriterStart(profileDir);
         let removalSawOwnerExit: boolean | undefined;
+        let removalSawOwnerAlive: boolean | undefined;
         await cleanupBrowserProfiles([{ root, profileDir }], {
           removeOnce: (target) => {
-            // Sample the owner's exit exactly at the removal boundary: a removal that started
-            // before the owner exited sees no marker, so the ordering regression fails here.
-            if (removalSawOwnerExit === undefined) removalSawOwnerExit = existsSync(ownerExitMarker);
+            // Sample the owner exactly at the removal boundary. The marker proves the exit handler
+            // ran; the /proc liveness read proves the process stopped executing (a zombie can no
+            // longer write) before the first removal pass. A removal that started while the owner
+            // still ran fails here, not only in final state.
+            if (removalSawOwnerExit === undefined) {
+              removalSawOwnerExit = existsSync(ownerExitMarker);
+              removalSawOwnerAlive = isProfileOwnerAlive(writer.pid);
+            }
             rmSync(target, { recursive: true, force: true });
           }
         });
         expect(removalSawOwnerExit).toBe(true);
+        expect(removalSawOwnerAlive).toBe(false);
         await waitForExit(writer);
         expect(writer.exitCode !== null || writer.signalCode !== null).toBe(true);
         expect(existsSync(root)).toBe(false);
@@ -201,6 +208,18 @@ function spawnProfileWriter(root: string, profileDir: string, options: WriterOpt
 function seedProfileFiles(profileDir: string): void {
   for (let index = 0; index < SEEDED_FILE_COUNT; index += 1) {
     writeFileSync(join(profileDir, `seed-${index}`), 'x');
+  }
+}
+
+/** Zombie-aware liveness read of the writer, mirroring the terminator's own /proc accounting. */
+function isProfileOwnerAlive(pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+  try {
+    // The state field starts after the last ')' of the parenthesized comm; 'Z' can no longer write.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.charAt(stat.lastIndexOf(')') + 2).trim() !== 'Z';
+  } catch {
+    return false;
   }
 }
 
