@@ -693,10 +693,13 @@ describe('EbayShoppingBackend malformed prices (#362)', () => {
     ['12.50', 12.5],
     ['0.00', 0],
     ['7', 7],
-    // Literal zeros must stay as zero prices, not be rejected as underflow.
+    // Literal zeros must stay as zero prices, not be rejected as underflow, including padded integer parts.
     ['0', 0],
     ['0.0', 0],
-    ['0.000', 0]
+    ['0.000', 0],
+    ['00.00', 0],
+    ['00', 0],
+    ['000.000', 0]
   ])('maps the provider decimal %s to the amount %s', async (value, amount) => {
     const offers = await stub(page([searchRow('v1|9301|0', { value, currency: 'USD' })])).search(searchInput, signal());
     expect(productOfferSchema.parse(offers[0]).price).toBe(amount);
