@@ -27,6 +27,17 @@ export class TicketmasterHttpError extends Error {
   }
 }
 
+export class TicketmasterResponseTooLargeError extends Error {
+  constructor() {
+    super('Ticketmaster response exceeded the maximum size');
+    this.name = 'TicketmasterResponseTooLargeError';
+  }
+}
+
+// A documented page is at most 200 events, so a legit Discovery response stays well under this
+// cap; it bounds the decode and the per-container underflow audit before either allocates.
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 export class TicketmasterClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -77,10 +88,42 @@ export class TicketmasterClient {
       headers: { Accept: 'application/json' }, signal
     });
     if (!response.ok) throw await responseError(response);
-    const body = await response.text();
+    const body = await readBoundedBody(response);
     const payload = JSON.parse(body);
     return { payload, underflowed: markUnderflowedNumbers(body, payload) };
   }
+}
+
+// Read the success body with a hard byte cap, cancelling as soon as the stream crosses it, so
+// neither JSON.parse nor the underflow audit ever sees an unbounded body (#367). The header is a
+// fast path only; the count over the chunks is what enforces the cap.
+async function readBoundedBody(response: Response): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new TicketmasterResponseTooLargeError();
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (value !== undefined) {
+        total += value.byteLength;
+        if (total > MAX_RESPONSE_BYTES) {
+          await reader.cancel();
+          throw new TicketmasterResponseTooLargeError();
+        }
+        chunks.push(value);
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  let body = '';
+  for (const chunk of chunks) body += decoder.decode(chunk, { stream: true });
+  return body + decoder.decode();
 }
 
 // A JSON number that states a nonzero amount but decodes to zero (`1e-400` -> +0) is

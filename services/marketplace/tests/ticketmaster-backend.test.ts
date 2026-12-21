@@ -665,6 +665,20 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(invalid);
   });
 
+  it('refuses a raw response over the byte cap with a typed error on search and fetch', async () => {
+    // A large-but-constructible body must be refused whole before decode or audit, never
+    // partially served and never an unbounded audit pass (#367).
+    const oversized = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":"${'x'.repeat(2 * 1024 * 1024)}"}`;
+    const tooLarge = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response exceeded the maximum allowed size.' };
+    await expect(rawBackend(oversized).search(searchInput, signal())).rejects.toMatchObject(tooLarge);
+    await expect(rawBackend(oversized).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(tooLarge);
+  });
+
+  it('serves a valid large response under the byte cap', async () => {
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"notes":"${'x'.repeat(512 * 1024)}"}]}}`;
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
   it('refuses a search whose page container underflows instead of succeeding without coverage', async () => {
     const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":1e-400}';
     await expect(rawBackend(body).search(searchInput, signal()))

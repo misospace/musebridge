@@ -1,6 +1,6 @@
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
-import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions, type TicketmasterUnderflow } from './ticketmaster.js';
+import { TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooLargeError, type TicketmasterClientOptions, type TicketmasterUnderflow } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
@@ -89,6 +89,11 @@ export class TicketmasterEventsBackend implements EventsBackend {
 
 function mapError(error: unknown): ProviderError {
   if (error instanceof ProviderError) return error;
+  // An oversized body is refused before decode, so it never becomes a partial parse or an
+  // unbounded audit pass (#367).
+  if (error instanceof TicketmasterResponseTooLargeError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response exceeded the maximum allowed size.');
+  }
   if (error instanceof TicketmasterHttpError) {
     if (error.status === 401 || error.status === 403) return new ProviderError('AUTH_EXPIRED', 'Ticketmaster authentication has expired.');
     if (error.status === 404) return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster event was not found.');

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { TicketmasterClient, TicketmasterHttpError } from '../src/ticketmaster.js';
+import { TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooLargeError } from '../src/ticketmaster.js';
 
 const options = { apiKey: 'synthetic-api-key', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // keeps step with MAX_RESPONSE_BYTES in src/ticketmaster.ts
+const padToJson = (total: number) => {
+  const shell = '{"id":"synthetic","filler":""}';
+  return `{"id":"synthetic","filler":"${'x'.repeat(total - shell.length)}"}`;
+};
 
 describe('TicketmasterClient', () => {
   it('sends the Discovery query parameters without an Authorization header and uses local-time bounds for date-only inputs', async () => {
@@ -132,6 +138,29 @@ describe('TicketmasterClient', () => {
     const url = new URL(seenUrl);
     expect(url.pathname).toBe('/discovery/v2/events/abc%2Fdef.json');
     expect(url.searchParams.get('apikey')).toBe('synthetic-api-key');
+  });
+
+  it('decodes a valid response at the byte cap', async () => {
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_BODY_BYTES), { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect(payload).toMatchObject({ id: 'synthetic' });
+  });
+
+  it('refuses a response one byte over the cap before decoding it', async () => {
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_BODY_BYTES + 1), { status: 200 }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
+  it('cancels a stream that crosses the cap when the declared length lies', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x7b)); },
+      cancel() { cancelled = true; }
+    });
+    // No content-length header, so only the count over the chunks can enforce the cap (#367).
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+    expect(cancelled).toBe(true);
   });
 
   it('exposes a 401 as a typed HTTP error', async () => {
