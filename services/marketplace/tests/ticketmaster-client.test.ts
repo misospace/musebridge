@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooDeepError, TicketmasterResponseTooLargeError } from '../src/ticketmaster.js';
+import { TicketmasterAuditBudgetError, TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooLargeError } from '../src/ticketmaster.js';
 
 const options = { apiKey: 'synthetic-api-key', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
@@ -198,7 +198,7 @@ describe('TicketmasterClient', () => {
     // budget refuses the body typed before its per-level frames can grow (#367).
     const deep = '['.repeat(100_000) + ']'.repeat(100_000);
     const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(deep, { status: 200 }) });
-    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooDeepError);
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
   });
 
   it('audits a response at the depth budget boundary', async () => {
@@ -211,6 +211,25 @@ describe('TicketmasterClient', () => {
     let cursor: unknown = payload;
     while (Array.isArray(cursor)) { depth += 1; cursor = cursor[0]; }
     expect(depth).toBe(65_536);
+  });
+
+  it('audits a response whose retained frames stay within the audit budget', async () => {
+    // One deep branch retains its own descent chain, which stays inside the retained-frame
+    // budget, so the audit still decodes it (#367).
+    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(`{"a":${branch}}`, { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect(payload).toMatchObject({ a: expect.anything() });
+  });
+
+  it('refuses a response whose retained frames exceed the audit budget', async () => {
+    // Sibling branches each stay under the depth budget but keep their own descent chain, so the
+    // retained frames need their own budget: a body under the byte cap would otherwise hold every
+    // chain until the second pass (#367).
+    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
+    const body = `{"a":${branch},"b":${branch}}`;
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
   });
 
   it('exposes a 401 as a typed HTTP error', async () => {

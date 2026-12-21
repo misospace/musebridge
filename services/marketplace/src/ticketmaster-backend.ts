@@ -1,6 +1,6 @@
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
-import { TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooDeepError, TicketmasterResponseTooLargeError, type TicketmasterClientOptions, type TicketmasterUnderflow } from './ticketmaster.js';
+import { TicketmasterAuditBudgetError, TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooLargeError, type TicketmasterClientOptions, type TicketmasterUnderflow } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
@@ -94,10 +94,10 @@ function mapError(error: unknown): ProviderError {
   if (error instanceof TicketmasterResponseTooLargeError) {
     return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response exceeded the maximum allowed size.');
   }
-  // A response nested past the audit's structural budget is refused typed, so its per-container
-  // frames and retained descent chain can never grow without bound (#367).
-  if (error instanceof TicketmasterResponseTooDeepError) {
-    return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response nested deeper than allowed.');
+  // A response whose structure outgrows the audit budget is refused typed, so its open frames and
+  // its retained descent chain can never grow without bound (#367).
+  if (error instanceof TicketmasterAuditBudgetError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response exceeded the allowed structure budget.');
   }
   if (error instanceof TicketmasterHttpError) {
     if (error.status === 401 || error.status === 403) return new ProviderError('AUTH_EXPIRED', 'Ticketmaster authentication has expired.');

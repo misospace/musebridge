@@ -702,7 +702,20 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     // body typed before per-level frames and a retained descent chain can grow, even when the
     // innermost object carries an audited underflow token (#367).
     const filler = '['.repeat(99_990) + '{"min":1e-400}' + ']'.repeat(99_990);
-    const tooDeep = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response nested deeper than allowed.' };
+    const tooDeep = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response exceeded the allowed structure budget.' };
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}]}}`;
+    await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(tooDeep);
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}`;
+    await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(tooDeep);
+  });
+
+  it('refuses sibling branches whose retained frames exceed the audit budget on search and fetch', async () => {
+    // Each branch stays under the depth budget but keeps its own descent chain, so the retained
+    // frames need their own budget: the whole body fits under the byte cap, yet the audit would
+    // otherwise hold every chain until the second pass (#367).
+    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
+    const filler = `[${branch},${branch}]`;
+    const tooDeep = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response exceeded the allowed structure budget.' };
     const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}]}}`;
     await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(tooDeep);
     const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}`;

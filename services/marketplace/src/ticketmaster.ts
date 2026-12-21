@@ -34,10 +34,10 @@ export class TicketmasterResponseTooLargeError extends Error {
   }
 }
 
-export class TicketmasterResponseTooDeepError extends Error {
+export class TicketmasterAuditBudgetError extends Error {
   constructor() {
-    super('Ticketmaster response nested deeper than the audit budget allows');
-    this.name = 'TicketmasterResponseTooDeepError';
+    super('Ticketmaster response exceeded the audit budget');
+    this.name = 'TicketmasterAuditBudgetError';
   }
 }
 
@@ -51,6 +51,12 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 // crossing this depth budget is drift the audit refuses typed, and it bounds both the stack-resident
 // frames and any retained chain (#367).
 const MAX_AUDIT_DEPTH = 65_536;
+
+// The depth budget bounds the frames that are open at one time, not the frames the audit keeps: a
+// token retains its whole descent chain, and sibling branches each under the depth budget keep
+// their own chain, so a body under the byte cap can hold many chains at once. This budget bounds
+// the retained frames, and crossing it is drift the audit refuses typed (#367).
+const MAX_AUDIT_RETAINED_FRAMES = 65_536;
 
 export class TicketmasterClient {
   private readonly baseUrl: string;
@@ -247,6 +253,10 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
       chain.push(cursor);
       cursor = cursor.parent;
     }
+    // The open-frame depth budget does not bound what the audit keeps, so the retained frames get
+    // their own budget: sibling branches each under the depth budget keep their own chain, and a
+    // body under the byte cap would otherwise hold every chain until the second pass (#367).
+    if (frames.length + chain.length > MAX_AUDIT_RETAINED_FRAMES) throw new TicketmasterAuditBudgetError();
     for (let i = chain.length - 1; i >= 0; i--) {
       const entry = chain[i]!;
       entry.retained = true;
@@ -281,7 +291,7 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         valueDone();
         return;
       }
-      if (stack.length >= MAX_AUDIT_DEPTH) throw new TicketmasterResponseTooDeepError();
+      if (stack.length >= MAX_AUDIT_DEPTH) throw new TicketmasterAuditBudgetError();
       const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
         parent,
