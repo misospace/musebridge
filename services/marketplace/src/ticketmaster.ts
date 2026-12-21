@@ -52,10 +52,11 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 // frames and any retained chain (#367).
 const MAX_AUDIT_DEPTH = 65_536;
 
-// The depth budget bounds the frames that are open at one time, not the frames the audit keeps: a
-// token retains its whole descent chain, and sibling branches each under the depth budget keep
-// their own chain, so a body under the byte cap can hold many chains at once. This budget bounds
-// the retained frames, and crossing it is drift the audit refuses typed (#367).
+// The depth budget bounds the frames that are open at one time, not the frames the audit keeps:
+// an examined token retains its whole descent chain, and a body under the byte cap can hold many
+// chains at once. Retention is scoped to the mapper's examined paths, so a documented response
+// never approaches this budget; it bounds what drifted examined content can retain, and crossing
+// it is refused typed (#367).
 const MAX_AUDIT_RETAINED_FRAMES = 65_536;
 
 export class TicketmasterClient {
@@ -95,22 +96,24 @@ export class TicketmasterClient {
     if (options.classificationName !== undefined) params.set('classificationName', options.classificationName);
     if (options.sort !== undefined) params.set('sort', options.sort);
     if (options.pageIndex !== undefined) params.set('page', String(options.pageIndex));
-    return this.apiRequest(`/discovery/v2/events.json?${params}`, signal);
+    // The backend mapper maps events until it holds `limit` of them, so it can never examine a
+    // bound in a later row; the audit scopes its bookkeeping by the same cutoff (#367).
+    return this.apiRequest(`/discovery/v2/events.json?${params}`, { kind: 'search', maxEvents: options.limit }, signal);
   }
 
   async getEvent(id: string, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
     const params = new URLSearchParams({ apikey: this.apiKey });
-    return this.apiRequest(`/discovery/v2/events/${encodeURIComponent(id)}.json?${params}`, signal);
+    return this.apiRequest(`/discovery/v2/events/${encodeURIComponent(id)}.json?${params}`, { kind: 'event' }, signal);
   }
 
-  private async apiRequest(path: string, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
+  private async apiRequest(path: string, target: AuditTarget, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       headers: { Accept: 'application/json' }, signal
     });
     if (!response.ok) throw await responseError(response);
     const body = await readBoundedBody(response);
     const payload = JSON.parse(body);
-    return { payload, underflowed: markUnderflowedNumbers(body, payload) };
+    return { payload, underflowed: markUnderflowedNumbers(body, payload, target) };
   }
 }
 
@@ -185,12 +188,47 @@ export interface TicketmasterDecodedResponse {
 // scan assigned that key, or an array element position.
 type Slot = { kind: 'object'; key: string; occ: number } | { kind: 'array'; index: number };
 
-// The mapper consults underflow marks for exactly these object-member keys: price-range bounds
-// (`min`/`max` in readPriceBound) and page-metadata counts (`size`/`totalElements`/`totalPages`/
-// `number` in readPageMeta). A token under any other key is never consulted, so recording it
-// would only add marks no reader can reach (#367). The set must stay in step with the keys the
-// mapper reads.
-const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', 'totalPages', 'number']);
+// Which response the mapper will read, so the audit knows which paths its marks can ever reach:
+// a search maps the envelope's `page` metadata and the `priceRanges` of the first `maxEvents`
+// rows; a fetch maps the payload root's own `priceRanges` (#367).
+export type AuditTarget = { kind: 'search'; maxEvents: number } | { kind: 'event' };
+
+// Where a scanned container sits relative to the mapper's examined paths. Only a `meta` or
+// `range` container can record an underflow token; the other states exist only to reach them.
+// Everything under a field the mapper never reads stays `off` and takes no part in the audit's
+// bookkeeping (#367).
+type FrameScope = 'off' | 'root' | 'meta' | 'embedded' | 'events' | 'event' | 'ranges' | 'range';
+
+// The keys the mapper consults, per examined container: page-metadata counts in readPageMeta and
+// price-range bounds in readPriceBound. These sets must stay in step with the keys the mapper reads.
+const PAGE_META_KEYS = new Set(['size', 'totalElements', 'totalPages', 'number']);
+const PRICE_BOUND_KEYS = new Set(['min', 'max']);
+
+// One step down the examined-path tree. The path names mirror the mapper's reads: `page` and
+// `_embedded` on a search envelope, `events` rows below the caller's limit, `priceRanges` on an
+// examined event or on a fetched root. A range is only examined when it carries a non-empty
+// string currency, but that is a value fact the range frame proves itself when it closes.
+function frameScope(target: AuditTarget, parent: FrameScope, slot: Slot | null): FrameScope {
+  if (slot === null) return 'root';
+  if (slot.kind === 'array') {
+    if (parent === 'events') return target.kind === 'search' && slot.index < target.maxEvents ? 'event' : 'off';
+    if (parent === 'ranges') return 'range';
+    return 'off';
+  }
+  switch (parent) {
+    case 'root':
+      if (target.kind !== 'search') return slot.key === 'priceRanges' ? 'ranges' : 'off';
+      if (slot.key === 'page') return 'meta';
+      if (slot.key === '_embedded') return 'embedded';
+      return 'off';
+    case 'embedded':
+      return slot.key === 'events' ? 'events' : 'off';
+    case 'event':
+      return slot.key === 'priceRanges' ? 'ranges' : 'off';
+    default:
+      return 'off';
+  }
+}
 
 // One container during the walk. `obj` mirrors the payload container the raw body sits in, but is
 // resolved only in the final pass, and only for frames whose whole descent chain survived
@@ -199,9 +237,12 @@ const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', '
 // null or a primitive — can never crash the walk (#367). `descentKey`/`descentOcc` record an
 // object-parent descent, `descentIndex` an array-parent one. `seen`/`curKey`/`curOcc` serve objects
 // (per-key occurrence counting); `index` serves arrays; `state` is the position within the container.
-// `seen`, `tokens`, and `survivors` stay null until the container's content needs them, and a frame
-// joins the retained `frames` list only when it carries an underflow token, so a subtree the mapper
-// never reads keeps no bookkeeping beyond the open-container stack (#367).
+// `scope` is the frame's place on the mapper's examined paths, and `currencyApplicable` is the
+// range frame's note of its latest-scanned `currency` value: a non-empty string, which is what
+// makes the mapper read the range's bounds. `seen`, `tokens`, and `survivors` stay null until the
+// container's content needs them, and a frame joins the retained `frames` list only when it closes
+// carrying a surviving examined token, so a subtree the mapper never reads — or an ignored range —
+// keeps no bookkeeping beyond the open-container stack (#367).
 type ScanFrame = {
   kind: 'object' | 'array';
   parent: ScanFrame | null;
@@ -214,6 +255,8 @@ type ScanFrame = {
   curOcc: number;
   index: number;
   state: 'key' | 'value' | 'sep';
+  scope: FrameScope;
+  currencyApplicable: boolean;
   tokens: { key: string; occ: number }[] | null;
   survivors: string[] | null;
   valid: boolean;
@@ -224,14 +267,17 @@ type ScanFrame = {
 // each only against the payload object and key that carries its surviving occurrence. Runs only
 // after JSON.parse succeeds, so the structure walked is guaranteed valid JSON and an invalid body
 // is never silently repaired. Only the significand states an amount, so `0e-400` is a genuine
-// zero and is never recorded. The walk runs on an explicit frame stack instead of the call stack,
-// and the whole audit is linear in the body: frames buffer their own underflow tokens, a frame and
-// its unretained descent chain join the retained list when its first token lands, and a second
+// zero and is never recorded. Tokens are recorded only on the containers the mapper examines —
+// the page-metadata container and the currency-carrying price ranges within the caller's limit —
+// so a bound the mapper would ignore cannot enter the audit's bookkeeping or its budgets (#367).
+// The walk runs on an explicit frame stack instead of the call stack, and the whole audit is
+// linear in the body: frames buffer their own underflow tokens, a frame and its unretained descent
+// chain join the retained list when the frame closes with a surviving examined token, and a second
 // pass over that list — in creation order, so every parent resolves before its children — marks
 // exactly the tokens whose descent chain survived duplicate-key collapse (#367). Subtrees without
-// audited tokens keep no retained bookkeeping, so a body packed with ignored containers cannot turn
-// the audit into hundreds of megabytes of retained allocation (#367).
-function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnderflow {
+// examined tokens keep no retained bookkeeping, so a body packed with ignored containers cannot
+// turn the audit into hundreds of megabytes of retained allocation (#367).
+function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTarget): TicketmasterUnderflow {
   const underflowed = new TicketmasterUnderflow();
   const frames: ScanFrame[] = [];
   const stack: ScanFrame[] = [];
@@ -243,9 +289,10 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     if (parent !== undefined) parent.state = 'sep';
   };
 
-  // Retain a frame that just took a token plus every unretained frame above it, root-first, so the
-  // retained list still holds every parent ahead of its children; the walk stops at the nearest
-  // retained ancestor because retention always brings a frame's whole unretained chain with it.
+  // Retain a frame that closed with a surviving examined token plus every unretained frame above
+  // it, root-first, so the retained list still holds every parent ahead of its children; the walk
+  // stops at the nearest retained ancestor because retention always brings a frame's whole
+  // unretained chain with it.
   const retainChain = (frame: ScanFrame): void => {
     const chain: ScanFrame[] = [];
     let cursor: ScanFrame | null = frame;
@@ -253,9 +300,9 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
       chain.push(cursor);
       cursor = cursor.parent;
     }
-    // The open-frame depth budget does not bound what the audit keeps, so the retained frames get
-    // their own budget: sibling branches each under the depth budget keep their own chain, and a
-    // body under the byte cap would otherwise hold every chain until the second pass (#367).
+    // Bookkeeping is scoped to the mapper's examined paths, so a documented response stays far
+    // under this budget; crossing it means duplicate-key or range drift the mapper would refuse
+    // anyway, and the budget bounds what such a body can retain before that refusal (#367).
     if (frames.length + chain.length > MAX_AUDIT_RETAINED_FRAMES) throw new TicketmasterAuditBudgetError();
     for (let i = chain.length - 1; i >= 0; i--) {
       const entry = chain[i]!;
@@ -267,11 +314,17 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
   const closeFrame = (): void => {
     const frame = stack.pop()!;
     pos += 1;
-    // A token states a surviving amount only when its occurrence is the key's last one.
-    if (frame.tokens !== null) {
-      frame.survivors = [];
+    // A token states a surviving amount only when its occurrence is the key's last one, and a
+    // range's bounds are only read when its surviving currency states a unit; a range the mapper
+    // skips can never consult its marks, so its tokens are dropped here (#367).
+    if (frame.tokens !== null && (frame.scope !== 'range' || frame.currencyApplicable)) {
+      const survivors: string[] = [];
       for (const token of frame.tokens) {
-        if (frame.seen?.get(token.key) === token.occ) frame.survivors.push(token.key);
+        if (frame.seen?.get(token.key) === token.occ) survivors.push(token.key);
+      }
+      if (survivors.length > 0) {
+        frame.survivors = survivors;
+        retainChain(frame);
       }
     }
     valueDone();
@@ -281,6 +334,12 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
   // payload mirror is resolved later, after the validity pass proves the descent survived.
   const scanValue = (parent: ScanFrame | null, slot: Slot | null): void => {
     const char = body[pos] ?? '';
+    // A range's currency decides whether the mapper reads its bounds, so every occurrence is
+    // classified as it is scanned and the last one governs. A raw token longer than the empty
+    // string `""` always decodes to a non-empty string, so no decoding is needed to classify.
+    if (parent !== null && parent.scope === 'range' && slot !== null && slot.kind === 'object' && slot.key === 'currency') {
+      parent.currencyApplicable = char === '"' && skipString(body, pos) - pos > 2;
+    }
     if (char === '{' || char === '[') {
       // An empty container carries no key, token, or descendant, so it never needs a frame;
       // consuming it inline keeps a body packed with empty containers out of the audit's memory.
@@ -304,6 +363,8 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         curOcc: 0,
         index: 0,
         state: char === '{' ? 'key' : 'value',
+        scope: parent === null ? 'root' : frameScope(target, parent.scope, slot),
+        currencyApplicable: false,
         tokens: null,
         survivors: null,
         valid: false,
@@ -320,13 +381,15 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     }
     if (char === '-' || (char >= '0' && char <= '9')) {
       const end = scanNumber(body, pos);
-      // Only an object member the mapper consults can carry a mark; an array element never does.
-      if (parent !== null && parent.kind === 'object' && slot !== null && slot.kind === 'object' && AUDITED_UNDERFLOW_KEYS.has(slot.key)) {
+      // Only an object member of an examined container can carry a mark; an array element and a
+      // member of any other field never does. Retention waits for the container to close, when
+      // currency and occurrence survival are both known.
+      if (parent !== null && parent.kind === 'object' && slot !== null && slot.kind === 'object'
+        && ((parent.scope === 'meta' && PAGE_META_KEYS.has(slot.key)) || (parent.scope === 'range' && PRICE_BOUND_KEYS.has(slot.key)))) {
         const token = body.slice(pos, end);
         if (tokenUnderflowsToZero(token)) {
           parent.tokens ??= [];
           parent.tokens.push({ key: slot.key, occ: slot.occ });
-          retainChain(parent);
         }
       }
       pos = end;

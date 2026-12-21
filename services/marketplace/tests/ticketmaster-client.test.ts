@@ -213,23 +213,25 @@ describe('TicketmasterClient', () => {
     expect(depth).toBe(65_536);
   });
 
-  it('audits a response whose retained frames stay within the audit budget', async () => {
-    // One deep branch retains its own descent chain, which stays inside the retained-frame
-    // budget, so the audit still decodes it (#367).
+  it('audits ignored deep sibling branches without retaining their frames', async () => {
+    // Bookkeeping is scoped to the mapper's examined paths, so an ignored field's deep branches
+    // keep no frames at all: two branches that would each retain a 40,000-frame chain under a
+    // path-blind audit stay entirely out of the retained budget here (#367).
     const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
-    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(`{"a":${branch}}`, { status: 200 }) });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(`{"a":${branch},"b":${branch}}`, { status: 200 }) });
     const { payload } = await client.getEvent('synthetic');
-    expect(payload).toMatchObject({ a: expect.anything() });
+    expect(payload).toMatchObject({ a: expect.anything(), b: expect.anything() });
   });
 
-  it('refuses a response whose retained frames exceed the audit budget', async () => {
-    // Sibling branches each stay under the depth budget but keep their own descent chain, so the
-    // retained frames need their own budget: a body under the byte cap would otherwise hold every
-    // chain until the second pass (#367).
-    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
-    const body = `{"a":${branch},"b":${branch}}`;
+  it('refuses a search whose examined underflowed ranges cross the retained-frame budget', async () => {
+    // Retention is scoped, but the budget still bounds drifted examined content: an examined
+    // event's currency-carrying underflowed ranges each retain their range frame, and a single
+    // range the mapper reads would already refuse the event (#367).
+    const ranges = ['{"currency":"USD","min":10,"max":20}', ...Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}')].join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${ranges}]}]}}`;
+    expect(body.length).toBeLessThan(MAX_BODY_BYTES);
     const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
-    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
+    await expect(client.searchEvents('synthetic', { limit: 1 })).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
   });
 
   it('exposes a 401 as a typed HTTP error', async () => {
