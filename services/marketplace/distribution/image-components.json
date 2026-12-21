@@ -2,8 +2,44 @@
   "baseImage": {
     "reference": "node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f",
     "baseOs": "Debian 12 (bookworm)",
-    "notices": "The Debian base system ships a copyright file for every installed package under /usr/share/doc/<package>/copyright. The Musebridge licence, notice and third-party notices travel with the image in /usr/share/doc/musebridge/."
+    "notices": "The Debian base system ships a copyright file for every installed package under /usr/share/doc/<package>/copyright. The Node.js runtime and the npm CLI the base image inherits are not Debian packages; the runtime records below carry their licence, notice file and version evidence. The Musebridge licence, notice and third-party notices travel with the image in /usr/share/doc/musebridge/."
   },
+  "runtime": [
+    {
+      "id": "node",
+      "title": "Node.js",
+      "version": "26.15.0",
+      "license": "MIT",
+      "installPath": "/usr/local/bin/node",
+      "sourceUrl": "https://github.com/nodejs/node",
+      "noticeFile": "/usr/local/LICENSE",
+      "versionEvidence": {
+        "file": "/usr/local/include/node/node_version.h",
+        "contains": [
+          "#define NODE_MAJOR_VERSION 26",
+          "#define NODE_MINOR_VERSION 15",
+          "#define NODE_PATCH_VERSION 0"
+        ]
+      },
+      "redistributionObligation": "The MIT licence requires the copyright notice and the permission notice to travel with the redistributed work; the base image ships the Node.js licence at /usr/local/LICENSE, and the image verification fails when that file or the recorded version evidence is missing."
+    },
+    {
+      "id": "npm",
+      "title": "npm",
+      "version": "11.21.3",
+      "license": "Artistic-2.0",
+      "installPath": "/usr/local/lib/node_modules/npm",
+      "sourceUrl": "https://github.com/npm/cli",
+      "noticeFile": "/usr/local/lib/node_modules/npm/LICENSE",
+      "versionEvidence": {
+        "file": "/usr/local/lib/node_modules/npm/package.json",
+        "contains": [
+          "\"version\": \"11.21.3\""
+        ]
+      },
+      "redistributionObligation": "The Artistic License 2.0 requires the copyright notice and the licence to travel with the redistributed work; the npm bundle ships its LICENSE file at the recorded path, and the image verification fails when that file or the recorded version evidence is missing."
+    }
+  ],
   "osPackages": [
     {
       "name": "xvfb",

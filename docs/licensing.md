@@ -12,17 +12,18 @@ The version-synchronization contribution in [PR #59](https://github.com/misospac
 
 ## What the published image ships
 
-The image `ghcr.io/misospace/marketplace-mcp` is built from `services/marketplace/Dockerfile`. It ships four kinds of component.
+The image `ghcr.io/misospace/marketplace-mcp` is built from `services/marketplace/Dockerfile`. It ships five kinds of component.
 
 1. The Musebridge service code, under AGPL-3.0-only.
 2. The npm production dependency closure, 94 packages.
 3. The Debian base system packages of the `node:26-bookworm-slim` image, plus the four packages that the Dockerfile installs for the interactive re-auth console: `xvfb`, `x11vnc`, `novnc` and `websockify`.
-4. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4. The image does not ship the FFmpeg build that Playwright downloads. The next section explains why.
+4. The Node.js runtime (26.15.0) and the npm CLI (11.21.3) that the base image installs from the official Node.js distribution. They are not Debian packages, so the Debian inventory does not record them; the `runtime` records in `image-components.json` carry their licence, notice file and version evidence.
+5. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4. The image does not ship the FFmpeg build that Playwright downloads. The next section explains why.
 
 Three inventories record the details.
 
 - `services/marketplace/distribution/npm-closure.json` lists every npm package with its version, its licence and the paths it is installed at. The file is generated from the repository lockfile.
-- `services/marketplace/distribution/image-components.json` lists the base image, the four installed Debian packages and the browser builds. For each one it records the licence, the licence markers to find in the Debian copyright file or the browser bundle, and the redistribution obligation that the licence states. It also records the components that the image must not ship.
+- `services/marketplace/distribution/image-components.json` lists the base image, the Node.js runtime and the npm CLI it inherits, the four installed Debian packages and the browser builds. For each one it records the licence, the licence markers or notice file to find in the image, and the redistribution obligation that the licence states. The runtime and browser records also carry the version evidence that the shipped binaries must report. It also records the components that the image must not ship.
 - `services/marketplace/distribution/os-packages.json` lists every Debian package the image installs, 322 of them, with its version and the absolute path of the copyright file that covers it. The file is generated from the package set of a built image root.
 
 The licences of the components that the Dockerfile installs or downloads are these.
@@ -37,6 +38,8 @@ The licences of the components that the Dockerfile installs or downloads are the
 | `chromium-headless-shell` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-headless-shell-linux64/LICENSE.headless_shell` inside the bundle |
 
 The npm packages carry the licence that the lockfile records for each one. Most of them are MIT. `playwright` and `playwright-core` are Apache-2.0.
+
+The Node.js runtime and the npm CLI are inherited from the base image rather than installed by the Dockerfile. The runtime is Node.js 26.15.0 under the MIT licence, and the base image ships its notice at `/usr/local/LICENSE`. The npm CLI is npm 11.21.3 under the Artistic License 2.0, and its bundle ships its notice at `/usr/local/lib/node_modules/npm/LICENSE`. The image verification fails when either notice file or either recorded version evidence is missing from the image, so a base-image bump fails the build until these records follow it.
 
 ### Components the image does not ship
 
@@ -55,7 +58,7 @@ The image carries these files under `/usr/share/doc/musebridge`.
 - `THIRD-PARTY-NOTICES.md` holds the generated notices for every shipped third-party component. It carries the Chromium licence text and the WidevineCdm notice in full. It also names the components that the image does not ship and the reason for each one.
 - `distribution/npm-closure.json`, `distribution/image-components.json` and `distribution/os-packages.json` are the three inventories. The notices are generated from the first two, and the built image is checked against all three.
 
-The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well.
+The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well. The Node.js runtime and the npm CLI carry their licence files at `/usr/local/LICENSE` and `/usr/local/lib/node_modules/npm/LICENSE`, inherited from the base image.
 
 ## Source for the exact running version
 
@@ -70,7 +73,7 @@ The source URLs are these, where `<repository>` is the configured source reposit
 
 The commit archive is the only exact-build source URL the offer names. It is immutable: the same URL always serves the same tree. A release-asset URL is not immutable, because a release tag can be moved and its asset replaced, so the offer never derives a URL from a tag and never promises source from a tag alone. The commit archive URL names a full revision, never the moving `main` branch. The offer promises the corresponding source only when it can name the commit archive. A deployment that configures no source repository, or one whose URL does not parse, gets an offer that states the license but names no source URL and directs the user to the operator, because an unverified URL is not a source offer. A deployment that names a repository but records no revision for its build gets the same operator fallback, because the repository alone is not the source of an exact build.
 
-The image verification fetches the commit archive URL of the built revision before any image can be published. The check fails when that URL does not answer with a gzip archive, so a published image never promises source at an address that a reader cannot download.
+The image verification fetches the commit archive URL of the built revision before any image can be published. The check reads the response in full and fails unless the gzip stream completes and decompresses into a valid tar archive, so a published image never promises source at an address that a reader cannot download.
 
 ## Checks that run on every build
 
@@ -83,7 +86,7 @@ The `docker` job builds the image locally and verifies it; nothing is pushed to 
 
 - `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
 
-The verifier runs eleven checks against the image.
+The verifier runs twelve checks against the image.
 
 1. The image ships a licence file, a notice file and the third-party notices file.
 2. The image ships the three inventories.
@@ -91,9 +94,10 @@ The verifier runs eleven checks against the image.
 4. Every Debian package from the inventory is installed at exactly the recorded version, and its copyright file carries the recorded licence markers. An apt refresh that changes a recorded version fails here until the inventory and notices follow it.
 5. Every Debian package the image installs is the package the shipped Debian inventory records, at the recorded version, no other package is installed, and every recorded copyright file is present. A package an apt refresh or a Playwright dependency pass added, a package the image dropped, a package that changed version and a notice the image does not carry each fail here.
 6. Every browser build is installed at the recorded path, the notices that the bundle ships are present, and where the inventory records version evidence the shipped binary itself carries the recorded markers, so a recorded source reference describes the binary that ships.
-7. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
-8. The source offer metadata names a revision and a source repository URL that the offer can resolve against.
-9. Every component that the inventory excludes is absent from the image, so the image never ships a bundle whose corresponding source it cannot deliver.
+7. The Node.js runtime and the npm CLI the base image inherits are installed at the recorded paths, their notice files ship, and the recorded version evidence matches the binaries that ship, so a base-image bump fails the build until the records follow it.
+8. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
+9. The source offer metadata names a revision and a source repository URL that the offer can resolve against.
+10. Every component that the inventory excludes is absent from the image, so the image never ships a bundle whose corresponding source it cannot deliver.
 
 The full installed Debian package set is compared against the shipped inventory rather than reported, so a change in what the image ships stops the build instead of passing it.
 
@@ -101,7 +105,7 @@ The image verification runs one more command inside the image. It reaches GitHub
 
 - `docker run --rm --entrypoint node marketplace:ci /app/scripts/verify-source-archive.mjs`
 
-That command fetches the commit archive URL of the built revision and fails unless the address answers with a gzip archive. A typo in the source repository, a private repository and a commit that the repository does not hold each fail here, so the source offer of a published image always names an address that a reader can download.
+That command downloads the commit archive URL of the built revision in full and fails unless the gzip stream completes and decompresses into a valid tar archive. A typo in the source repository, a private repository and a commit that the repository does not hold each fail here, so the source offer of a published image always names an address that a reader can download.
 
 On a push, no job publishes anything before it is verified, and the registry never holds a public build candidate. Publication stays off until a maintainer turns it on. The `publish` job runs only when the repository variable `PUBLISH_CONTAINER_IMAGES` is set to `true`. If the variable is not set, the job does not run, so a green push to `main` publishes nothing while the contributor-rights questions below are unresolved. The maintainer sets that variable once the gate is settled. The `release` environment can add a maintainer approval on top of it when the repository has protection rules for the environment. The job then builds the image locally once, with the release labels, runs the same container verification against that exact build, and pushes that same build under the release tags. Nothing is rebuilt between the verification and the push, so the image a package reader pulls is the image the verification ran against. The same verification also proves that the commit archive the offer names is publicly available and that the image ships none of the excluded components. The advertised URL is therefore checked without credentials before the image is pushed. A published image never promises source at an address that fails, and never redistributes a binary whose corresponding source it cannot deliver.
 
@@ -109,6 +113,7 @@ Run the same checks from the repository root.
 
 - Run `node services/marketplace/scripts/generate-npm-closure.mjs --check` and `node services/marketplace/scripts/generate-third-party-notices.mjs --check` to check the inventories.
 - Run `node services/marketplace/scripts/generate-os-package-inventory.mjs --root <image-root> --check` to check the Debian package inventory against the package set of a built image root, and run the same command without `--check` to write the inventory the image ships.
+- Run `git status --porcelain` and confirm that it prints nothing before building. The image records the revision it was built from and offers that revision's source, so building from a dirty working tree would compile uncommitted changes that the source offer does not name.
 - Run `docker build -f services/marketplace/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" -t marketplace-mcp .` to build the image.
 - Run `docker run --rm --network none --entrypoint node marketplace-mcp /app/scripts/verify-image-distribution.mjs` to verify the built image.
 - Run `docker run --rm --entrypoint node marketplace-mcp /app/scripts/verify-source-archive.mjs` to check that the source archive of the built revision is publicly available. The command needs network access to GitHub.

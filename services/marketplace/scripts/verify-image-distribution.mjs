@@ -159,6 +159,18 @@ function globMatcher(pattern) {
   return new RegExp(`^${escaped}$`);
 }
 
+// A recorded version is only honest when the files that ship carry it: the evidence marker must
+// be present in the shipped file itself, so an inventory that drifts from the binaries fails.
+function assertVersionEvidence(root, basePath, componentId, evidence) {
+  if (evidence === undefined) return;
+  const evidencePath = join(root, basePath, evidence.file ?? fail(`${componentId} has version evidence without a file`));
+  if (!existsSync(evidencePath)) fail(`${evidencePath} is missing`);
+  const content = readFileSync(evidencePath, 'latin1');
+  for (const marker of evidence.contains ?? []) {
+    if (!content.includes(marker)) fail(`${evidencePath} does not report ${JSON.stringify(marker)}`);
+  }
+}
+
 function main() {
   let root;
   try {
@@ -304,14 +316,25 @@ function main() {
       }
       // A source reference is only honest about the binary that reports it, so a recorded
       // evidence marker must be present in the shipped file itself.
-      const evidence = browser.versionEvidence;
-      if (!evidence) continue;
-      const evidencePath = join(root, browser.installPath, evidence.file ?? fail(`${browser.id} has version evidence without a file`));
-      if (!existsSync(evidencePath)) fail(`${evidencePath} is missing`);
-      const content = readFileSync(evidencePath, 'latin1');
-      for (const marker of evidence.contains ?? []) {
-        if (!content.includes(marker)) fail(`${evidencePath} does not report ${JSON.stringify(marker)}`);
-      }
+      assertVersionEvidence(root, browser.installPath, browser.id, browser.versionEvidence);
+    }
+  });
+
+  // The base image inherits the Node.js runtime and the npm CLI; they are not Debian packages,
+  // so their records live here and a base-image bump must fail until the records follow.
+  run('runtime-components', () => {
+    if (!components) fail('the image component inventory could not be read');
+    const runtime = components.runtime;
+    if (!Array.isArray(runtime) || runtime.length === 0) {
+      fail('the image component inventory records no base-image runtime components');
+    }
+    for (const entry of runtime) {
+      if (typeof entry?.id !== 'string' || entry.id === '') fail('the inventory records a runtime entry without an id');
+      if (typeof entry.installPath !== 'string' || entry.installPath === '') fail(`${entry.id} records no install path`);
+      if (typeof entry.noticeFile !== 'string' || entry.noticeFile === '') fail(`${entry.id} records no notice file`);
+      if (!existsSync(join(root, entry.installPath))) fail(`${entry.id} is not installed at ${entry.installPath}`);
+      if (!existsSync(join(root, entry.noticeFile))) fail(`${entry.id} notice file ${entry.noticeFile} is missing`);
+      assertVersionEvidence(root, '', entry.id, entry.versionEvidence);
     }
   });
 
@@ -360,6 +383,9 @@ function main() {
           fail(`the notices file does not carry the verbatim text of ${fileName}`);
         }
       }
+    }
+    for (const runtime of components.runtime ?? []) {
+      if (!headings.has(`### ${runtime.id}`)) fail(`the notices file has no ### ${runtime.id} section`);
     }
     for (const excluded of components.excludedComponents ?? []) {
       if (!headings.has(`### ${excluded.id}`)) fail(`the notices file has no ### ${excluded.id} section`);

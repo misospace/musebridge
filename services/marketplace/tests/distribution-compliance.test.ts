@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -64,8 +65,21 @@ interface ExcludedComponent {
   reason: string;
 }
 
+interface RuntimeComponent {
+  id: string;
+  title: string;
+  version: string;
+  license: string;
+  installPath: string;
+  sourceUrl: string;
+  noticeFile: string;
+  versionEvidence?: { file: string; contains: string[] };
+  redistributionObligation: string;
+}
+
 interface Components {
   baseImage: { reference: string; baseOs: string; notices: string };
+  runtime: RuntimeComponent[];
   osPackages: OsPackage[];
   browsers: Browser[];
   excludedComponents: ExcludedComponent[];
@@ -211,6 +225,22 @@ function buildSyntheticImage(root: string): void {
       const evidencePath = join(root, browser.installPath, browser.versionEvidence.file);
       mkdirSync(dirname(evidencePath), { recursive: true });
       writeFileSync(evidencePath, `${browser.versionEvidence.contains.join(' ')}\n`);
+    }
+  }
+
+  for (const runtime of components.runtime) {
+    if (runtime.versionEvidence) {
+      const evidencePath = join(root, runtime.versionEvidence.file);
+      mkdirSync(dirname(evidencePath), { recursive: true });
+      writeFileSync(evidencePath, `${runtime.versionEvidence.contains.join('\n')}\n`);
+    }
+    const noticePath = join(root, runtime.noticeFile);
+    mkdirSync(dirname(noticePath), { recursive: true });
+    writeFileSync(noticePath, `Synthetic ${runtime.title} licence.\n`);
+    const installPath = join(root, runtime.installPath);
+    if (!existsSync(installPath)) {
+      mkdirSync(dirname(installPath), { recursive: true });
+      writeFileSync(installPath, `Synthetic ${runtime.title} install.\n`);
     }
   }
 }
@@ -373,6 +403,9 @@ describe('third-party notices document', () => {
     for (const browser of components.browsers) {
       expect(headings.has(`### ${browser.id}`)).toBe(true);
     }
+    for (const runtime of components.runtime) {
+      expect(headings.has(`### ${runtime.id}`), runtime.id).toBe(true);
+    }
   });
 
   it('carries the verbatim Chromium licence text', () => {
@@ -403,6 +436,7 @@ describe('image distribution verifier', () => {
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('PASS npm-production-closure');
       expect(result.stdout).toContain('PASS os-package-licensing');
+      expect(result.stdout).toContain('PASS runtime-components');
       expect(result.stdout).toContain('PASS third-party-notices-content');
       expect(result.stdout).toContain('PASS excluded-components');
       expect(result.stdout).toContain('PASS source-offer-metadata');
@@ -503,6 +537,61 @@ describe('image distribution verifier', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL browser-install-paths');
       expect(result.stderr).toContain(browser.versionEvidence.contains[0]!);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image drops a base-image runtime notice file', () => {
+    const components = readComponents();
+    const runtime = components.runtime[0];
+    if (runtime === undefined) throw new Error('the inventory records no runtime component to test with');
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      rmSync(join(root, runtime.noticeFile));
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL runtime-components');
+      expect(result.stderr).toContain(runtime.noticeFile);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when a recorded runtime version does not match the evidence the image ships', () => {
+    const components = readComponents();
+    const withEvidence = components.runtime.filter((candidate) => candidate.versionEvidence !== undefined);
+    if (withEvidence.length === 0) throw new Error('the inventory records no runtime version evidence to test with');
+    for (const runtime of withEvidence) {
+      const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+      try {
+        buildSyntheticImage(root);
+        writeFileSync(join(root, runtime.versionEvidence!.file), 'a runtime that reports nothing\n');
+        const result = verifyImage(root);
+
+        expect(result.status, runtime.id).not.toBe(0);
+        expect(result.stderr, runtime.id).toContain('FAIL runtime-components');
+        expect(result.stderr, runtime.id).toContain(JSON.stringify(runtime.versionEvidence!.contains[0]!));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('fails when the image component inventory records no base-image runtime components', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const inventoryPath = join(root, 'usr/share/doc/musebridge/distribution/image-components.json');
+      const inventory = JSON.parse(readFileSync(inventoryPath, 'utf8')) as Record<string, unknown>;
+      delete inventory.runtime;
+      writeFileSync(inventoryPath, `${JSON.stringify(inventory, null, 2)}\n`);
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL runtime-components');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -653,15 +742,83 @@ describe('image distribution verifier', () => {
   });
 });
 
+const SYNTHETIC_ARCHIVE_FILE = Buffer.from('synthetic source content\n');
+
+function tarHeader(name: string, typeflag: string, size: number): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write('0000644\0', 100, 8, 'utf8');
+  header.write('0000000\0', 108, 8, 'utf8');
+  header.write('0000000\0', 116, 8, 'utf8');
+  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 12, 'utf8');
+  header.write('00000000000\0', 136, 12, 'utf8');
+  header.write('        ', 148, 8, 'utf8');
+  header.write(typeflag, 156, 1, 'utf8');
+  header.write('ustar\0', 257, 6, 'utf8');
+  header.write('00', 263, 2, 'utf8');
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'utf8');
+  return header;
+}
+
+// A minimal but real tar archive — one directory entry, one file entry, and the end-of-archive
+// marker — gzipped the way a commit archive arrives, so the check sees a complete extractable
+// tarball and not just a gzip prefix.
+function buildSyntheticTarGz(): Buffer {
+  const padding = Buffer.alloc((512 - (SYNTHETIC_ARCHIVE_FILE.length % 512)) % 512);
+  return gzipSync(
+    Buffer.concat([
+      tarHeader('synthetic-archive/', '5', 0),
+      tarHeader('synthetic-archive/README', '0', SYNTHETIC_ARCHIVE_FILE.length),
+      SYNTHETIC_ARCHIVE_FILE,
+      padding,
+      Buffer.alloc(1024),
+    ]),
+  );
+}
+
 describe('source archive availability', () => {
-  it('accepts an archive that answers with gzip bytes', async () => {
+  it('accepts an archive that answers with a complete gzip tar archive', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'application/x-gzip' });
+      response.end(buildSyntheticTarGz());
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).resolves.toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects an archive the repository serves only partially', async () => {
+    // A response that stops after the gzip magic proves only that something answered; the
+    // check reads the whole stream so a truncated download fails the publication gate.
     const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
     const server = await startArchiveServer((response) => {
       response.writeHead(200, { 'content-type': 'application/x-gzip' });
       response.end(Buffer.from([0x1f, 0x8b, 0x08, 0x00]));
     });
     try {
-      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).resolves.toBeUndefined();
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /did not answer with a complete gzip archive/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects a gzip archive that is not a tar archive', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'application/x-gzip' });
+      response.end(gzipSync(Buffer.from('not a tar archive')));
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /did not answer with a tar archive/,
+      );
     } finally {
       await server.close();
     }
