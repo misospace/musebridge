@@ -47,8 +47,10 @@ interface Browser {
   license: string;
   installPath: string;
   sourceUrl: string;
+  sourceRef?: string;
   bundledNotices: string[];
   licenseTextFiles: string[];
+  versionEvidence?: { file: string; contains: string[] };
   redistributionObligation: string;
 }
 
@@ -149,6 +151,9 @@ function buildSyntheticImage(root: string): void {
       const noticePath = join(root, browser.installPath, notice);
       mkdirSync(dirname(noticePath), { recursive: true });
       writeFileSync(noticePath, `Synthetic ${browser.id} notice ${notice}.\n`);
+    }
+    if (browser.versionEvidence) {
+      writeFileSync(join(root, browser.installPath, browser.versionEvidence.file), `${browser.versionEvidence.contains.join(' ')}\n`);
     }
   }
 }
@@ -368,6 +373,24 @@ describe('image distribution verifier', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL os-package-licensing');
       expect(result.stderr).toContain('0.0.0-drifted');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the shipped browser binary stops reporting the recorded version evidence', () => {
+    const components = readComponents();
+    const browser = components.browsers.find((candidate) => candidate.versionEvidence !== undefined);
+    if (browser?.versionEvidence === undefined) throw new Error('the inventory carries no version evidence to test with');
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeFileSync(join(root, browser.installPath, browser.versionEvidence.file), 'a build that reports nothing\n');
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL browser-install-paths');
+      expect(result.stderr).toContain(browser.versionEvidence.contains[0]!);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

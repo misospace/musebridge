@@ -236,6 +236,16 @@ function main() {
         const noticePath = join(root, browser.installPath, notice);
         if (!existsSync(noticePath)) fail(`${noticePath} is missing`);
       }
+      // A source reference is only honest about the binary that reports it, so a recorded
+      // evidence marker must be present in the shipped file itself.
+      const evidence = browser.versionEvidence;
+      if (!evidence) continue;
+      const evidencePath = join(root, browser.installPath, evidence.file ?? fail(`${browser.id} has version evidence without a file`));
+      if (!existsSync(evidencePath)) fail(`${evidencePath} is missing`);
+      const content = readFileSync(evidencePath, 'latin1');
+      for (const marker of evidence.contains ?? []) {
+        if (!content.includes(marker)) fail(`${evidencePath} does not report ${JSON.stringify(marker)}`);
+      }
     }
   });
 
