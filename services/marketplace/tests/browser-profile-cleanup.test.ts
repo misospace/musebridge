@@ -1,0 +1,123 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { cleanupBrowserProfiles, removeBrowserProfileTree } from './helpers/browser-profile-cleanup.js';
+
+/**
+ * A stand-in for the browser process that writes into the profile directory it owns: it recreates
+ * that directory whenever the removal took it away and writes a file into it again, the way a
+ * terminating Chromium keeps writing its last state while it dies.
+ */
+const WRITER_SCRIPT = `
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const [profileDir, lifetimeMs] = process.argv.slice(2);
+const deadline = Date.now() + Number(lifetimeMs);
+let stopping = false;
+const write = () => {
+  if (stopping) return;
+  try {
+    mkdirSync(profileDir);
+  } catch {
+    // The profile directory is still there, so there is nothing to recreate.
+  }
+  try {
+    writeFileSync(profileDir + '/live', 'x');
+  } catch {
+    // The profile directory is gone for now; the next tick recreates it.
+  }
+  if (Date.now() >= deadline) {
+    stopping = true;
+    return;
+  }
+  setImmediate(write);
+};
+write();
+`;
+
+// The removal pass reads the profile directory before it deletes it, so the writer has to land a
+// file inside that window for the race to happen. A thousand files keep the pass open for
+// milliseconds, which is long enough for the writer's next tick.
+const SEEDED_FILE_COUNT = 1_000;
+
+describe('browser profile cleanup', () => {
+  it('stops the browser process that owns the profile before the profile tree is removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    seedProfileFiles(profileDir);
+    const writer = spawnProfileWriter(root, profileDir, { ownsProfile: true, lifetimeMs: 60_000 });
+    try {
+      await waitForWriterStart(profileDir);
+      await cleanupBrowserProfiles([{ root, profileDir }]);
+      await waitForExit(writer);
+      expect(writer.signalCode ?? writer.exitCode).toBeTruthy();
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      writer.kill('SIGKILL');
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('removes a profile directory that a browser process still writes to', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    seedProfileFiles(profileDir);
+    // The writer does not own the profile, so the cleanup cannot stop it: the removal budget is
+    // the only thing that keeps the race from failing the test file.
+    const writer = spawnProfileWriter(root, profileDir, { ownsProfile: false, lifetimeMs: 200 });
+    try {
+      await waitForWriterStart(profileDir);
+      expect(() => removeBrowserProfileTree(root)).not.toThrow();
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      writer.kill('SIGKILL');
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});
+
+interface WriterOptions {
+  /** Declare the profile as the process's `--user-data-dir`, the way Chromium does. */
+  ownsProfile: boolean;
+  /** How long the writer keeps writing before it exits on its own. */
+  lifetimeMs: number;
+}
+
+function spawnProfileWriter(root: string, profileDir: string, options: WriterOptions): ChildProcess {
+  const scriptPath = join(root, 'writer.mjs');
+  writeFileSync(scriptPath, WRITER_SCRIPT);
+  const args = [scriptPath, profileDir, String(options.lifetimeMs)];
+  if (options.ownsProfile) args.push(`--user-data-dir=${profileDir}`);
+  return spawn(process.execPath, args, { stdio: 'ignore' });
+}
+
+function seedProfileFiles(profileDir: string): void {
+  for (let index = 0; index < SEEDED_FILE_COUNT; index += 1) {
+    writeFileSync(join(profileDir, `seed-${index}`), 'x');
+  }
+}
+
+async function waitForExit(child: ChildProcess, timeoutMs = 1_000): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The profile writer did not exit in time')), timeoutMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/** Wait until the writer process is running and writing into the profile directory. */
+async function waitForWriterStart(profileDir: string, timeoutMs = 5_000): Promise<void> {
+  const marker = join(profileDir, 'live');
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(marker)) {
+    if (Date.now() >= deadline) throw new Error('The profile writer did not start in time');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
