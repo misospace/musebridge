@@ -1,0 +1,98 @@
+{
+  "baseImage": {
+    "reference": "node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f",
+    "baseOs": "Debian 12 (bookworm)",
+    "notices": "The Debian base system ships a copyright file for every installed package under /usr/share/doc/<package>/copyright. The Musebridge licence, notice and third-party notices travel with the image in /usr/share/doc/musebridge/."
+  },
+  "osPackages": [
+    {
+      "name": "xvfb",
+      "debianVersion": "2:21.1.7-3+deb12u12",
+      "license": "MIT",
+      "copyrightFile": "/usr/share/doc/xvfb/copyright",
+      "copyrightMarkers": [
+        "MIT"
+      ],
+      "redistributionObligation": "The X11 licence requires the copyright notice and the permission notice to travel with the redistributed work; the Debian copyright file carries both."
+    },
+    {
+      "name": "x11vnc",
+      "debianVersion": "0.9.16-9",
+      "license": "GPL-2.0",
+      "copyrightFile": "/usr/share/doc/x11vnc/copyright",
+      "copyrightMarkers": [
+        "License: GPL-2.0"
+      ],
+      "redistributionObligation": "GPL-2.0 requires a redistribution to carry the licence text and to convey or offer the corresponding source of the covered work."
+    },
+    {
+      "name": "novnc",
+      "debianVersion": "1:1.3.0-1",
+      "license": "MPL-2.0, BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0, Zlib",
+      "copyrightFile": "/usr/share/doc/novnc/copyright",
+      "copyrightMarkers": [
+        "License: MPL-2.0"
+      ],
+      "redistributionObligation": "MPL-2.0 requires modified MPL-covered files to stay under the MPL and their source to be made available; the BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0 and Zlib files carry their own notice and attribution conditions."
+    },
+    {
+      "name": "websockify",
+      "debianVersion": "0.10.0+dfsg1-4+b1",
+      "license": "GPL-2+, LGPL-2, LGPL-3, MPL-2.0, BSD-2-clauses",
+      "copyrightFile": "/usr/share/doc/websockify/copyright",
+      "copyrightMarkers": [
+        "License: LGPL-3"
+      ],
+      "redistributionObligation": "The GPL-2+ files require the source to be conveyed or offered on redistribution, the LGPL files require the licence text to accompany the work and modified copies to stay under the LGPL, and the MPL-2.0 and BSD files carry their own notice conditions."
+    }
+  ],
+  "browsers": [
+    {
+      "id": "chromium",
+      "playwrightRevision": 1260,
+      "browserVersion": "161.0.8219.4",
+      "title": "Chrome for Testing",
+      "license": "BSD-3-Clause",
+      "installPath": "/ms-playwright/chromium-1260",
+      "sourceUrl": "https://github.com/chromium/chromium",
+      "bundledNotices": [
+        "chrome-linux64/WidevineCdm/LICENSE"
+      ],
+      "licenseTextFiles": [
+        "chromium.txt",
+        "widevine-cdm.txt"
+      ],
+      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution; the WidevineCdm module the bundle ships is separately licensed and is not open source."
+    },
+    {
+      "id": "chromium-headless-shell",
+      "playwrightRevision": 1260,
+      "browserVersion": "161.0.8219.4",
+      "title": "Chrome Headless Shell",
+      "license": "BSD-3-Clause",
+      "installPath": "/ms-playwright/chromium_headless_shell-1260",
+      "sourceUrl": "https://github.com/chromium/chromium",
+      "bundledNotices": [
+        "chrome-headless-shell-linux64/LICENSE.headless_shell"
+      ],
+      "licenseTextFiles": [
+        "chromium.txt"
+      ],
+      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution."
+    },
+    {
+      "id": "ffmpeg",
+      "playwrightRevision": 1013,
+      "browserVersion": null,
+      "title": "FFmpeg",
+      "license": "LGPL-2.1",
+      "installPath": "/ms-playwright/ffmpeg-1013",
+      "sourceUrl": "https://ffmpeg.org/",
+      "bundledNotices": [
+        "COPYING.LGPLv2.1"
+      ],
+      "licenseTextFiles": [],
+      "redistributionObligation": "LGPL-2.1 requires the licence text to accompany the redistributed work and, for a modified version, that the modified library source be conveyed; the bundle ships COPYING.LGPLv2.1."
+    }
+  ]
+}

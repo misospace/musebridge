@@ -17,12 +17,20 @@ COPY services/marketplace/package.json ./services/marketplace/package.json
 RUN npm ci --omit=dev --ignore-scripts
 
 FROM base AS runtime
+ARG SOURCE_REVISION=""
+ARG SOURCE_VERSION=""
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/misospace/musebridge"
+      org.opencontainers.image.source="https://github.com/misospace/musebridge" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
 COPY LICENSE NOTICE /usr/share/doc/musebridge/
+# The third-party notices and the inventories they are checked against travel with the image.
+COPY services/marketplace/THIRD-PARTY-NOTICES.md /usr/share/doc/musebridge/
+COPY services/marketplace/distribution /usr/share/doc/musebridge/distribution
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
+    SOURCE_REVISION=${SOURCE_REVISION} \
+    SOURCE_VERSION=${SOURCE_VERSION} \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     BROWSER_PROFILE_DIR=/home/node/.marketplace/browser-profile
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
@@ -37,8 +45,7 @@ RUN ./node_modules/.bin/playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /app/services/marketplace/dist ./dist
 COPY --chown=node:node services/marketplace/package.json ./package.json
-COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs ./scripts/marketplace-search-smoke.mjs
-COPY --chown=node:node services/marketplace/scripts/shopping-search-smoke.mjs ./scripts/shopping-search-smoke.mjs
+COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs services/marketplace/scripts/shopping-search-smoke.mjs services/marketplace/scripts/verify-image-distribution.mjs ./scripts/
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+// Verifies a built Marketplace MCP image against the committed distribution inventories.
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const serviceDir = join(scriptDir, '..');
+const repositoryLicenseTextsDir = join(serviceDir, 'distribution', 'license-texts');
+
+const workspacePackageName = 'marketplace-mcp';
+const docsDir = 'usr/share/doc/musebridge';
+const nodeModulesDir = 'app/node_modules';
+
+class CheckFailure extends Error {}
+
+function fail(detail) {
+  throw new CheckFailure(detail);
+}
+
+function parseRoot(argv) {
+  const index = argv.indexOf('--root');
+  if (index === -1) return '/';
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith('-')) fail('--root needs a directory argument');
+  return value;
+}
+
+function readText(path) {
+  if (!existsSync(path)) fail(`${path} is missing`);
+  const text = readFileSync(path, 'utf8');
+  if (text.trim() === '') fail(`${path} is empty`);
+  return text;
+}
+
+function readJson(path) {
+  if (!existsSync(path)) fail(`${path} is missing`);
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    fail(`${path} is not readable JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function isDirectory(path, entry) {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function collectInstalledPackages(root) {
+  const installed = new Set();
+  const visited = new Set();
+  const record = (packageDirectory) => {
+    const manifestPath = join(packageDirectory, 'package.json');
+    if (!existsSync(manifestPath)) return;
+    let manifest = null;
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    } catch {
+      manifest = null;
+    }
+    if (manifest && typeof manifest.name === 'string' && typeof manifest.version === 'string') {
+      if (manifest.name !== workspacePackageName) installed.add(`${manifest.name}@${manifest.version}`);
+    }
+  };
+  const scan = (nodeModulesPath) => {
+    let real;
+    try {
+      real = realpathSync(nodeModulesPath);
+    } catch {
+      return;
+    }
+    if (visited.has(real)) return;
+    visited.add(real);
+    let entries;
+    try {
+      entries = readdirSync(nodeModulesPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = join(nodeModulesPath, entry.name);
+      if (!isDirectory(child, entry)) continue;
+      if (entry.name.startsWith('@')) {
+        let scopedEntries;
+        try {
+          scopedEntries = readdirSync(child, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const scopedEntry of scopedEntries) {
+          const packageDirectory = join(child, scopedEntry.name);
+          if (!isDirectory(packageDirectory, scopedEntry)) continue;
+          record(packageDirectory);
+          scan(join(packageDirectory, 'node_modules'));
+        }
+        continue;
+      }
+      record(child);
+      scan(join(child, 'node_modules'));
+    }
+  };
+  scan(join(root, nodeModulesDir));
+  return installed;
+}
+
+function parseDpkgStatus(text) {
+  const installed = new Map();
+  for (const stanza of text.split('\n\n')) {
+    let name = null;
+    let version = null;
+    for (const line of stanza.split('\n')) {
+      if (line.startsWith('Package: ')) name = line.slice('Package: '.length).trim();
+      else if (line.startsWith('Version: ')) version = line.slice('Version: '.length).trim();
+    }
+    if (name) installed.set(name, version);
+  }
+  return installed;
+}
+
+function licenseTextFor(root, fileName) {
+  const shipped = join(root, docsDir, 'distribution', 'license-texts', fileName);
+  if (existsSync(shipped)) return readFileSync(shipped, 'utf8');
+  // An image that does not ship the licence texts is still checked against the repository copy.
+  return readFileSync(join(repositoryLicenseTextsDir, fileName), 'utf8');
+}
+
+function main() {
+  let root;
+  try {
+    root = parseRoot(process.argv.slice(2));
+  } catch (error) {
+    console.error(`FAIL root: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+
+  const failures = [];
+  const run = (name, check) => {
+    try {
+      check();
+      console.log(`PASS ${name}`);
+    } catch (error) {
+      failures.push(name);
+      console.error(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const docsPath = (relativePath) => join(root, docsDir, relativePath);
+  let closure = null;
+  let components = null;
+
+  run('license-file', () => {
+    readText(docsPath('LICENSE'));
+  });
+
+  run('notice-file', () => {
+    readText(docsPath('NOTICE'));
+  });
+
+  run('third-party-notices-file', () => {
+    readText(docsPath('THIRD-PARTY-NOTICES.md'));
+  });
+
+  run('distribution-inventories', () => {
+    closure = readJson(docsPath(join('distribution', 'npm-closure.json')));
+    components = readJson(docsPath(join('distribution', 'image-components.json')));
+  });
+
+  run('npm-production-closure', () => {
+    if (!closure) fail('the npm closure inventory could not be read');
+    const pinned = new Set();
+    for (const entry of closure.packages ?? []) {
+      if (entry.name === workspacePackageName) continue;
+      pinned.add(`${entry.name}@${entry.version}`);
+    }
+    const installed = collectInstalledPackages(root);
+    const missing = [...pinned].filter((pair) => !installed.has(pair)).sort();
+    const unexpected = [...installed].filter((pair) => !pinned.has(pair)).sort();
+    if (missing.length > 0 || unexpected.length > 0) {
+      const details = [];
+      if (missing.length > 0) details.push(`missing ${missing.join(', ')}`);
+      if (unexpected.length > 0) details.push(`unexpected ${unexpected.join(', ')}`);
+      fail(details.join('; '));
+    }
+  });
+
+  run('os-package-licensing', () => {
+    if (!components) fail('the image component inventory could not be read');
+    const statusPath = join(root, 'var/lib/dpkg/status');
+    if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
+    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
+    for (const osPackage of components.osPackages ?? []) {
+      if (!installed.has(osPackage.name)) fail(`${osPackage.name} is not installed`);
+      const copyrightPath = join(root, 'usr/share/doc', osPackage.name, 'copyright');
+      if (!existsSync(copyrightPath)) fail(`${copyrightPath} is missing`);
+      const copyrightText = readFileSync(copyrightPath, 'utf8');
+      for (const marker of osPackage.copyrightMarkers ?? []) {
+        if (!copyrightText.includes(marker)) {
+          fail(`${copyrightPath} does not carry the licence marker ${JSON.stringify(marker)}`);
+        }
+      }
+    }
+  });
+
+  run('browser-install-paths', () => {
+    if (!components) fail('the image component inventory could not be read');
+    for (const browser of components.browsers ?? []) {
+      if (!existsSync(join(root, browser.installPath))) fail(`${browser.installPath} is missing`);
+      for (const notice of browser.bundledNotices ?? []) {
+        const noticePath = join(root, browser.installPath, notice);
+        if (!existsSync(noticePath)) fail(`${noticePath} is missing`);
+      }
+    }
+  });
+
+  run('third-party-notices-content', () => {
+    if (!closure || !components) fail('the distribution inventories could not be read');
+    const notices = readText(docsPath('THIRD-PARTY-NOTICES.md'));
+    const headings = new Set(notices.split('\n').filter((line) => line.startsWith('### ')));
+    for (const entry of closure.packages ?? []) {
+      const heading = `### npm:${entry.name}@${entry.version}`;
+      if (!headings.has(heading)) fail(`the notices file has no ${heading} section`);
+    }
+    for (const osPackage of components.osPackages ?? []) {
+      if (!headings.has(`### ${osPackage.name}`)) fail(`the notices file has no ### ${osPackage.name} section`);
+    }
+    for (const browser of components.browsers ?? []) {
+      if (!headings.has(`### ${browser.id}`)) fail(`the notices file has no ### ${browser.id} section`);
+      for (const fileName of browser.licenseTextFiles ?? []) {
+        if (!notices.includes(licenseTextFor(root, fileName))) {
+          fail(`the notices file does not carry the verbatim text of ${fileName}`);
+        }
+      }
+    }
+  });
+
+  run('source-offer-metadata', () => {
+    const revision = process.env.SOURCE_REVISION ?? '';
+    if (!/^[0-9a-f]{40}$/.test(revision)) {
+      fail('SOURCE_REVISION must be 40 lowercase hexadecimal characters');
+    }
+    const version = process.env.SOURCE_VERSION ?? '';
+    if (version.trim() === '') fail('SOURCE_VERSION must be a non-empty string');
+  });
+
+  const statusPath = join(root, 'var/lib/dpkg/status');
+  if (existsSync(statusPath)) {
+    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
+    const withoutCopyright = [...installed.keys()].filter(
+      (name) => !existsSync(join(root, 'usr/share/doc', name, 'copyright')),
+    );
+    console.log(
+      `REPORT dpkg-copyright-coverage: ${withoutCopyright.length} of ${installed.size} installed packages have no copyright file`,
+    );
+  }
+
+  if (failures.length > 0) {
+    console.error(`image distribution verification failed: ${failures.length} check(s) failed`);
+    process.exit(1);
+  }
+  console.log('image distribution verification passed');
+}
+
+main();

@@ -25,6 +25,16 @@ docker run --rm -p 8080:8080 marketplace-mcp
 
 GHCR publishes `ghcr.io/misospace/marketplace-mcp` for pushes to `main` and semantic version tags matching `v*.*.*`, after the Node 26 typecheck, lint, test, and build checks pass. The existing version-tag release scheme is retained; image tags (`main`, SHA, and semantic version) remain unchanged. Future image, profile, or tag changes must be coordinated with the service owner. Renovate uses the shared org preset; automatic dependency merges remain disabled for manual review during the fixture milestone.
 
+The image carries the licence, the notice and the third-party notices under `/usr/share/doc/musebridge`, together with the two inventories that the notices are generated from. `GET /source` returns the source offer of the running build. The offer names the service version, the exact revision that the image was built from, the source URL of that revision, and the paths of the notice files. The revision comes from the `SOURCE_REVISION` build argument and the release tag comes from the `SOURCE_VERSION` build argument.
+
+Check a built image against the inventories with this command:
+
+```sh
+docker run --rm --network none --entrypoint node marketplace-mcp /app/scripts/verify-image-distribution.mjs
+```
+
+The [licensing and corresponding source](../../docs/licensing.md) document records the components that the image ships, the obligations that their licences state, and the questions that the maintainer must answer.
+
 The service has no built-in authentication. Run it only on a trusted private network and provide network-level access controls before exposing it to other networks. ToolHive can use the service's Streamable HTTP transport at port `8080` and path `/mcp`, but it is not registered with ToolHive yet.
 
 ## Tools

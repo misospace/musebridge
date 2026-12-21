@@ -40,6 +40,10 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --ignore-scripts
+      - name: Check the third-party distribution inventories
+        run: |
+          node services/marketplace/scripts/generate-npm-closure.mjs --check
+          node services/marketplace/scripts/generate-third-party-notices.mjs --check
       - name: Install Chromium
         # No --with-deps: GitHub-hosted ubuntu runners already ship the shared libraries Chromium
         # needs, and the dependency pass costs ~5 minutes downloading font packages from a slow
@@ -78,6 +82,9 @@ jobs:
           push: false
           load: true
           tags: marketplace:ci
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_VERSION=${{ github.ref_name }}
       - name: Verify packaged Marketplace search smoke script
         run: >-
           docker run --rm --network none --entrypoint node marketplace:ci
@@ -95,6 +102,8 @@ jobs:
           output=$(docker run --rm --network none -v "$PWD/services/marketplace/scripts:/smoke:ro" --entrypoint node marketplace:ci /smoke/reauth-smoke.mjs)
           printf '%s\n' "$output"
           grep -Fq 'SMOKE_RESULT {"orphans":[],"tempDirectories":[]}' <<<"$output"
+      - name: Verify the image distribution
+        run: docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs
 
   # Publishing lives here so the validation checks are not run twice on every push to main; the
   # publish job reuses the `checks` job above instead of duplicating them in a second workflow.
@@ -134,5 +143,38 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_VERSION=${{ github.ref_name }}
           provenance: true
           sbom: true
+
+  # The corresponding source of a tag build is attached to the release as its own job, so the job
+  # that pushes the image keeps read-only access to the repository contents.
+  source-archive:
+    name: Attach the corresponding source
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Attach the corresponding source to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          asset="musebridge-${GITHUB_REF_NAME}-source.tar.gz"
+          git archive --format=tar.gz --prefix="musebridge-${GITHUB_REF_NAME}/" HEAD > "$asset"
+          # The release is created by Release Please a moment after the tag lands, so the upload
+          # waits for the release instead of failing the first time it runs.
+          attempt=0
+          while ! gh release upload "$GITHUB_REF_NAME" "$asset" --clobber; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 10 ]; then
+              echo "the release $GITHUB_REF_NAME did not accept the source archive" >&2
+              exit 1
+            fi
+            sleep 15
+          done

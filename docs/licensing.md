@@ -4,6 +4,100 @@ Musebridge is distributed under [AGPL-3.0-only](../LICENSE). Commercial and priv
 
 Distributors must convey required notices and complete corresponding source under the applicable licenses. Operators of modified versions supporting remote network interaction must prominently offer the actual deployed version's corresponding source to remote users at no charge under AGPL section 13. Match source to the exact deployed revision, including modifications and required build and installation scripts. No secrets or unrelated repositories need to be published.
 
-Canonical source: https://github.com/misospace/musebridge. Verify actual published artifacts, including Chromium, OS packages, browser tooling and bundled npm dependencies, and exact-version source delivery separately.
+Canonical source: https://github.com/misospace/musebridge.
+
+This document records what the published Marketplace MCP image ships, where the notices for those components travel, how a remote user gets the source of the exact running version, and which checks run on every build. It also lists the questions that the maintainer must answer. It records facts and open questions. It does not make a legal decision for the maintainer.
 
 The version-synchronization contribution in [PR #59](https://github.com/misospace/musebridge/pull/59) was replaced before AGPL adoption. The current service reads its package metadata at runtime rather than maintaining a release-managed source constant. Historical attribution is preserved in NOTICE and Git history; this declaration does not purport to relicense historical snapshots or any third-party rights without permission.
+
+## What the published image ships
+
+The image `ghcr.io/misospace/marketplace-mcp` is built from `services/marketplace/Dockerfile`. It ships four kinds of component.
+
+1. The Musebridge service code, under AGPL-3.0-only.
+2. The npm production dependency closure, 94 packages.
+3. The Debian base system packages of the `node:26-bookworm-slim` image, plus the four packages that the Dockerfile installs for the interactive re-auth console: `xvfb`, `x11vnc`, `novnc` and `websockify`.
+4. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4, and `ffmpeg` at revision 1013.
+
+Two inventories record the details.
+
+- `services/marketplace/distribution/npm-closure.json` lists every npm package with its version, its licence and the paths it is installed at. The file is generated from the repository lockfile.
+- `services/marketplace/distribution/image-components.json` lists the base image, the four installed Debian packages and the browser builds. For each one it records the licence, the licence markers to find in the Debian copyright file or the browser bundle, and the redistribution obligation that the licence states.
+
+The licences of the components that the Dockerfile installs or downloads are these.
+
+| Component | Version | Licence | Notices |
+| --- | --- | --- | --- |
+| `xvfb` | Debian 2:21.1.7-3+deb12u12 | MIT (X11) | `/usr/share/doc/xvfb/copyright` |
+| `x11vnc` | Debian 0.9.16-9 | GPL-2.0 | `/usr/share/doc/x11vnc/copyright` |
+| `novnc` | Debian 1:1.3.0-1 | MPL-2.0, plus BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0 and Zlib files | `/usr/share/doc/novnc/copyright` |
+| `websockify` | Debian 0.10.0+dfsg1-4+b1 | GPL-2+, LGPL-2, LGPL-3, MPL-2.0, BSD-2-clauses | `/usr/share/doc/websockify/copyright` |
+| `chromium` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-linux64/WidevineCdm/LICENSE` inside the bundle |
+| `chromium-headless-shell` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-headless-shell-linux64/LICENSE.headless_shell` inside the bundle |
+| `ffmpeg` | Playwright revision 1013 | LGPL-2.1 | `COPYING.LGPLv2.1` inside the bundle |
+
+The npm packages carry the licence that the lockfile records for each one. Most of them are MIT. `playwright` and `playwright-core` are Apache-2.0.
+
+## Where the notices travel
+
+The image carries these files under `/usr/share/doc/musebridge`.
+
+- `LICENSE` is the Musebridge licence.
+- `NOTICE` is the Musebridge notice.
+- `THIRD-PARTY-NOTICES.md` holds the generated notices for every shipped third-party component. It carries the Chromium licence text and the WidevineCdm notice in full.
+- `distribution/npm-closure.json` and `distribution/image-components.json` are the two inventories. The notices are generated from them, and the built image is checked against them.
+
+The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well.
+
+## Source for the exact running version
+
+The service answers `GET /source` with a JSON document. The document names the service version, the exact revision that the image was built from, the source URLs of that revision, and the paths of the notice files. The revision comes from the `SOURCE_REVISION` build argument and the release tag comes from the `SOURCE_VERSION` build argument.
+
+The source URLs are these.
+
+- `https://github.com/misospace/musebridge/archive/<revision>.tar.gz` is the complete source tree of that exact commit, including the build and installation scripts.
+- `https://github.com/misospace/musebridge/releases/download/<tag>/musebridge-<tag>-source.tar.gz` is the same source tree as a release asset. The source-archive job attaches this file to the release.
+- `https://github.com/misospace/musebridge` is the repository. It holds the modification history that the archives do not carry.
+
+Both archive URLs name an exact revision. Neither URL points at the moving `main` branch.
+
+## Checks that run on every build
+
+The `checks` job of the CI workflow fails when the committed inventories do not match the repository lockfile. It runs these commands:
+
+- `node services/marketplace/scripts/generate-npm-closure.mjs --check`
+- `node services/marketplace/scripts/generate-third-party-notices.mjs --check`
+
+The `docker` job builds the image and then verifies the built artifact from inside it. It runs this command:
+
+- `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
+
+The verifier runs nine checks against the image.
+
+1. The image ships a licence file, a notice file and the third-party notices file.
+2. The image ships the two inventories.
+3. The installed npm closure matches the pinned closure exactly, with no missing and no unexpected package.
+4. Every installed Debian package from the inventory is present, and its copyright file carries the recorded licence markers.
+5. Every browser build is installed at the recorded path, and the notices that the bundle ships are present.
+6. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
+7. The source offer metadata names a revision and a version.
+
+The verifier also reports how many installed Debian packages have no copyright file. That count is a report, not a failure.
+
+The `publish` job passes the revision and the tag to the image build. The `source-archive` job attaches the source archive to the release.
+
+Run the same checks from the repository root.
+
+- Run `node services/marketplace/scripts/generate-npm-closure.mjs --check` and `node services/marketplace/scripts/generate-third-party-notices.mjs --check` to check the inventories.
+- Run `docker build -f services/marketplace/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg SOURCE_VERSION=local -t marketplace-mcp .` to build the image.
+- Run `docker run --rm --network none --entrypoint node marketplace-mcp /app/scripts/verify-image-distribution.mjs` to verify the built image.
+
+## Questions for the maintainer
+
+The questions below need a maintainer decision. They are tracked in [issue #370](https://github.com/misospace/musebridge/issues/370). The service assumes no answer for any of them.
+
+1. The Playwright Chromium build ships the WidevineCdm module. The notice inside that module states that the module may not be used, modified, sold or otherwise distributed without a separate licence agreement with Google. The service never uses Widevine. The maintainer must decide whether to remove the module from the image, to seek an agreement, or to keep it as it is.
+2. `x11vnc` is GPL-2.0, and parts of `websockify` are GPL-2+, LGPL-2 and LGPL-3. The image ships the unmodified Debian binaries with their copyright files. The maintainer must confirm that this satisfies the source obligation, or name the source that the image must offer.
+3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The maintainer must decide whether the image must pin the versions, or how the source offer follows a version that changed.
+4. The image offers the source at a URL. The maintainer must confirm that an offer by URL is what AGPL section 13 requires for a modified network service, or name the mechanism that the image must use.
+5. The AGPL migration pull request #272 replaced the implementation from the historical contribution #59 and kept its attribution in NOTICE and in Git history. The maintainer must confirm that the published image carries no code from that contribution, and how the history of that contribution relates to the corresponding source.

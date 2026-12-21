@@ -32,6 +32,7 @@ import {
 import { registerMarketplaceTools } from './tools.js';
 import { ReauthManager, ProcessReauthRuntime, REAUTH_LEASE_DEFAULT_MS, REAUTH_LEASE_MAX_MS, type ReauthRuntime } from './reauth.js';
 import { createReauthAdminServer, type ReauthAdminServer } from './admin.js';
+import { buildSourceOffer, SOURCE_OFFER_ROUTE } from './source-offer.js';
 
 const MAX_REQUEST_BODY_SIZE = 64 * 1024;
 const REAUTH_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -134,6 +135,16 @@ export interface ServiceOptions {
    * it is for tests/dev only.
    */
   grantConsumptionStore?: GrantConsumptionStore;
+  /**
+   * Exact revision the running build was made from, used by the AGPL source offer; the
+   * environment form is SOURCE_REVISION, read at assembly time. Not a tool input.
+   */
+  sourceRevision?: string;
+  /**
+   * Release tag the running build was made from, used by the AGPL source offer; the environment
+   * form is SOURCE_VERSION, read at assembly time. Not a tool input.
+   */
+  sourceVersion?: string;
 }
 
 export interface MarketplaceService {
@@ -283,6 +294,10 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
     throw new RangeError('backendTimeoutMs must be a positive integer below 60000');
   }
   const logger = options.logger ?? console;
+  const sourceOffer = buildSourceOffer({
+    revision: options.sourceRevision ?? process.env.SOURCE_REVISION,
+    releaseTag: options.sourceVersion ?? process.env.SOURCE_VERSION
+  });
   const browser = options.browser ?? new BrowserSessionManager({
     ...(options.browserProfileDir !== undefined ? { profileDir: options.browserProfileDir } : {}),
     logger
@@ -484,6 +499,15 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (pathname === SOURCE_OFFER_ROUTE) {
+      if (request.method !== 'GET') {
+        response.writeHead(405, { allow: 'GET', 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Method not allowed' }));
+        request.resume();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(sourceOffer));
       return;
     }
     response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Not found' }));
