@@ -96,10 +96,16 @@ export class TicketmasterClient {
 
 // Read the success body with a hard byte cap, cancelling as soon as the stream crosses it, so
 // neither JSON.parse nor the underflow audit ever sees an unbounded body (#367). The header is a
-// fast path only; the count over the chunks is what enforces the cap.
+// fast path only; the count over the chunks is what enforces the cap. Either refusal cancels the
+// stream it abandons, because a provider that stalls after sending headers must not keep the
+// connection occupied after the tool has returned, and a cancellation that fails never masks the
+// typed size error.
 async function readBoundedBody(response: Response): Promise<string> {
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new TicketmasterResponseTooLargeError();
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new TicketmasterResponseTooLargeError();
+  }
   if (response.body === null) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -111,7 +117,7 @@ async function readBoundedBody(response: Response): Promise<string> {
       if (value !== undefined) {
         total += value.byteLength;
         if (total > MAX_RESPONSE_BYTES) {
-          await reader.cancel();
+          await reader.cancel().catch(() => undefined);
           throw new TicketmasterResponseTooLargeError();
         }
         chunks.push(value);

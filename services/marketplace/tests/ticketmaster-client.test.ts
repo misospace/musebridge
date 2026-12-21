@@ -163,6 +163,36 @@ describe('TicketmasterClient', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('cancels an over-length declared body without streaming it', async () => {
+    let cancelled = false;
+    let produced = 0;
+    // Chunk counts tell the two cap paths apart: the declared-length refusal stops after the
+    // stream's first pull, while the streamed refusal needs 2 MiB of chunks to trigger (#367).
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_BODY_BYTES + 1) } }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(produced).toBeLessThan(64);
+  });
+
+  it('refuses an over-length declared body when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({ cancel() { return Promise.reject(new Error('synthetic cancel failure')); } });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_BODY_BYTES + 1) } }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
+  it('refuses a stream that crossed the cap when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x7b)); },
+      cancel() { return Promise.reject(new Error('synthetic cancel failure')); }
+    });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
   it('exposes a 401 as a typed HTTP error', async () => {
     const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response('', { status: 401 }) });
     await expect(client.searchEvents('synthetic', { limit: 1 })).rejects.toMatchObject({ name: 'TicketmasterHttpError', status: 401 });
