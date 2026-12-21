@@ -43,24 +43,31 @@ write();
 const SEEDED_FILE_COUNT = 1_000;
 
 describe('browser profile cleanup', () => {
-  it('stops the browser process that owns the profile before the profile tree is removed', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
-    const profileDir = join(root, 'profile');
-    mkdirSync(profileDir);
-    seedProfileFiles(profileDir);
-    const writer = spawnProfileWriter(root, profileDir, { ownsProfile: true, lifetimeMs: 60_000 });
-    try {
-      await waitForWriterStart(profileDir);
-      await cleanupBrowserProfiles([{ root, profileDir }]);
-      await waitForExit(writer);
-      expect(writer.signalCode ?? writer.exitCode).toBeTruthy();
-      expect(existsSync(root)).toBe(false);
-    } finally {
-      writer.kill('SIGKILL');
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  // The terminator proves ownership through /proc, so it only signals on Linux; elsewhere it
+  // returns without touching the writer and the exit wait below could never pass.
+  it.skipIf(process.platform !== 'linux')(
+    'stops the browser process that owns the profile before the profile tree is removed',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+      const profileDir = join(root, 'profile');
+      mkdirSync(profileDir);
+      seedProfileFiles(profileDir);
+      const writer = spawnProfileWriter(root, profileDir, { ownsProfile: true, lifetimeMs: 60_000 });
+      try {
+        await waitForWriterStart(profileDir);
+        await cleanupBrowserProfiles([{ root, profileDir }]);
+        await waitForExit(writer);
+        expect(writer.signalCode ?? writer.exitCode).toBeTruthy();
+        expect(existsSync(root)).toBe(false);
+      } finally {
+        writer.kill('SIGKILL');
+        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
     }
-  });
+  );
 
+  // The writer makes a concurrent write likely but does not establish one; the deterministic
+  // retry test below is what proves a non-empty first pass is retried.
   it('removes a profile directory that a browser process still writes to', async () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
     const profileDir = join(root, 'profile');
@@ -76,6 +83,37 @@ describe('browser profile cleanup', () => {
     } finally {
       writer.kill('SIGKILL');
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('retries the removal when a pass finds the profile directory non-empty again', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    writeFileSync(join(profileDir, 'live'), 'x');
+    let passes = 0;
+    try {
+      expect(() =>
+        removeBrowserProfileTree(root, {
+          retryDelayMs: 0,
+          removeOnce: (target) => {
+            passes += 1;
+            if (passes === 1) {
+              // The pass takes the tree away and the dying browser writes into it again, so the
+              // pass fails exactly the way a real concurrent removal does.
+              rmSync(target, { recursive: true, force: true });
+              mkdirSync(profileDir, { recursive: true });
+              writeFileSync(join(profileDir, 'live'), 'x');
+              throw Object.assign(new Error('Directory not empty'), { code: 'ENOTEMPTY' });
+            }
+            rmSync(target, { recursive: true, force: true });
+          }
+        })
+      ).not.toThrow();
+      expect(passes).toBe(2);
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

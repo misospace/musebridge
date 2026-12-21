@@ -13,26 +13,45 @@ const REMOVAL_MAX_RETRIES = 5;
 const REMOVAL_RETRY_DELAY_MS = 50;
 const NOT_EMPTY_ERROR_CODES = new Set(['ENOTEMPTY', 'EEXIST']);
 
+export interface ProfileTreeRemovalOptions {
+  /** One removal pass; replaceable so a test can force a first-attempt `ENOTEMPTY`. */
+  removeOnce?: (root: string) => void;
+  /** Delay between retry passes. */
+  retryDelayMs?: number;
+}
+
 /**
  * Remove a browser profile tree, tolerating a profile directory that a browser process on its
  * way out still writes to.
  *
- * `rmSync` retries `ENOTEMPTY` with a linear backoff, so the last write of a dying browser is
- * absorbed. A directory that stays non-empty after the whole budget is reported instead of
- * failing the test file: a cleanup race must never fail a test run.
+ * A pass that finds the tree non-empty is retried with a fixed delay, so the last write of a
+ * dying browser is absorbed. A directory that stays non-empty after the whole budget is reported
+ * instead of failing the test file: a cleanup race must never fail a test run.
  */
-export function removeBrowserProfileTree(root: string): void {
-  try {
-    rmSync(root, {
-      recursive: true,
-      force: true,
-      maxRetries: REMOVAL_MAX_RETRIES,
-      retryDelay: REMOVAL_RETRY_DELAY_MS
-    });
-  } catch (error) {
-    if (!isNotEmptyError(error)) throw error;
-    process.stderr.write(`[marketplace-tests] Left a browser profile tree behind: ${root} (${errorCode(error)})\n`);
+export function removeBrowserProfileTree(root: string, options: ProfileTreeRemovalOptions = {}): void {
+  const removeOnce = options.removeOnce ?? defaultRemoveOnce;
+  const retryDelayMs = options.retryDelayMs ?? REMOVAL_RETRY_DELAY_MS;
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= REMOVAL_MAX_RETRIES; attempt += 1) {
+    try {
+      removeOnce(root);
+      return;
+    } catch (error) {
+      if (!isNotEmptyError(error)) throw error;
+      lastError = error;
+      if (attempt < REMOVAL_MAX_RETRIES) sleepSync(retryDelayMs);
+    }
   }
+  process.stderr.write(`[marketplace-tests] Left a browser profile tree behind: ${root} (${errorCode(lastError)})\n`);
+}
+
+function defaultRemoveOnce(root: string): void {
+  rmSync(root, { recursive: true, force: true });
+}
+
+// Atomics.wait treats a timeout of 0 as "no timeout", so a zero delay must skip the wait.
+function sleepSync(ms: number): void {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
