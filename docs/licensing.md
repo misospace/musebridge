@@ -51,15 +51,15 @@ The Debian packages of the base image carry their own copyright file under `/usr
 
 ## Source for the exact running version
 
-The service answers `GET /source` with a JSON document. The document names the service version, the exact revision that the image was built from, the source URLs of that revision, and the paths of the notice files. The revision comes from the `SOURCE_REVISION` build argument and the release tag comes from the `SOURCE_VERSION` build argument.
+The service answers `GET /source` with a JSON document. The document names the service version, the exact revision that the image was built from, the source repository and source URLs of that revision, and the paths of the notice files. The revision comes from the `SOURCE_REVISION` build argument, the release tag comes from the `SOURCE_VERSION` build argument, and the source repository comes from the `SOURCE_REPOSITORY_URL` build argument or environment variable. A fork builds or runs with its own repository URL, so its revisions and release assets resolve against the fork rather than upstream, where fork-only commits cannot resolve.
 
-The source URLs are these.
+The source URLs are these, where `<repository>` is the configured source repository.
 
-- `https://github.com/misospace/musebridge/archive/<revision>.tar.gz` is the complete source tree of that exact commit, including the build and installation scripts.
-- `https://github.com/misospace/musebridge/releases/download/<tag>/musebridge-<tag>-source.tar.gz` is the same source tree as a release asset. The source-archive job attaches this file to the release.
-- `https://github.com/misospace/musebridge` is the repository. It holds the modification history that the archives do not carry.
+- `<repository>/archive/<revision>.tar.gz` is the complete source tree of that exact commit, including the build and installation scripts.
+- `<repository>/releases/download/<tag>/<name>-<tag>-source.tar.gz` is the same source tree as a release asset. The source-archive job attaches this file to the release.
+- `<repository>` itself is the repository. It holds the modification history that the archives do not carry.
 
-Both archive URLs name an exact revision. Neither URL points at the moving `main` branch.
+Both archive URLs name an exact revision. Neither URL points at the moving `main` branch. A deployment that configures no source repository, or one whose URL does not parse, gets an offer that states the license but names no source URL and directs the user to the operator, because an unverified URL is not a source offer.
 
 ## Checks that run on every build
 
@@ -68,7 +68,7 @@ The `checks` job of the CI workflow fails when the committed inventories do not 
 - `node services/marketplace/scripts/generate-npm-closure.mjs --check`
 - `node services/marketplace/scripts/generate-third-party-notices.mjs --check`
 
-The `docker` job builds the image and then verifies the built artifact from inside it. It runs this command:
+On a pull request the `docker` job builds the image locally; on a push to `main` or a version tag it pushes the build as a per-run candidate image and verifies the pushed artifact from inside it, so what CI tested is byte-for-byte what publishing later promotes. The verifier runs this command inside the image:
 
 - `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
 
@@ -76,15 +76,15 @@ The verifier runs nine checks against the image.
 
 1. The image ships a licence file, a notice file and the third-party notices file.
 2. The image ships the two inventories.
-3. The installed npm closure matches the pinned closure exactly, with no missing and no unexpected package.
-4. Every installed Debian package from the inventory is present, and its copyright file carries the recorded licence markers.
+3. Every path recorded in the pinned npm closure holds exactly the package and version pinned at that path, and no other package is installed. The comparison is path by path, because removing one nested duplicate copy changes what its parent resolves even when another copy of the same version survives.
+4. Every Debian package from the inventory is installed at exactly the recorded version, and its copyright file carries the recorded licence markers. An apt refresh that changes a recorded version fails here until the inventory and notices follow it.
 5. Every browser build is installed at the recorded path, and the notices that the bundle ships are present.
 6. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
-7. The source offer metadata names a revision and a version.
+7. The source offer metadata names a revision, a version and a source repository URL that the offer can resolve against.
 
-The verifier also reports how many installed Debian packages have no copyright file. That count is a report, not a failure.
+The verifier also reports, as reports rather than failures, how many installed Debian packages have no copyright file and the full installed Debian inventory with versions. The inventory report records every package an apt refresh or a Playwright dependency pass added against the verified build, even though only the inventoried packages are licensed as components.
 
-The `publish` job passes the revision and the tag to the image build. The `source-archive` job attaches the source archive to the release.
+On a push, the `docker` job passes the revision and the tag to the image build and pushes the tested candidate. The `source-archive` job attaches the source archive to the release first, because the published image advertises that asset URL and it must resolve by the time the image can run. The `publish` job then promotes the verified candidate digest to the release tags instead of rebuilding, so the image that reaches GHCR is the image that passed verification; promotion carries the provenance and SBOM attestations with it. The `publish` job targets the `release` environment: configuring required reviewers on that environment in the repository settings makes a maintainer approve every push to GHCR, which is the gate the unresolved questions below are pending on.
 
 Run the same checks from the repository root.
 
@@ -98,6 +98,6 @@ The questions below need a maintainer decision. They are tracked in [issue #370]
 
 1. The Playwright Chromium build ships the WidevineCdm module. The notice inside that module states that the module may not be used, modified, sold or otherwise distributed without a separate licence agreement with Google. The service never uses Widevine. The maintainer must decide whether to remove the module from the image, to seek an agreement, or to keep it as it is.
 2. `x11vnc` is GPL-2.0, and parts of `websockify` are GPL-2+, LGPL-2 and LGPL-3. The image ships the unmodified Debian binaries with their copyright files. The maintainer must confirm that this satisfies the source obligation, or name the source that the image must offer.
-3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The maintainer must decide whether the image must pin the versions, or how the source offer follows a version that changed.
+3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The verifier now fails when an installed version drifts from the recorded one, so a build goes red until the inventory and notices follow the new version. The maintainer must decide whether the image must pin the versions instead, and how the source offer follows a version that changed.
 4. The image offers the source at a URL. The maintainer must confirm that an offer by URL is what AGPL section 13 requires for a modified network service, or name the mechanism that the image must use.
 5. The AGPL migration pull request #272 replaced the implementation from the historical contribution #59 and kept its attribution in NOTICE and in Git history. The maintainer must confirm that the published image carries no code from that contribution, and how the history of that contribution relates to the corresponding source.

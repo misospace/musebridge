@@ -19,8 +19,10 @@ RUN npm ci --omit=dev --ignore-scripts
 FROM base AS runtime
 ARG SOURCE_REVISION=""
 ARG SOURCE_VERSION=""
+# A fork builds with its own URL so its source offer never advertises upstream, where fork commits cannot resolve.
+ARG SOURCE_REPOSITORY_URL="https://github.com/misospace/musebridge"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/misospace/musebridge" \
+      org.opencontainers.image.source="${SOURCE_REPOSITORY_URL}" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"
 COPY LICENSE NOTICE /usr/share/doc/musebridge/
 # The third-party notices and the inventories they are checked against travel with the image.
@@ -31,6 +33,7 @@ ENV NODE_ENV=production \
     PORT=8080 \
     SOURCE_REVISION=${SOURCE_REVISION} \
     SOURCE_VERSION=${SOURCE_VERSION} \
+    SOURCE_REPOSITORY_URL=${SOURCE_REPOSITORY_URL} \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     BROWSER_PROFILE_DIR=/home/node/.marketplace/browser-profile
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
