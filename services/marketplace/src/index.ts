@@ -87,7 +87,7 @@ export {
   type ParseMarketplaceInput
 } from './facebook-marketplace-parse.js';
 export { createMarketplaceService, installShutdownHandlers, listen, parseBackendKind, parseEventsBackendKind, parseMessengerEnabled, parseMessengerTransport, parseMautrixMetaRiskAck, parseShoppingBackendKind, parseThreadsBackendKind, type MarketplaceService, type ServiceOptions } from './service.js';
-export { buildSourceOffer, SOURCE_OFFER_ROUTE, type SourceOffer, type SourceOfferOptions } from './source-offer.js';
+export { buildSourceOffer, buildSourceOfferInstructions, SOURCE_OFFER_ROUTE, type SourceOffer, type SourceOfferOptions } from './source-offer.js';
 export {
   ReauthManager,
   ProcessReauthRuntime,

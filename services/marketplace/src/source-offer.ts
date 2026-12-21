@@ -59,8 +59,8 @@ const sourceOfferSchema = z.object({
  * configured (SOURCE_REPOSITORY_URL), so a fork's build offers its own source rather than an
  * upstream URL where its commits cannot resolve. A revision, tag or repository URL that does not
  * parse is reported as unknown instead of being echoed, because a malformed value must never be
- * presented as a precise source reference. With no configured repository the offer states the
- * licence but claims no source location, because an unverified URL is not an offer.
+ * presented as a precise source reference. The offer only promises the corresponding source when
+ * it can name an exact-build source URL; without one it directs the user to the operator.
  */
 export function buildSourceOffer(options: SourceOfferOptions = {}): SourceOffer {
   const version = options.version ?? SERVICE_VERSION;
@@ -74,21 +74,26 @@ export function buildSourceOffer(options: SourceOfferOptions = {}): SourceOffer 
     ? options.repositoryUrl.trim()
     : null;
   const repositoryName = repository === null ? null : repository.slice(repository.lastIndexOf('/') + 1);
+  const revisionArchiveUrl = repository === null || revision === null ? null : `${repository}/archive/${revision}.tar.gz`;
+  const releaseSourceUrl = repository === null || repositoryName === null || releaseTag === null
+    ? null
+    : `${repository}/releases/download/${releaseTag}/${repositoryName}-${releaseTag}-source.tar.gz`;
+  const statement = revisionArchiveUrl !== null || releaseSourceUrl !== null
+    ? 'This service is free software under AGPL-3.0-only. The complete corresponding source of the version running here, including its build and installation scripts, is available at no charge at the source URLs below.'
+    : repository === null
+      ? 'This service is free software under AGPL-3.0-only. This deployment has not configured the location of its source, so no source URL is offered here; ask the operator of this deployment for the complete corresponding source of the version running here, including its build and installation scripts.'
+      : 'This service is free software under AGPL-3.0-only. This deployment names its source repository, but it has not recorded the revision or the release tag this build was made from, so no exact-build source URL is offered here; ask the operator of this deployment for the complete corresponding source of the version running here, including its build and installation scripts.';
   return sourceOfferSchema.parse({
     service: 'marketplace-mcp',
     version,
     license: 'AGPL-3.0-only',
     revision,
-    statement: repository === null
-      ? 'This service is free software under AGPL-3.0-only. This deployment has not configured the location of its source, so no source URL is offered here; ask the operator of this deployment for the complete corresponding source of the version running here, including its build and installation scripts.'
-      : 'This service is free software under AGPL-3.0-only. The complete corresponding source of the version running here, including its build and installation scripts, is available at no charge at the source URLs below.',
+    statement,
     source: {
       repository,
-      revision_archive_url: repository === null || revision === null ? null : `${repository}/archive/${revision}.tar.gz`,
+      revision_archive_url: revisionArchiveUrl,
       release_tag: releaseTag,
-      release_source_url: repository === null || repositoryName === null || releaseTag === null
-        ? null
-        : `${repository}/releases/download/${releaseTag}/${repositoryName}-${releaseTag}-source.tar.gz`
+      release_source_url: releaseSourceUrl
     },
     notices: {
       license_file: '/usr/share/doc/musebridge/LICENSE',
@@ -96,4 +101,19 @@ export function buildSourceOffer(options: SourceOfferOptions = {}): SourceOffer 
       third_party_notices_file: '/usr/share/doc/musebridge/THIRD-PARTY-NOTICES.md'
     }
   });
+}
+
+/**
+ * Builds the MCP initialization instructions that advertise the source offer.
+ *
+ * A client that connects to the MCP endpoint never sees the offer route unless the server names
+ * it, so the instructions point at the route and at the exact-build source URL when the offer has
+ * one. Without an exact-build URL the instructions ask for the operator's source instead.
+ */
+export function buildSourceOfferInstructions(offer: SourceOffer): string {
+  const exactBuildUrl = offer.source.revision_archive_url ?? offer.source.release_source_url;
+  const offerRoute = `GET ${SOURCE_OFFER_ROUTE}`;
+  return exactBuildUrl !== null
+    ? `This service is free software under AGPL-3.0-only. The complete corresponding source of the version running here, including its build and installation scripts, is available at no charge at ${exactBuildUrl}. The source offer of this build, with its notice files, is at ${offerRoute} on this server.`
+    : `This service is free software under AGPL-3.0-only. This deployment offers no exact-build source URL, so ask the operator of this deployment for the complete corresponding source of the version running here, including its build and installation scripts. The source offer of this build is at ${offerRoute} on this server.`;
 }

@@ -32,7 +32,7 @@ import {
 import { registerMarketplaceTools } from './tools.js';
 import { ReauthManager, ProcessReauthRuntime, REAUTH_LEASE_DEFAULT_MS, REAUTH_LEASE_MAX_MS, type ReauthRuntime } from './reauth.js';
 import { createReauthAdminServer, type ReauthAdminServer } from './admin.js';
-import { buildSourceOffer, SOURCE_OFFER_ROUTE } from './source-offer.js';
+import { buildSourceOffer, buildSourceOfferInstructions, SOURCE_OFFER_ROUTE } from './source-offer.js';
 
 const MAX_REQUEST_BODY_SIZE = 64 * 1024;
 const REAUTH_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -525,7 +525,12 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
     // Create the connection synchronously, before any await, so the close()
     // snapshot can never miss an in-flight request while its body is still
     // being read. The unconditional 'close' cleanup below covers early exits.
-    const mcp = new Server({ name: 'marketplace', version: SERVICE_VERSION }, { capabilities: { tools: {} } });
+    const mcp = new Server(
+      { name: 'marketplace', version: SERVICE_VERSION },
+      // The initialization instructions are how a client learns that this service has a source
+      // offer; without them the offer is only reachable by a caller who already knows the route.
+      { capabilities: { tools: {} }, instructions: buildSourceOfferInstructions(sourceOffer) }
+    );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

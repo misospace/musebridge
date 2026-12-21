@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildSourceOffer, SOURCE_OFFER_ROUTE } from '../src/source-offer.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { buildSourceOffer, buildSourceOfferInstructions, SOURCE_OFFER_ROUTE } from '../src/source-offer.js';
 import { createMarketplaceService, listen, type MarketplaceService } from '../src/service.js';
 
 const revision = 'a'.repeat(40);
@@ -46,6 +48,20 @@ describe('source offer', () => {
     expect(offer.statement).not.toContain('available at no charge');
   });
 
+  it('claims no exact-build source when the build names no revision or release tag', () => {
+    const offer = buildSourceOffer({ version: '0.1.0', repositoryUrl });
+    expect(offer.source.repository).toBe(repositoryUrl);
+    expect(offer.source.revision_archive_url).toBeNull();
+    expect(offer.source.release_source_url).toBeNull();
+    expect(offer.statement).not.toContain('available at no charge');
+    expect(offer.statement).toContain('ask the operator');
+  });
+
+  it('promises the corresponding source only when it names an exact-build source URL', () => {
+    const offer = buildSourceOffer({ version: '0.1.0', revision, repositoryUrl });
+    expect(offer.statement).toContain('available at no charge');
+  });
+
   it('reports an unknown repository rather than echoing a value that is not one', () => {
     for (const candidate of [
       '',
@@ -86,6 +102,20 @@ describe('source offer', () => {
       notice_file: '/usr/share/doc/musebridge/NOTICE',
       third_party_notices_file: '/usr/share/doc/musebridge/THIRD-PARTY-NOTICES.md'
     });
+  });
+
+  it('advertises the offer route in the MCP initialization instructions', () => {
+    const offer = buildSourceOffer({ version: '0.1.0', revision, repositoryUrl });
+    const instructions = buildSourceOfferInstructions(offer);
+    expect(instructions).toContain(SOURCE_OFFER_ROUTE);
+    expect(instructions).toContain(`${repositoryUrl}/archive/${revision}.tar.gz`);
+  });
+
+  it('asks for the operator source in the instructions when no exact-build source URL exists', () => {
+    const instructions = buildSourceOfferInstructions(buildSourceOffer({ version: '0.1.0' }));
+    expect(instructions).toContain(SOURCE_OFFER_ROUTE);
+    expect(instructions).toContain('ask the operator');
+    expect(instructions).not.toContain('available at no charge');
   });
 
   it('serves the offer on its own route', () => {
@@ -163,5 +193,33 @@ describe('source offer route', () => {
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe('GET');
     await response.text();
+  });
+
+  it('advertises the source route to a client during initialization', async () => {
+    const baseUrl = await startService({
+      sourceRevision: revision,
+      sourceVersion: 'v0.1.0',
+      sourceRepositoryUrl: repositoryUrl
+    });
+    const client = new Client({ name: 'source-offer-test', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
+    try {
+      expect(client.getInstructions()).toContain(SOURCE_OFFER_ROUTE);
+      expect(client.getInstructions()).toContain(`${repositoryUrl}/archive/${revision}.tar.gz`);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('advertises the source route to a client of a build with no exact-build source URL', async () => {
+    const baseUrl = await startService({});
+    const client = new Client({ name: 'source-offer-test', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
+    try {
+      expect(client.getInstructions()).toContain(SOURCE_OFFER_ROUTE);
+      expect(client.getInstructions()).toContain('ask the operator');
+    } finally {
+      await client.close();
+    }
   });
 });
