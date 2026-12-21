@@ -95,14 +95,14 @@ Mapping notes:
 
 - `status` is derived from Ticketmaster's `dates.status.code`. Live Discovery responses yield only `on_sale`, `off_sale`, `cancelled`, `postponed`, `rescheduled`, or `unknown`; an unrecognized code maps to `unknown` rather than guessing. **`sold_out` is fixture-only** — Discovery cannot prove sold-out, so a live response must never produce it.
 - `starts_at` is taken from `dates.start.dateTime` (an ISO 8601 instant carrying an offset) when present and parseable; otherwise it is `null` (date/time TBD/TBA, or no resolvable instant). The mapper deliberately does **not** fabricate an offset by combining `localDate`/`localTime` with `dates.timezone`. The `dateTBD` / `dateTBA` / `timeTBA` flags are honored by treating their absence as "no resolvable instant": a `dateTime` is required and a missing or malformed one yields `null` rather than a guessed value. A provider `dateTime` that lacks an offset (e.g. `2025-06-01T19:30:00`) is likewise rejected as having no resolvable instant and yields `starts_at: null` — the same outcome as TBD/TBA.
-- `price_min` / `price_max` / `currency` come from `priceRanges[]` (face value; fees not guaranteed). A bound is read as a plain decimal before it is converted, and a bound that states no plain decimal refuses the event instead of publishing an amount the provider never stated.
+- `price_min` / `price_max` / `currency` come from `priceRanges[]` (face value; fees not guaranteed). A string bound is read as a plain decimal before it is converted, and a numeric bound must be a finite, nonnegative JSON number; a bound that states neither refuses the event instead of publishing an amount the provider never stated.
 - `on_sale_start` / `on_sale_end` come from `sales.public.startDateTime` / `endDateTime`.
 - `venue` / `location` come from `_embedded.venues[]` (name; city and country code).
 - `classifications` and `images` are bounded projections of `classifications[]` and `images[]`.
 
 ### Price-range bounds are validated before conversion
 
-Discovery states a price-range bound as a number, and a bound can also arrive as text. The mapper reads a bound before it converts it, because `Number()` turns almost any text into a figure: `"0x10"` becomes `16`, `"abc"` becomes `NaN`, and `" "` becomes `0`. A bound that states no plain decimal is provider drift, not a price.
+Discovery states a price-range bound as a number, and a bound can also arrive as text. The mapper reads a bound before it converts it, because `Number()` turns almost any text into a figure: `"0x10"` becomes `16`, `"abc"` becomes `NaN`, and `" "` becomes `0`. A bound that states neither a plain decimal nor a finite, nonnegative JSON number is provider drift, not a price.
 
 - A plain decimal is digits with an optional fractional part. A sign, an exponent, a grouping separator, and padding are not part of the grammar.
 - A literal zero stays zero, including the padded forms `00.00` and `0.000`.
