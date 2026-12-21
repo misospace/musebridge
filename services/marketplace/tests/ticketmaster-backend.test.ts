@@ -785,6 +785,19 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
   });
 
+  it('does not fail when a discarded duplicate array exhausts the retained-frame budget', async () => {
+    // The discarded first array carries more currency-bearing underflowed ranges than the
+    // retained-frame budget allows; the surviving array is valid, so the same guarantee that
+    // ignores a bound the mapper never reads must serve this body on both paths (#367).
+    const junk = Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}').join(',');
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(searchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    expect(fetchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
   it('keeps the surviving occurrence of a duplicated bound on the fetch path', async () => {
     const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":25,"max":50}]}';
     expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });

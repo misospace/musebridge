@@ -234,6 +234,18 @@ describe('TicketmasterClient', () => {
     await expect(client.searchEvents('synthetic', { limit: 1 })).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
   });
 
+  it('does not fail when a discarded duplicate array exhausts the retained-frame budget', async () => {
+    // The first priceRanges is overwritten, so JSON.parse keeps only the short valid one and the
+    // mapper never reads the junk array's bounds: the budget must not refuse a body whose
+    // retained-but-discarded occurrences alone cross it (#367).
+    const junk = Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}').join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(body.length).toBeLessThan(MAX_BODY_BYTES);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    const { payload } = await client.searchEvents('synthetic', { limit: 1 });
+    expect((payload as { _embedded: { events: { priceRanges: unknown[] }[] } })._embedded.events[0]!.priceRanges).toEqual([{ currency: 'USD', min: 10, max: 20 }]);
+  });
+
   it('exposes a 401 as a typed HTTP error', async () => {
     const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response('', { status: 401 }) });
     await expect(client.searchEvents('synthetic', { limit: 1 })).rejects.toMatchObject({ name: 'TicketmasterHttpError', status: 401 });

@@ -55,8 +55,10 @@ const MAX_AUDIT_DEPTH = 65_536;
 // The depth budget bounds the frames that are open at one time, not the frames the audit keeps:
 // an examined token retains its whole descent chain, and a body under the byte cap can hold many
 // chains at once. Retention is scoped to the mapper's examined paths, so a documented response
-// never approaches this budget; it bounds what drifted examined content can retain, and crossing
-// it is refused typed (#367).
+// never approaches this budget; scan-time retention (which still holds occurrences a duplicate key
+// will discard) stays bounded by those paths under the byte cap, the budget is adjudicated against
+// the surviving frames, so discarded content alone can never refuse a body, and surviving drifted
+// examined content that crosses it is refused typed (#367).
 const MAX_AUDIT_RETAINED_FRAMES = 65_536;
 
 export class TicketmasterClient {
@@ -292,7 +294,10 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
   // Retain a frame that closed with a surviving examined token plus every unretained frame above
   // it, root-first, so the retained list still holds every parent ahead of its children; the walk
   // stops at the nearest retained ancestor because retention always brings a frame's whole
-  // unretained chain with it.
+  // unretained chain with it. Retention cannot yet know which occurrences a duplicate key will
+  // discard, so it never enforces the budget here; the final pass adjudicates it against the
+  // frames that survive duplicate-key collapse, and scan-time retention stays bounded because
+  // only the mapper's examined paths retain frames at all (#367).
   const retainChain = (frame: ScanFrame): void => {
     const chain: ScanFrame[] = [];
     let cursor: ScanFrame | null = frame;
@@ -300,10 +305,6 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
       chain.push(cursor);
       cursor = cursor.parent;
     }
-    // Bookkeeping is scoped to the mapper's examined paths, so a documented response stays far
-    // under this budget; crossing it means duplicate-key or range drift the mapper would refuse
-    // anyway, and the budget bounds what such a body can retain before that refusal (#367).
-    if (frames.length + chain.length > MAX_AUDIT_RETAINED_FRAMES) throw new TicketmasterAuditBudgetError();
     for (let i = chain.length - 1; i >= 0; i--) {
       const entry = chain[i]!;
       entry.retained = true;
@@ -453,6 +454,7 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
   // the mirror from the parent's already-resolved mirror land on the container JSON.parse kept;
   // an invalid frame keeps no mirror and is never dereferenced, so a discarded subtree cannot
   // crash the resolution or receive a mark, and its surviving tokens mark nothing.
+  let surviving = 0;
   for (const frame of frames) {
     const parent = frame.parent;
     if (parent === null) {
@@ -464,6 +466,11 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
         ? (parent.obj as unknown[])[frame.descentIndex]
         : (parent.obj as Record<string, unknown>)[frame.descentKey];
     }
+    // The retained list also holds occurrences a duplicate key discarded. A bound the mapper
+    // would ignore cannot fail the result, so the retained-frame budget is adjudicated here,
+    // against surviving content only: the frames kept under a discarded priceRanges or page
+    // container count for nothing (#367).
+    if (frame.valid && ++surviving > MAX_AUDIT_RETAINED_FRAMES) throw new TicketmasterAuditBudgetError();
     if (!frame.valid || frame.survivors === null) continue;
     for (const key of frame.survivors) underflowed.mark(frame.obj as object, key);
   }
