@@ -13,6 +13,7 @@ const distributionDir = join(serviceDir, 'distribution');
 
 const closurePath = join(distributionDir, 'npm-closure.json');
 const componentsPath = join(distributionDir, 'image-components.json');
+const osPackageInventoryPath = join(distributionDir, 'os-packages.json');
 const licenseTextsDir = join(distributionDir, 'license-texts');
 const noticesPath = join(serviceDir, 'THIRD-PARTY-NOTICES.md');
 const lockfilePath = join(repositoryDir, 'package-lock.json');
@@ -60,12 +61,33 @@ interface Components {
   browsers: Browser[];
 }
 
+interface OsPackageInventoryEntry {
+  name: string;
+  version: string;
+  copyright: string;
+}
+
+interface OsPackageInventory {
+  packages: OsPackageInventoryEntry[];
+}
+
+interface SyntheticOsPackage {
+  name: string;
+  version: string;
+}
+
+const syntheticOsPackage: SyntheticOsPackage = { name: 'synthetic-library', version: '1.2.3-1' };
+
 function readClosure(): Closure {
   return JSON.parse(readFileSync(closurePath, 'utf8')) as Closure;
 }
 
 function readComponents(): Components {
   return JSON.parse(readFileSync(componentsPath, 'utf8')) as Components;
+}
+
+function readOsPackageInventory(): OsPackageInventory {
+  return JSON.parse(readFileSync(osPackageInventoryPath, 'utf8')) as OsPackageInventory;
 }
 
 function runScript(script: string, args: string[], env: NodeJS.ProcessEnv = {}) {
@@ -110,6 +132,24 @@ function writeManifest(directory: string, entry: ClosurePackage): void {
   writeFileSync(join(directory, 'package.json'), `${JSON.stringify({ name: entry.name, version: entry.version }, null, 2)}\n`);
 }
 
+function syntheticOsPackages(): SyntheticOsPackage[] {
+  const components = readComponents();
+  return [
+    ...components.osPackages.map((osPackage) => ({ name: osPackage.name, version: osPackage.debianVersion })),
+    syntheticOsPackage,
+  ];
+}
+
+function writeSyntheticStatus(root: string, packages: SyntheticOsPackage[]): void {
+  const statusPath = join(root, 'var/lib/dpkg/status');
+  mkdirSync(dirname(statusPath), { recursive: true });
+  const stanzas = packages.map(
+    (osPackage) =>
+      `Package: ${osPackage.name}\nStatus: install ok installed\nArchitecture: amd64\nVersion: ${osPackage.version}\nDescription: ${osPackage.name}\n`,
+  );
+  writeFileSync(statusPath, `${stanzas.join('\n')}\n`);
+}
+
 function buildSyntheticImage(root: string): void {
   const closure = readClosure();
   const components = readComponents();
@@ -123,6 +163,14 @@ function buildSyntheticImage(root: string): void {
   cpSync(componentsPath, join(docs, 'distribution', 'image-components.json'));
   cpSync(licenseTextsDir, join(docs, 'distribution', 'license-texts'), { recursive: true });
 
+  // The verifier reads the Debian inventory from the image, so the synthetic tree ships one.
+  const inventory = syntheticOsPackages().map((osPackage) => ({
+    name: osPackage.name,
+    version: osPackage.version,
+    copyright: `/usr/share/doc/${osPackage.name}/copyright`,
+  }));
+  writeFileSync(join(docs, 'distribution', 'os-packages.json'), `${JSON.stringify({ packages: inventory }, null, 2)}\n`);
+
   // The verifier compares installs path by path, so the synthetic tree mirrors the exact
   // lockfile paths the inventory records, including nested duplicate copies.
   for (const entry of closure.packages) {
@@ -131,19 +179,16 @@ function buildSyntheticImage(root: string): void {
     }
   }
 
-  const statusPath = join(root, 'var/lib/dpkg/status');
-  mkdirSync(dirname(statusPath), { recursive: true });
-  const stanzas = components.osPackages.map(
-    (osPackage) =>
-      `Package: ${osPackage.name}\nStatus: install ok installed\nArchitecture: amd64\nVersion: ${osPackage.debianVersion}\nDescription: ${osPackage.name}\n`,
-  );
-  writeFileSync(statusPath, `${stanzas.join('\n')}\n`);
+  writeSyntheticStatus(root, syntheticOsPackages());
 
   for (const osPackage of components.osPackages) {
     const copyrightDir = join(root, 'usr/share/doc', osPackage.name);
     mkdirSync(copyrightDir, { recursive: true });
     writeFileSync(join(copyrightDir, 'copyright'), `${osPackage.license}\n${osPackage.copyrightMarkers.join('\n')}\n`);
   }
+  const syntheticCopyrightDir = join(root, 'usr/share/doc', syntheticOsPackage.name);
+  mkdirSync(syntheticCopyrightDir, { recursive: true });
+  writeFileSync(join(syntheticCopyrightDir, 'copyright'), 'Synthetic package copyright notice.\n');
 
   for (const browser of components.browsers) {
     mkdirSync(join(root, browser.installPath), { recursive: true });
@@ -396,17 +441,16 @@ describe('image distribution verifier', () => {
     }
   });
 
-  it('reports the full installed OS inventory', () => {
+  it('compares the full installed OS inventory instead of reporting it', () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
     try {
       buildSyntheticImage(root);
       const result = verifyImage(root);
 
       expect(result.status).toBe(0);
-      const components = readComponents();
-      for (const osPackage of components.osPackages) {
-        expect(result.stdout).toContain(`${osPackage.name}@${osPackage.debianVersion}`);
-      }
+      expect(result.stdout).toContain('PASS os-package-inventory');
+      expect(result.stdout).not.toContain('REPORT installed-os-inventory');
+      expect(result.stdout).not.toContain('REPORT dpkg-copyright-coverage');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -434,6 +478,127 @@ describe('image distribution verifier', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL source-offer-metadata');
       expect(result.stderr).toContain('SOURCE_REPOSITORY_URL');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image drops an inventoried Debian package', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeSyntheticStatus(
+        root,
+        syntheticOsPackages().filter((osPackage) => osPackage.name !== syntheticOsPackage.name),
+      );
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-inventory');
+      expect(result.stderr).toContain(`${syntheticOsPackage.name}@${syntheticOsPackage.version}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image installs a Debian package the inventory does not record', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeSyntheticStatus(root, [...syntheticOsPackages(), { name: 'synthetic-unrecorded', version: '9.9.9-1' }]);
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-inventory');
+      expect(result.stderr).toContain('synthetic-unrecorded@9.9.9-1');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when an inventoried Debian package changed version', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeSyntheticStatus(
+        root,
+        syntheticOsPackages().map((osPackage) =>
+          osPackage.name === syntheticOsPackage.name ? { ...osPackage, version: '2.0.0-1' } : osPackage,
+        ),
+      );
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-inventory');
+      expect(result.stderr).toContain(`recorded ${syntheticOsPackage.version}, installed 2.0.0-1`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image drops a required copyright notice', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      rmSync(join(root, 'usr/share/doc', syntheticOsPackage.name, 'copyright'));
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-inventory');
+      expect(result.stderr).toContain(`/usr/share/doc/${syntheticOsPackage.name}/copyright`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image ships no Debian package inventory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      rmSync(join(root, 'usr/share/doc/musebridge/distribution/os-packages.json'));
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-inventory');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Debian package inventory', () => {
+  it('records every curated Debian package at the curated version', () => {
+    const inventory = readOsPackageInventory();
+    const components = readComponents();
+
+    for (const osPackage of components.osPackages) {
+      const entry = inventory.packages.find((candidate) => candidate.name === osPackage.name);
+      expect(entry, osPackage.name).toBeDefined();
+      expect(entry?.version, osPackage.name).toBe(osPackage.debianVersion);
+    }
+  });
+
+  it('records a notice path for every inventoried package', () => {
+    const inventory = readOsPackageInventory();
+
+    for (const entry of inventory.packages) {
+      expect(entry.copyright, entry.name).toMatch(/^\/usr\/share\/doc\/.+\/copyright$/);
+    }
+  });
+
+  it('refuses to record a package that ships no copyright notice', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-os-inventory-'));
+    try {
+      const statusPath = join(root, 'var/lib/dpkg/status');
+      mkdirSync(dirname(statusPath), { recursive: true });
+      writeFileSync(
+        statusPath,
+        'Package: synthetic-unnoticed\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.0\nDescription: synthetic-unnoticed\n',
+      );
+      const result = runScript('generate-os-package-inventory.mjs', ['--root', root, '--check']);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('synthetic-unnoticed ships no copyright file');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

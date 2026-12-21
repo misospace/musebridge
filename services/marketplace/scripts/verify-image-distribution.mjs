@@ -115,16 +115,33 @@ function collectInstalledPackages(root) {
   return installed;
 }
 
-function parseDpkgStatus(text) {
+// dpkg keeps removed packages in the status file, and a removed package ships no code.
+const removedPackageStates = new Set(['not-installed', 'config-files', 'half-installed']);
+
+function isInstalledPackage(status) {
+  if (status === null) return true;
+  const state = status.trim().split(/\s+/).pop();
+  return !removedPackageStates.has(state);
+}
+
+function parseInstalledPackages(text) {
   const installed = new Map();
   for (const stanza of text.split('\n\n')) {
     let name = null;
     let version = null;
+    let status = null;
     for (const line of stanza.split('\n')) {
       if (line.startsWith('Package: ')) name = line.slice('Package: '.length).trim();
       else if (line.startsWith('Version: ')) version = line.slice('Version: '.length).trim();
+      else if (line.startsWith('Status: ')) status = line.slice('Status: '.length).trim();
     }
-    if (name) installed.set(name, version);
+    if (!name || !isInstalledPackage(status)) continue;
+    if (version === null) fail(`${name} is installed without a version`);
+    const known = installed.get(name);
+    if (known !== undefined && known !== version) {
+      fail(`${name} is installed at two versions: ${known} and ${version}`);
+    }
+    installed.set(name, version);
   }
   return installed;
 }
@@ -206,7 +223,7 @@ function main() {
     if (!components) fail('the image component inventory could not be read');
     const statusPath = join(root, 'var/lib/dpkg/status');
     if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
-    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
+    const installed = parseInstalledPackages(readFileSync(statusPath, 'utf8'));
     for (const osPackage of components.osPackages ?? []) {
       const installedVersion = installed.get(osPackage.name);
       if (installedVersion === undefined) fail(`${osPackage.name} is not installed`);
@@ -226,6 +243,49 @@ function main() {
         }
       }
     }
+  });
+
+  run('os-package-inventory', () => {
+    const inventoryPath = docsPath(join('distribution', 'os-packages.json'));
+    const inventory = readJson(inventoryPath);
+    const entries = Array.isArray(inventory?.packages) ? inventory.packages : [];
+    if (entries.length === 0) fail(`${inventoryPath} records no packages`);
+    const recorded = new Map();
+    for (const entry of entries) {
+      if (typeof entry?.name !== 'string' || typeof entry?.version !== 'string' || typeof entry?.copyright !== 'string') {
+        fail(`${inventoryPath} records a malformed package entry`);
+      }
+      if (recorded.has(entry.name)) fail(`${inventoryPath} records ${entry.name} twice`);
+      recorded.set(entry.name, entry);
+    }
+    const statusPath = join(root, 'var/lib/dpkg/status');
+    if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
+    const installed = parseInstalledPackages(readFileSync(statusPath, 'utf8'));
+    const missing = [];
+    const mismatched = [];
+    const missingNotices = [];
+    for (const [name, entry] of recorded) {
+      const installedVersion = installed.get(name);
+      if (installedVersion === undefined) {
+        missing.push(`${name}@${entry.version}`);
+        continue;
+      }
+      if (installedVersion !== entry.version) {
+        mismatched.push(`${name}: recorded ${entry.version}, installed ${installedVersion}`);
+      }
+      const noticePath = join(root, entry.copyright);
+      if (!existsSync(noticePath)) missingNotices.push(entry.copyright);
+    }
+    const unexpected = [...installed.entries()]
+      .filter(([name]) => !recorded.has(name))
+      .map(([name, version]) => `${name}@${version}`)
+      .sort();
+    const details = [];
+    if (missing.length > 0) details.push(`missing ${missing.join(', ')}`);
+    if (unexpected.length > 0) details.push(`unexpected ${unexpected.join(', ')}`);
+    if (mismatched.length > 0) details.push(`installed at a different version ${mismatched.join(', ')}`);
+    if (missingNotices.length > 0) details.push(`missing copyright file ${missingNotices.join(', ')}`);
+    if (details.length > 0) fail(details.join('; '));
   });
 
   run('browser-install-paths', () => {
@@ -282,24 +342,6 @@ function main() {
       fail('SOURCE_REPOSITORY_URL must be an https://github.com/<owner>/<repo> URL so the source offer resolves');
     }
   });
-
-  const statusPath = join(root, 'var/lib/dpkg/status');
-  if (existsSync(statusPath)) {
-    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
-    const withoutCopyright = [...installed.keys()].filter(
-      (name) => !existsSync(join(root, 'usr/share/doc', name, 'copyright')),
-    );
-    console.log(
-      `REPORT dpkg-copyright-coverage: ${withoutCopyright.length} of ${installed.size} installed packages have no copyright file`,
-    );
-    // The full installed inventory travels in the build output, so any package an apt refresh or
-    // a Playwright dependency pass adds is recorded against the published build even though only
-    // the inventoried packages are licensed as components.
-    const inventory = [...installed.entries()]
-      .map(([name, version]) => `${name}@${version}`)
-      .sort();
-    console.log(`REPORT installed-os-inventory: ${inventory.join(' ')}`);
-  }
 
   if (failures.length > 0) {
     console.error(`image distribution verification failed: ${failures.length} check(s) failed`);
