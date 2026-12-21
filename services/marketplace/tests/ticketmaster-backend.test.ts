@@ -679,6 +679,24 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
   });
 
+  it('audits a response whose ignored field is packed with empty containers', async () => {
+    // 690,000 empty arrays fit under the byte cap and carry no audited token: the audit skips
+    // them without retaining bookkeeping, so a container-packed body cannot turn into hundreds of
+    // megabytes of transient allocation, and the event still maps (#367).
+    const filler = '[' + '[],'.repeat(689_999) + '[]]';
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
+    expect(body.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('still refuses an underflowed bound in a response packed with empty containers', async () => {
+    // Skipping irrelevant containers must not skip the tokens that matter: the same packed body
+    // with an underflowed examined bound still marks and refuses (#367).
+    const filler = '[' + '[],'.repeat(689_999) + '[]]';
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":20}],"filler":${filler}}]}}`;
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
   it('refuses a search whose page container underflows instead of succeeding without coverage', async () => {
     const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":1e-400}';
     await expect(rawBackend(body).search(searchInput, signal()))

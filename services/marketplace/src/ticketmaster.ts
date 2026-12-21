@@ -179,6 +179,9 @@ const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', '
 // null or a primitive — can never crash the walk (#367). `descentKey`/`descentOcc` record an
 // object-parent descent, `descentIndex` an array-parent one. `seen`/`curKey`/`curOcc` serve objects
 // (per-key occurrence counting); `index` serves arrays; `state` is the position within the container.
+// `seen`, `tokens`, and `survivors` stay null until the container's content needs them, and a frame
+// joins the retained `frames` list only when it carries an underflow token, so a subtree the mapper
+// never reads keeps no bookkeeping beyond the open-container stack (#367).
 type ScanFrame = {
   kind: 'object' | 'array';
   parent: ScanFrame | null;
@@ -186,14 +189,15 @@ type ScanFrame = {
   descentKey: string;
   descentOcc: number;
   descentIndex: number;
-  seen: Map<string, number>;
+  seen: Map<string, number> | null;
   curKey: string;
   curOcc: number;
   index: number;
   state: 'key' | 'value' | 'sep';
-  tokens: { key: string; occ: number }[];
-  survivors: string[];
+  tokens: { key: string; occ: number }[] | null;
+  survivors: string[] | null;
   valid: boolean;
+  retained: boolean;
 };
 
 // Scan the raw body for number tokens that state a nonzero amount but decode to zero, and record
@@ -201,9 +205,12 @@ type ScanFrame = {
 // after JSON.parse succeeds, so the structure walked is guaranteed valid JSON and an invalid body
 // is never silently repaired. Only the significand states an amount, so `0e-400` is a genuine
 // zero and is never recorded. The walk runs on an explicit frame stack instead of the call stack,
-// and the whole audit is linear in the body: frames buffer their own underflow tokens, and a
-// second pass over the frames — in creation order, so every parent resolves before its children —
-// marks exactly the tokens whose descent chain survived duplicate-key collapse (#367).
+// and the whole audit is linear in the body: frames buffer their own underflow tokens, a frame and
+// its unretained descent chain join the retained list when its first token lands, and a second
+// pass over that list — in creation order, so every parent resolves before its children — marks
+// exactly the tokens whose descent chain survived duplicate-key collapse (#367). Subtrees without
+// audited tokens keep no retained bookkeeping, so a body packed with ignored containers cannot turn
+// the audit into hundreds of megabytes of retained allocation (#367).
 function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnderflow {
   const underflowed = new TicketmasterUnderflow();
   const frames: ScanFrame[] = [];
@@ -216,13 +223,31 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     if (parent !== undefined) parent.state = 'sep';
   };
 
+  // Retain a frame that just took a token plus every unretained frame above it, root-first, so the
+  // retained list still holds every parent ahead of its children; the walk stops at the nearest
+  // retained ancestor because retention always brings a frame's whole unretained chain with it.
+  const retainChain = (frame: ScanFrame): void => {
+    const chain: ScanFrame[] = [];
+    let cursor: ScanFrame | null = frame;
+    while (cursor !== null && !cursor.retained) {
+      chain.push(cursor);
+      cursor = cursor.parent;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const entry = chain[i]!;
+      entry.retained = true;
+      frames.push(entry);
+    }
+  };
+
   const closeFrame = (): void => {
     const frame = stack.pop()!;
     pos += 1;
     // A token states a surviving amount only when its occurrence is the key's last one.
-    if (frame.kind === 'object') {
+    if (frame.tokens !== null) {
+      frame.survivors = [];
       for (const token of frame.tokens) {
-        if (frame.seen.get(token.key) === token.occ) frame.survivors.push(token.key);
+        if (frame.seen?.get(token.key) === token.occ) frame.survivors.push(token.key);
       }
     }
     valueDone();
@@ -233,6 +258,15 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
   const scanValue = (parent: ScanFrame | null, slot: Slot | null): void => {
     const char = body[pos] ?? '';
     if (char === '{' || char === '[') {
+      // An empty container carries no key, token, or descendant, so it never needs a frame;
+      // consuming it inline keeps a body packed with empty containers out of the audit's memory.
+      const closer = char === '{' ? '}' : ']';
+      const next = skipWhitespace(body, pos + 1);
+      if (body[next] === closer) {
+        pos = next + 1;
+        valueDone();
+        return;
+      }
       const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
         parent,
@@ -240,16 +274,16 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         descentKey: slot !== null && slot.kind === 'object' ? slot.key : '',
         descentOcc: slot !== null && slot.kind === 'object' ? slot.occ : 0,
         descentIndex: slot !== null && slot.kind === 'array' ? slot.index : -1,
-        seen: new Map(),
+        seen: null,
         curKey: '',
         curOcc: 0,
         index: 0,
         state: char === '{' ? 'key' : 'value',
-        tokens: [],
-        survivors: [],
-        valid: false
+        tokens: null,
+        survivors: null,
+        valid: false,
+        retained: false
       };
-      frames.push(frame);
       stack.push(frame);
       pos += 1;
       return;
@@ -264,7 +298,11 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
       // Only an object member the mapper consults can carry a mark; an array element never does.
       if (parent !== null && parent.kind === 'object' && slot !== null && slot.kind === 'object' && AUDITED_UNDERFLOW_KEYS.has(slot.key)) {
         const token = body.slice(pos, end);
-        if (tokenUnderflowsToZero(token)) parent.tokens.push({ key: slot.key, occ: slot.occ });
+        if (tokenUnderflowsToZero(token)) {
+          parent.tokens ??= [];
+          parent.tokens.push({ key: slot.key, occ: slot.occ });
+          retainChain(parent);
+        }
       }
       pos = end;
       valueDone();
@@ -292,8 +330,9 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         if (char === '"') {
           const key = readStringValue(body, pos);
           pos = key.end;
-          const occ = (frame.seen.get(key.value) ?? 0) + 1;
-          frame.seen.set(key.value, occ);
+          const seen = frame.seen ?? (frame.seen = new Map());
+          const occ = (seen.get(key.value) ?? 0) + 1;
+          seen.set(key.value, occ);
           frame.curKey = key.value;
           frame.curOcc = occ;
           pos = skipWhitespace(body, pos);
@@ -331,13 +370,13 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     if (parent === null) {
       frame.valid = true;
       frame.obj = payload;
-    } else if (parent.valid && (parent.kind === 'array' || parent.seen.get(frame.descentKey) === frame.descentOcc)) {
+    } else if (parent.valid && (parent.kind === 'array' || parent.seen?.get(frame.descentKey) === frame.descentOcc)) {
       frame.valid = true;
       frame.obj = parent.kind === 'array'
         ? (parent.obj as unknown[])[frame.descentIndex]
         : (parent.obj as Record<string, unknown>)[frame.descentKey];
     }
-    if (!frame.valid) continue;
+    if (!frame.valid || frame.survivors === null) continue;
     for (const key of frame.survivors) underflowed.mark(frame.obj as object, key);
   }
   return underflowed;
