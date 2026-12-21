@@ -34,9 +34,23 @@ export class TicketmasterResponseTooLargeError extends Error {
   }
 }
 
+export class TicketmasterResponseTooDeepError extends Error {
+  constructor() {
+    super('Ticketmaster response nested deeper than the audit budget allows');
+    this.name = 'TicketmasterResponseTooDeepError';
+  }
+}
+
 // A documented page is at most 200 events, so a legit Discovery response stays well under this
 // cap; it bounds the decode and the per-container underflow audit before either allocates.
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+// Every open non-empty container keeps a scan frame until it closes, and a token retains its whole
+// descent chain, so the byte cap alone still admits a ~1,000,000-level ignored field (2 bytes per
+// level) whose frames would stall the process. A documented response nests a handful of levels;
+// crossing this depth budget is drift the audit refuses typed, and it bounds both the stack-resident
+// frames and any retained chain (#367).
+const MAX_AUDIT_DEPTH = 65_536;
 
 export class TicketmasterClient {
   private readonly baseUrl: string;
@@ -267,6 +281,7 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         valueDone();
         return;
       }
+      if (stack.length >= MAX_AUDIT_DEPTH) throw new TicketmasterResponseTooDeepError();
       const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
         parent,

@@ -697,6 +697,18 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
   });
 
+  it('refuses a deeply nested ignored field past the audit depth budget on search and fetch', async () => {
+    // 100,000 nesting levels fit under the byte cap at 2 bytes per level; the audit refuses the
+    // body typed before per-level frames and a retained descent chain can grow, even when the
+    // innermost object carries an audited underflow token (#367).
+    const filler = '['.repeat(99_990) + '{"min":1e-400}' + ']'.repeat(99_990);
+    const tooDeep = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response nested deeper than allowed.' };
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}]}}`;
+    await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(tooDeep);
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}`;
+    await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(tooDeep);
+  });
+
   it('refuses a search whose page container underflows instead of succeeding without coverage', async () => {
     const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":1e-400}';
     await expect(rawBackend(body).search(searchInput, signal()))
