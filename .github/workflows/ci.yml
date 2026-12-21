@@ -69,12 +69,60 @@ jobs:
   docker:
     name: Build container
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      verified-digest: ${{ steps.build-candidate.outputs.digest }}
+    env:
+      CANDIDATE_IMAGE: ghcr.io/misospace/marketplace-mcp:ci-${{ github.run_id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate image metadata
+        if: github.event_name == 'push'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/misospace/marketplace-mcp
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+      # On push to main or a version tag the image under test is pushed as a per-run candidate,
+      # so the publish job can promote exactly this digest: a second build would resolve the
+      # unpinned apt packages again and could publish an image that was never tested.
+      - name: Build and push the candidate image
+        if: github.event_name == 'push'
+        id: build-candidate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: services/marketplace/Dockerfile
+          push: true
+          tags: ${{ env.CANDIDATE_IMAGE }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_VERSION=${{ github.ref_name }}
+          provenance: true
+          sbom: true
+      - name: Pull the candidate image for verification
+        if: github.event_name == 'push'
+        run: |
+          docker pull "$CANDIDATE_IMAGE"
+          docker tag "$CANDIDATE_IMAGE" marketplace:ci
       - name: Build image
+        if: github.event_name != 'push'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -105,13 +153,27 @@ jobs:
       - name: Verify the image distribution
         run: docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs
 
-  # Publishing lives here so the validation checks are not run twice on every push to main; the
-  # publish job reuses the `checks` job above instead of duplicating them in a second workflow.
+  # Publishing lives here so the validation checks are not run twice on every push to main. The
+  # job never rebuilds: it promotes the digest the `docker` job built, pushed and verified, so
+  # GHCR receives the image that passed verification instead of a second build that could
+  # resolve the unpinned apt packages to different versions. Promotion copies the manifest and
+  # its provenance and SBOM attestations along with it.
+  #
+  # The job targets the `release` environment. Configuring required reviewers on that
+  # environment in the repository settings makes a maintainer approve every push to GHCR; the
+  # licensing questions in docs/licensing.md and issue #370 stay unresolved until it does.
   publish:
     name: Publish to GHCR
-    needs: [actionlint, checks, docker]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [actionlint, checks, docker, source-archive]
+    if: >-
+      always() && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.actionlint.result == 'success'
+      && needs.checks.result == 'success'
+      && needs.docker.result == 'success'
+      && (needs.source-archive.result == 'success' || needs.source-archive.result == 'skipped')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -135,25 +197,28 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
-      - name: Build and publish image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: services/marketplace/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            SOURCE_REVISION=${{ github.sha }}
-            SOURCE_VERSION=${{ github.ref_name }}
-          provenance: true
-          sbom: true
+      - name: Promote the verified image to the release tags
+        env:
+          VERIFIED_IMAGE: ghcr.io/misospace/marketplace-mcp@${{ needs.docker.outputs.verified-digest }}
+          RELEASE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          if [ -z "${VERIFIED_IMAGE##*@}" ]; then
+            echo "the docker job produced no verified image digest" >&2
+            exit 1
+          fi
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              args+=(-t "$tag")
+            fi
+          done <<< "$RELEASE_TAGS"
+          docker buildx imagetools create "${args[@]}" "$VERIFIED_IMAGE"
 
-  # The corresponding source of a tag build is attached to the release as its own job, so the job
-  # that pushes the image keeps read-only access to the repository contents.
+  # The corresponding source of a tag build is attached to the release before the image is
+  # published: the image advertises the release asset URL, so the asset must already resolve by
+  # the time the published image can be run. Publishing waits for this job on tag builds.
   source-archive:
     name: Attach the corresponding source
-    needs: publish
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
