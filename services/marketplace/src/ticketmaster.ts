@@ -45,20 +45,15 @@ export class TicketmasterAuditBudgetError extends Error {
 // cap; it bounds the decode and the per-container underflow audit before either allocates.
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-// Every open non-empty container keeps a scan frame until it closes, and a token retains its whole
-// descent chain, so the byte cap alone still admits a ~1,000,000-level ignored field (2 bytes per
-// level) whose frames would stall the process. A documented response nests a handful of levels;
-// crossing this depth budget is drift the audit refuses typed, and it bounds both the stack-resident
-// frames and any retained chain (#367).
-const MAX_AUDIT_DEPTH = 65_536;
-
-// The depth budget bounds the frames that are open at one time, not the frames the audit keeps:
-// an examined token retains its whole descent chain, and a body under the byte cap can hold many
-// chains at once. Retention is scoped to the mapper's examined paths, so a documented response
-// never approaches this budget; scan-time retention (which still holds occurrences a duplicate key
-// will discard) stays bounded by those paths under the byte cap, the budget is adjudicated against
-// the surviving frames, so discarded content alone can never refuse a body, and surviving drifted
-// examined content that crosses it is refused typed (#367).
+// The audit allocates bookkeeping only on the mapper's examined paths, and the deepest examined
+// container (a price range under a search envelope) sits a handful of levels down, so open frames
+// are bounded by the examined nesting, not by a budget. What remains to bound is what the audit
+// keeps: an examined token retains its whole descent chain, and a body under the byte cap can hold
+// many chains at once. A documented response never approaches this budget; scan-time retention
+// (which still holds occurrences a duplicate key will discard) stays bounded by the examined paths
+// under the byte cap, the budget is adjudicated against the surviving frames, so discarded or
+// irrelevant content alone can never refuse a body, and surviving drifted examined content that
+// crosses it is refused typed (#367).
 const MAX_AUDIT_RETAINED_FRAMES = 65_536;
 
 export class TicketmasterClient {
@@ -273,7 +268,10 @@ type ScanFrame = {
 // the page-metadata container and the currency-carrying price ranges within the caller's limit —
 // so a bound the mapper would ignore cannot enter the audit's bookkeeping or its budgets (#367).
 // The walk runs on an explicit frame stack instead of the call stack, and the whole audit is
-// linear in the body: frames buffer their own underflow tokens, a frame and its unretained descent
+// linear in the body: only containers on the mapper's examined paths get a frame, and every
+// off-scope subtree is consumed framelessly, so arbitrarily deep or wide irrelevant content —
+// including an occurrence a duplicate key overwrites — allocates nothing per level and can never
+// fail the result. Frames buffer their own underflow tokens, a frame and its unretained descent
 // chain join the retained list when the frame closes with a surviving examined token, and a second
 // pass over that list — in creation order, so every parent resolves before its children — marks
 // exactly the tokens whose descent chain survived duplicate-key collapse (#367). Subtrees without
@@ -342,6 +340,17 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
       parent.currencyApplicable = char === '"' && skipString(body, pos) - pos > 2;
     }
     if (char === '{' || char === '[') {
+      const scope = parent === null ? 'root' : frameScope(target, parent.scope, slot);
+      // The 'off' scope is terminal, so a container that lands off-scope can never hold a bound
+      // or count the mapper reads — not at this depth, not at any depth. Consume its whole subtree
+      // with a frameless balanced scan: an arbitrarily deep or wide irrelevant field — including a
+      // duplicate-key occurrence a later value overwrites — costs no per-level allocation and can
+      // never fail the result (#367).
+      if (scope === 'off') {
+        pos = skipNested(body, pos);
+        valueDone();
+        return;
+      }
       // An empty container carries no key, token, or descendant, so it never needs a frame;
       // consuming it inline keeps a body packed with empty containers out of the audit's memory.
       const closer = char === '{' ? '}' : ']';
@@ -351,7 +360,6 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
         valueDone();
         return;
       }
-      if (stack.length >= MAX_AUDIT_DEPTH) throw new TicketmasterAuditBudgetError();
       const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
         parent,
@@ -364,7 +372,7 @@ function markUnderflowedNumbers(body: string, payload: unknown, target: AuditTar
         curOcc: 0,
         index: 0,
         state: char === '{' ? 'key' : 'value',
-        scope: parent === null ? 'root' : frameScope(target, parent.scope, slot),
+        scope,
         currencyApplicable: false,
         tokens: null,
         survivors: null,
@@ -491,6 +499,24 @@ function skipWhitespace(body: string, pos: number): number {
     else break;
   }
   return pos;
+}
+
+// Consume the container at `pos` (opened by `{` or `[`) with no per-level state: only bracket
+// balance and string skipping matter, because the JSON already parsed, so every bracket pairs.
+function skipNested(body: string, pos: number): number {
+  let depth = 0;
+  let i = pos;
+  while (i < body.length) {
+    const char = body[i]!;
+    if (char === '"') { i = skipString(body, i); continue; }
+    if (char === '{' || char === '[') depth += 1;
+    else if (char === '}' || char === ']') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return i;
 }
 
 function skipString(body: string, pos: number): number {

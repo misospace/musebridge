@@ -94,8 +94,8 @@ function mapError(error: unknown): ProviderError {
   if (error instanceof TicketmasterResponseTooLargeError) {
     return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response exceeded the maximum allowed size.');
   }
-  // A response whose structure outgrows the audit budget is refused typed, so its open frames and
-  // its retained descent chain can never grow without bound (#367).
+  // A response whose surviving examined content outgrows the audit's retained-frame budget is
+  // refused typed before the mapper runs (#367).
   if (error instanceof TicketmasterAuditBudgetError) {
     return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response exceeded the allowed structure budget.');
   }

@@ -193,24 +193,28 @@ describe('TicketmasterClient', () => {
     await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
   });
 
-  it('refuses a response nested deeper than the audit depth budget', async () => {
-    // 100,000 nesting levels fit under the byte cap at 2 bytes per level; the audit's structural
-    // budget refuses the body typed before its per-level frames can grow (#367).
+  it('decodes a deeply nested irrelevant body without a structural refusal', async () => {
+    // 100,000 nesting levels fit under the byte cap at 2 bytes per level. The audit never reads
+    // this shape, and off-path subtrees allocate nothing per level, so depth alone can neither
+    // grow the audit nor fail the decode (#367).
     const deep = '['.repeat(100_000) + ']'.repeat(100_000);
-    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(deep, { status: 200 }) });
-    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
-  });
-
-  it('audits a response at the depth budget boundary', async () => {
-    // 65,536 levels keeps step with MAX_AUDIT_DEPTH in src/ticketmaster.ts: the budget admits
-    // exactly its own depth and refuses the next level (#367).
-    const deep = '['.repeat(65_536) + ']'.repeat(65_536);
     const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(deep, { status: 200 }) });
     const { payload } = await client.getEvent('synthetic');
     let depth = 0;
     let cursor: unknown = payload;
     while (Array.isArray(cursor)) { depth += 1; cursor = cursor[0]; }
-    expect(depth).toBe(65_536);
+    expect(depth).toBe(100_000);
+  });
+
+  it('audits a fetch whose first priceRanges is deep content a duplicate key overwrites', async () => {
+    // The deep first occurrence crosses any plausible structural budget, but JSON.parse keeps
+    // only the valid second one: discarded content alone can never exhaust an audit budget or
+    // refuse the body (#367).
+    const deep = '['.repeat(100_000) + ']'.repeat(100_000);
+    const body = `{"priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect((payload as { priceRanges: unknown[] }).priceRanges).toEqual([{ currency: 'USD', min: 10, max: 20 }]);
   });
 
   it('audits ignored deep sibling branches without retaining their frames', async () => {

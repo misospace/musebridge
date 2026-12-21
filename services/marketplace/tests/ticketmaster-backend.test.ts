@@ -697,22 +697,35 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
   });
 
-  it('refuses a deeply nested ignored field past the audit depth budget on search and fetch', async () => {
-    // 100,000 nesting levels fit under the byte cap at 2 bytes per level; the audit refuses the
-    // body typed before per-level frames and a retained descent chain can grow, even when the
-    // innermost object carries an audited underflow token (#367).
+  it('serves a deeply nested ignored field even at depths no examined path can reach', async () => {
+    // 100,000 nesting levels fit under the byte cap at 2 bytes per level. The mapper cannot read
+    // this deep, so the audit consumes the subtree without per-level frames and the event still
+    // maps — an irrelevant depth can neither grow the audit nor fail the result (#367).
     const filler = '['.repeat(99_990) + '{"min":1e-400}' + ']'.repeat(99_990);
-    const tooDeep = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response exceeded the allowed structure budget.' };
-    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}]}}`;
-    await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(tooDeep);
-    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","filler":${filler}}`;
-    await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(tooDeep);
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}`;
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('does not fail when a discarded deep priceRanges subtree alone crosses the structural budget', async () => {
+    // The first priceRanges nests 100,000 levels — far past any per-level budget — and a later
+    // duplicate key overwrites it, so JSON.parse keeps only the valid array and the mapper never
+    // reads the deep content: discarded content alone can never exhaust an audit budget or fail
+    // the result on either path (#367).
+    const deep = '['.repeat(100_000) + ']'.repeat(100_000);
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(searchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    expect(fetchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
   });
 
   it('serves a response whose ignored fields pack deep sibling branches with underflow tokens', async () => {
-    // Each ignored branch stays under the depth budget, and bookkeeping is scoped to the mapper's
-    // examined paths, so tokens under a never-read field retain nothing: branches that would each
-    // hold a 40,000-frame descent chain stay out of the retained budget and the event maps (#367).
+    // Bookkeeping is scoped to the mapper's examined paths, so tokens under a never-read field
+    // allocate nothing at all: two branches that would each hold a 40,000-frame descent chain are
+    // skipped framelessly and the event maps (#367).
     const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
     const filler = `[${branch},${branch}]`;
     const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
