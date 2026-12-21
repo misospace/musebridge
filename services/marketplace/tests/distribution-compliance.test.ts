@@ -121,18 +121,12 @@ function buildSyntheticImage(root: string): void {
   cpSync(componentsPath, join(docs, 'distribution', 'image-components.json'));
   cpSync(licenseTextsDir, join(docs, 'distribution', 'license-texts'), { recursive: true });
 
-  // npm installs one package at several nested paths, so the extra copies live under a parent
-  // package that mirrors the tree the image carries.
-  const topLevelVersion = new Map<string, string>();
-  let nestedIndex = 0;
+  // The verifier compares installs path by path, so the synthetic tree mirrors the exact
+  // lockfile paths the inventory records, including nested duplicate copies.
   for (const entry of closure.packages) {
-    if (!topLevelVersion.has(entry.name)) {
-      topLevelVersion.set(entry.name, entry.version);
-      writeManifest(join(root, 'app/node_modules', entry.name), entry);
-      continue;
+    for (const lockPath of entry.paths ?? []) {
+      writeManifest(join(root, 'app', lockPath), entry);
     }
-    nestedIndex += 1;
-    writeManifest(join(root, 'app/node_modules', `nested-${nestedIndex}/node_modules`, entry.name), entry);
   }
 
   const statusPath = join(root, 'var/lib/dpkg/status');
@@ -163,8 +157,16 @@ function verifyImage(root: string, env: NodeJS.ProcessEnv = {}) {
   return runScript('verify-image-distribution.mjs', ['--root', root], {
     SOURCE_REVISION: 'a'.repeat(40),
     SOURCE_VERSION: '0.1.0',
-    ...env,
+    SOURCE_REPOSITORY_URL: 'https://github.com/misospace/musebridge',
+    ...env
   });
+}
+
+function findDuplicatedPackage() {
+  const closure = readClosure();
+  const entry = closure.packages.find((candidate) => (candidate.paths?.length ?? 0) > 1);
+  if (entry === undefined) throw new Error('the closure carries no duplicated package to test with');
+  return entry;
 }
 
 describe('npm production closure inventory', () => {
@@ -321,6 +323,72 @@ describe('image distribution verifier', () => {
     }
   });
 
+  it('fails when the image drops one nested copy of a duplicated package', () => {
+    const entry = findDuplicatedPackage();
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const droppedPath = entry.paths![0]!;
+      rmSync(join(root, 'app', droppedPath), { recursive: true, force: true });
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-production-closure');
+      expect(result.stderr).toContain(`${entry.name}@${entry.version} at ${droppedPath}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when an installed package differs from the version pinned at its path', () => {
+    const entry = findDuplicatedPackage();
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeManifest(join(root, 'app', entry.paths![0]!), { ...entry, version: '9.9.9' });
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-production-closure');
+      expect(result.stderr).toContain(`${entry.paths![0]}: pinned ${entry.name}@${entry.version}, installed ${entry.name}@9.9.9`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when an installed Debian package drifted from the recorded version', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const statusPath = join(root, 'var/lib/dpkg/status');
+      const drifted = readFileSync(statusPath, 'utf8').replace(/Version: ([^\n]+)\n/, 'Version: 0.0.0-drifted\n');
+      writeFileSync(statusPath, drifted);
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL os-package-licensing');
+      expect(result.stderr).toContain('0.0.0-drifted');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the full installed OS inventory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const result = verifyImage(root);
+
+      expect(result.status).toBe(0);
+      const components = readComponents();
+      for (const osPackage of components.osPackages) {
+        expect(result.stdout).toContain(`${osPackage.name}@${osPackage.debianVersion}`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails when the image omits the source-offer metadata', () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
     try {
@@ -329,6 +397,20 @@ describe('image distribution verifier', () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL source-offer-metadata');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image carries no resolvable source repository', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const result = verifyImage(root, { SOURCE_REPOSITORY_URL: '' });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL source-offer-metadata');
+      expect(result.stderr).toContain('SOURCE_REPOSITORY_URL');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -52,10 +52,14 @@ function isDirectory(path, entry) {
   }
 }
 
+const REPOSITORY_URL_PATTERN = /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
+// Installs are keyed by their lockfile-style path, not just name@version: a duplicated nested
+// copy removed from one parent changes what that parent resolves even when the version survives.
 function collectInstalledPackages(root) {
-  const installed = new Set();
+  const installed = new Map();
   const visited = new Set();
-  const record = (packageDirectory) => {
+  const record = (packageDirectory, installedPath) => {
     const manifestPath = join(packageDirectory, 'package.json');
     if (!existsSync(manifestPath)) return;
     let manifest = null;
@@ -65,10 +69,10 @@ function collectInstalledPackages(root) {
       manifest = null;
     }
     if (manifest && typeof manifest.name === 'string' && typeof manifest.version === 'string') {
-      if (manifest.name !== workspacePackageName) installed.add(`${manifest.name}@${manifest.version}`);
+      if (manifest.name !== workspacePackageName) installed.set(installedPath, `${manifest.name}@${manifest.version}`);
     }
   };
-  const scan = (nodeModulesPath) => {
+  const scan = (nodeModulesPath, lockStylePath) => {
     let real;
     try {
       real = realpathSync(nodeModulesPath);
@@ -96,16 +100,18 @@ function collectInstalledPackages(root) {
         for (const scopedEntry of scopedEntries) {
           const packageDirectory = join(child, scopedEntry.name);
           if (!isDirectory(packageDirectory, scopedEntry)) continue;
-          record(packageDirectory);
-          scan(join(packageDirectory, 'node_modules'));
+          const installedPath = `${lockStylePath}/${entry.name}/${scopedEntry.name}`;
+          record(packageDirectory, installedPath);
+          scan(join(packageDirectory, 'node_modules'), `${installedPath}/node_modules`);
         }
         continue;
       }
-      record(child);
-      scan(join(child, 'node_modules'));
+      const installedPath = `${lockStylePath}/${entry.name}`;
+      record(child, installedPath);
+      scan(join(child, 'node_modules'), `${installedPath}/node_modules`);
     }
   };
-  scan(join(root, nodeModulesDir));
+  scan(join(root, nodeModulesDir), 'node_modules');
   return installed;
 }
 
@@ -173,18 +179,25 @@ function main() {
 
   run('npm-production-closure', () => {
     if (!closure) fail('the npm closure inventory could not be read');
-    const pinned = new Set();
+    const pinned = new Map();
     for (const entry of closure.packages ?? []) {
       if (entry.name === workspacePackageName) continue;
-      pinned.add(`${entry.name}@${entry.version}`);
+      for (const lockPath of entry.paths ?? []) {
+        pinned.set(lockPath, `${entry.name}@${entry.version}`);
+      }
     }
     const installed = collectInstalledPackages(root);
-    const missing = [...pinned].filter((pair) => !installed.has(pair)).sort();
-    const unexpected = [...installed].filter((pair) => !pinned.has(pair)).sort();
-    if (missing.length > 0 || unexpected.length > 0) {
+    const missing = [...pinned].filter(([path]) => !installed.has(path)).map(([path, pair]) => `${pair} at ${path}`).sort();
+    const unexpected = [...installed].filter(([path]) => !pinned.has(path)).map(([path, pair]) => `${pair} at ${path}`).sort();
+    const mismatched = [...pinned]
+      .filter(([path, pair]) => installed.has(path) && installed.get(path) !== pair)
+      .map(([path, pair]) => `${path}: pinned ${pair}, installed ${installed.get(path)}`)
+      .sort();
+    if (missing.length > 0 || unexpected.length > 0 || mismatched.length > 0) {
       const details = [];
       if (missing.length > 0) details.push(`missing ${missing.join(', ')}`);
       if (unexpected.length > 0) details.push(`unexpected ${unexpected.join(', ')}`);
+      if (mismatched.length > 0) details.push(`pinned at a different version ${mismatched.join(', ')}`);
       fail(details.join('; '));
     }
   });
@@ -195,7 +208,15 @@ function main() {
     if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
     const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
     for (const osPackage of components.osPackages ?? []) {
-      if (!installed.has(osPackage.name)) fail(`${osPackage.name} is not installed`);
+      const installedVersion = installed.get(osPackage.name);
+      if (installedVersion === undefined) fail(`${osPackage.name} is not installed`);
+      // Notices and source references must stay tied to the binaries that ship: an apt refresh
+      // that changes a recorded version must fail here until the inventory and notices follow.
+      if (installedVersion !== osPackage.debianVersion) {
+        fail(
+          `${osPackage.name} is installed at version ${installedVersion}, but the inventory records ${osPackage.debianVersion}`,
+        );
+      }
       const copyrightPath = join(root, 'usr/share/doc', osPackage.name, 'copyright');
       if (!existsSync(copyrightPath)) fail(`${copyrightPath} is missing`);
       const copyrightText = readFileSync(copyrightPath, 'utf8');
@@ -246,6 +267,10 @@ function main() {
     }
     const version = process.env.SOURCE_VERSION ?? '';
     if (version.trim() === '') fail('SOURCE_VERSION must be a non-empty string');
+    const repository = process.env.SOURCE_REPOSITORY_URL ?? '';
+    if (!REPOSITORY_URL_PATTERN.test(repository.trim())) {
+      fail('SOURCE_REPOSITORY_URL must be an https://github.com/<owner>/<repo> URL so the source offer resolves');
+    }
   });
 
   const statusPath = join(root, 'var/lib/dpkg/status');
@@ -257,6 +282,13 @@ function main() {
     console.log(
       `REPORT dpkg-copyright-coverage: ${withoutCopyright.length} of ${installed.size} installed packages have no copyright file`,
     );
+    // The full installed inventory travels in the build output, so any package an apt refresh or
+    // a Playwright dependency pass adds is recorded against the published build even though only
+    // the inventoried packages are licensed as components.
+    const inventory = [...installed.entries()]
+      .map(([name, version]) => `${name}@${version}`)
+      .sort();
+    console.log(`REPORT installed-os-inventory: ${inventory.join(' ')}`);
   }
 
   if (failures.length > 0) {
