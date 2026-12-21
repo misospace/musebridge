@@ -141,11 +141,6 @@ export interface ServiceOptions {
    */
   sourceRevision?: string;
   /**
-   * Release tag the running build was made from, used by the AGPL source offer; the environment
-   * form is SOURCE_VERSION, read at assembly time. Not a tool input.
-   */
-  sourceVersion?: string;
-  /**
    * Repository that holds the source of this deployment's build, used by the AGPL source offer;
    * the environment form is SOURCE_REPOSITORY_URL, read at assembly time. A fork sets it to its
    * own repository; unconfigured means the offer claims no source location. Not a tool input.
@@ -302,7 +297,6 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
   const logger = options.logger ?? console;
   const sourceOffer = buildSourceOffer({
     revision: options.sourceRevision ?? process.env.SOURCE_REVISION,
-    releaseTag: options.sourceVersion ?? process.env.SOURCE_VERSION,
     repositoryUrl: options.sourceRepositoryUrl ?? process.env.SOURCE_REPOSITORY_URL
   });
   const browser = options.browser ?? new BrowserSessionManager({

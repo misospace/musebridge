@@ -218,7 +218,6 @@ function buildSyntheticImage(root: string): void {
 function verifyImage(root: string, env: NodeJS.ProcessEnv = {}) {
   return runScript('verify-image-distribution.mjs', ['--root', root], {
     SOURCE_REVISION: 'a'.repeat(40),
-    SOURCE_VERSION: '0.1.0',
     SOURCE_REPOSITORY_URL: 'https://github.com/misospace/musebridge',
     ...env
   });

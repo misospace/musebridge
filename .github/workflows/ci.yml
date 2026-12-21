@@ -86,7 +86,6 @@ jobs:
           tags: marketplace:ci
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
-            SOURCE_VERSION=${{ github.ref_name }}
             SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
       - name: Verify the image
         uses: ./.github/actions/verify-container-image
@@ -107,14 +106,13 @@ jobs:
   # and a mutable apt input cannot change the shipped packages after they were checked.
   publish:
     name: Publish to GHCR
-    needs: [actionlint, checks, docker, source-archive]
+    needs: [actionlint, checks, docker]
     if: >-
       always() && github.event_name == 'push'
       && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.actionlint.result == 'success'
       && needs.checks.result == 'success'
       && needs.docker.result == 'success'
-      && (needs.source-archive.result == 'success' || needs.source-archive.result == 'skipped')
       && vars.PUBLISH_CONTAINER_IMAGES == 'true'
     runs-on: ubuntu-latest
     environment: release
@@ -162,7 +160,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
-            SOURCE_VERSION=${{ github.ref_name }}
             SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
       - name: Verify the image before anything is published
         uses: ./.github/actions/verify-container-image
@@ -184,33 +181,3 @@ jobs:
             docker tag "$IMAGE" "$tag"
             docker push "$tag"
           done <<<"$TAGS"
-
-  # The corresponding source of a tag build is attached to the release before the image is
-  # published: the image advertises the release asset URL, so the asset must already resolve by
-  # the time the published image can be run. Publishing waits for this job on tag builds.
-  source-archive:
-    name: Attach the corresponding source
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Attach the corresponding source to the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          asset="musebridge-${GITHUB_REF_NAME}-source.tar.gz"
-          git archive --format=tar.gz --prefix="musebridge-${GITHUB_REF_NAME}/" HEAD > "$asset"
-          # The release is created by Release Please a moment after the tag lands, so the upload
-          # waits for the release instead of failing the first time it runs.
-          attempt=0
-          while ! gh release upload "$GITHUB_REF_NAME" "$asset" --clobber; do
-            attempt=$((attempt + 1))
-            if [ "$attempt" -ge 10 ]; then
-              echo "the release $GITHUB_REF_NAME did not accept the source archive" >&2
-              exit 1
-            fi
-            sleep 15
-          done

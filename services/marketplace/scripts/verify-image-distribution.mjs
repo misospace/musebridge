@@ -371,8 +371,6 @@ function main() {
     if (!SOURCE_REVISION_PATTERN.test(revision)) {
       fail('SOURCE_REVISION must be 40 lowercase hexadecimal characters');
     }
-    const version = process.env.SOURCE_VERSION ?? '';
-    if (version.trim() === '') fail('SOURCE_VERSION must be a non-empty string');
     const repository = process.env.SOURCE_REPOSITORY_URL ?? '';
     if (!SOURCE_REPOSITORY_URL_PATTERN.test(repository.trim())) {
       fail('SOURCE_REPOSITORY_URL must be an https://github.com/<owner>/<repo> URL so the source offer resolves');

@@ -16,43 +16,34 @@ describe('source offer', () => {
     expect(offer.revision).toBe(revision);
     expect(offer.source.repository).toBe(repositoryUrl);
     expect(offer.source.revision_archive_url).toBe(`${repositoryUrl}/archive/${revision}.tar.gz`);
-    expect(offer.source.release_tag).toBeNull();
-    expect(offer.source.release_source_url).toBeNull();
   });
 
-  it('names the release source archive when the build carries a release tag', () => {
-    const offer = buildSourceOffer({ version: '0.1.0', revision, releaseTag: 'v0.1.0', repositoryUrl });
-    expect(offer.source.release_tag).toBe('v0.1.0');
-    expect(offer.source.release_source_url).toBe(
-      `${repositoryUrl}/releases/download/v0.1.0/musebridge-v0.1.0-source.tar.gz`
-    );
+  it('names no source URL that a moved release tag could retarget', () => {
+    const offer = buildSourceOffer({ version: '0.1.0', revision, repositoryUrl });
+    expect(Object.keys(offer.source).sort()).toEqual(['repository', 'revision_archive_url']);
+    expect(JSON.stringify(offer)).not.toContain('releases/');
   });
 
   it('offers the configured fork repository rather than upstream', () => {
     const forkUrl = 'https://github.com/acme/musebridge-fork';
-    const offer = buildSourceOffer({ version: '0.1.0', revision, releaseTag: 'v0.1.0', repositoryUrl: forkUrl });
+    const offer = buildSourceOffer({ version: '0.1.0', revision, repositoryUrl: forkUrl });
     expect(offer.source.repository).toBe(forkUrl);
     expect(offer.source.revision_archive_url).toBe(`${forkUrl}/archive/${revision}.tar.gz`);
-    expect(offer.source.release_source_url).toBe(
-      `${forkUrl}/releases/download/v0.1.0/musebridge-fork-v0.1.0-source.tar.gz`
-    );
   });
 
   it('claims no source location when the deployment configures no repository', () => {
-    const offer = buildSourceOffer({ version: '0.1.0', revision, releaseTag: 'v0.1.0' });
+    const offer = buildSourceOffer({ version: '0.1.0', revision });
     expect(offer.source.repository).toBeNull();
     expect(offer.source.revision_archive_url).toBeNull();
-    expect(offer.source.release_source_url).toBeNull();
     expect(offer.revision).toBe(revision);
     expect(offer.statement).toContain('has not configured');
     expect(offer.statement).not.toContain('available at no charge');
   });
 
-  it('claims no exact-build source when the build names no revision or release tag', () => {
+  it('claims no exact-build source when the build names no revision', () => {
     const offer = buildSourceOffer({ version: '0.1.0', repositoryUrl });
     expect(offer.source.repository).toBe(repositoryUrl);
     expect(offer.source.revision_archive_url).toBeNull();
-    expect(offer.source.release_source_url).toBeNull();
     expect(offer.statement).not.toContain('available at no charge');
     expect(offer.statement).toContain('ask the operator');
   });
@@ -84,14 +75,6 @@ describe('source offer', () => {
       const offer = buildSourceOffer({ version: '0.1.0', revision: candidate, repositoryUrl });
       expect(offer.revision).toBeNull();
       expect(offer.source.revision_archive_url).toBeNull();
-    }
-  });
-
-  it('reports an unknown release tag rather than echoing a value that is not one', () => {
-    for (const candidate of ['', 'main', 'v0.1', 'v0.1.0-rc1', '0.1.0']) {
-      const offer = buildSourceOffer({ version: '0.1.0', revision, releaseTag: candidate, repositoryUrl });
-      expect(offer.source.release_tag).toBeNull();
-      expect(offer.source.release_source_url).toBeNull();
     }
   });
 
@@ -134,7 +117,6 @@ describe('source offer route', () => {
 
   async function startService(options: {
     sourceRevision?: string;
-    sourceVersion?: string;
     sourceRepositoryUrl?: string;
   }): Promise<string> {
     service = createMarketplaceService({ host: '127.0.0.1', port: 0, adminPort: 0, ...options });
@@ -147,7 +129,6 @@ describe('source offer route', () => {
   it('serves the offer of the running build', async () => {
     const baseUrl = await startService({
       sourceRevision: revision,
-      sourceVersion: 'v0.1.0',
       sourceRepositoryUrl: repositoryUrl
     });
     const response = await fetch(`${baseUrl}${SOURCE_OFFER_ROUTE}`);
@@ -158,7 +139,6 @@ describe('source offer route', () => {
     expect(offer.revision).toBe(revision);
     expect(offer.source.repository).toBe(repositoryUrl);
     expect(offer.source.revision_archive_url).toBe(`${repositoryUrl}/archive/${revision}.tar.gz`);
-    expect(offer.source.release_tag).toBe('v0.1.0');
     expect(offer.license).toBe('AGPL-3.0-only');
   });
 
@@ -198,7 +178,6 @@ describe('source offer route', () => {
   it('advertises the source route to a client during initialization', async () => {
     const baseUrl = await startService({
       sourceRevision: revision,
-      sourceVersion: 'v0.1.0',
       sourceRepositoryUrl: repositoryUrl
     });
     const client = new Client({ name: 'source-offer-test', version: '1.0.0' });
