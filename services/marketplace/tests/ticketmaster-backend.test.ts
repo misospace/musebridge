@@ -710,6 +710,25 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });
   });
 
+  it('keeps the event when a duplicated ignored field is overwritten with null after nested containers', async () => {
+    // JSON.parse keeps null for `details`, so the first occurrence's subtree is discarded. The
+    // scan never dereferences the decoded payload while walking, so descending into that
+    // discarded subtree cannot crash the audit (#367).
+    const event = '"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","details":{"attractions":[{"id":"a1"}]},"details":null,"priceRanges":[{"currency":"USD","min":10,"max":20}]';
+    expect((await rawBackend(`{"_embedded":{"events":[{${event}}]}}`).search(searchInput, signal())).events[0])
+      .toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    expect(await rawBackend(`{${event}}`).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal()))
+      .toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('keeps the event when an overwritten ignored subtree changes container shape', async () => {
+    // The discarded occurrence is a nested object while the survivor is an array: the audit must
+    // resolve mirrors only along surviving descents and never replay the discarded shape (#367).
+    const event = '"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":{"deep":{"deeper":[1e-400]},"meta":{"min":1e-400}},"nested":[[1,2]],"priceRanges":[{"currency":"USD","min":10,"max":20}]';
+    const page = await rawBackend(`{"_embedded":{"events":[{${event}}]}}`).search(searchInput, signal());
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
   it('scans a deeply nested ignored field without exhausting the call stack', async () => {
     // A valid event carrying a deeply nested ignored field must not turn into UPSTREAM_ERROR: the
     // underflow scan walks the body on an explicit frame stack, not the call stack (#367).

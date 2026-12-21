@@ -123,19 +123,20 @@ type Slot = { kind: 'object'; key: string; occ: number } | { kind: 'array'; inde
 // mapper reads.
 const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', 'totalPages', 'number']);
 
-// One container during the walk. `obj` mirrors the payload container the raw body sits in, taken
-// at descent from the parent frame's mirror plus the slot, so marking a token costs no path
-// replay. The mirror is correct only while every descent above it was that key's last occurrence:
-// a duplicate key overwritten by a later occurrence points `obj` at the surviving value, and the
-// validity pass withholds every mark beneath such a descent, so a wrong mirror never receives a
-// mark (#367). `seen`/`curKey`/`curOcc` serve objects (per-key occurrence counting); `index`
-// serves arrays; `state` is the position within the container.
+// One container during the walk. `obj` mirrors the payload container the raw body sits in, but is
+// resolved only in the final pass, and only for frames whose whole descent chain survived
+// duplicate-key collapse. The scan never dereferences the decoded payload, so a discarded subtree
+// — an ignored field overwritten with a value of a different shape, where the mirror would land on
+// null or a primitive — can never crash the walk (#367). `descentKey`/`descentOcc` record an
+// object-parent descent, `descentIndex` an array-parent one. `seen`/`curKey`/`curOcc` serve objects
+// (per-key occurrence counting); `index` serves arrays; `state` is the position within the container.
 type ScanFrame = {
   kind: 'object' | 'array';
   parent: ScanFrame | null;
   obj: unknown;
   descentKey: string;
   descentOcc: number;
+  descentIndex: number;
   seen: Map<string, number>;
   curKey: string;
   curOcc: number;
@@ -178,20 +179,18 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     valueDone();
   };
 
-  // Scan one value at `pos` under `parent` at `slot`, mirroring the payload container it opens.
+  // Scan one value at `pos` under `parent` at `slot`. Containers record only where they sit; the
+  // payload mirror is resolved later, after the validity pass proves the descent survived.
   const scanValue = (parent: ScanFrame | null, slot: Slot | null): void => {
     const char = body[pos] ?? '';
     if (char === '{' || char === '[') {
       const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
         parent,
-        obj: parent === null || slot === null
-          ? payload
-          : slot.kind === 'object'
-            ? (parent.obj as Record<string, unknown>)[slot.key]
-            : (parent.obj as unknown[])[slot.index],
+        obj: undefined,
         descentKey: slot !== null && slot.kind === 'object' ? slot.key : '',
         descentOcc: slot !== null && slot.kind === 'object' ? slot.occ : 0,
+        descentIndex: slot !== null && slot.kind === 'array' ? slot.index : -1,
         seen: new Map(),
         curKey: '',
         curOcc: 0,
@@ -274,12 +273,21 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
   }
 
   // Creation order resolves every parent before its children: a frame is valid only when its own
-  // descent and every descent above it was that key's last occurrence, so a valid frame's mirror
-  // is the payload object JSON.parse kept, and its surviving tokens mark it safely.
+  // descent and every descent above it was that key's last occurrence. Only then does resolving
+  // the mirror from the parent's already-resolved mirror land on the container JSON.parse kept;
+  // an invalid frame keeps no mirror and is never dereferenced, so a discarded subtree cannot
+  // crash the resolution or receive a mark, and its surviving tokens mark nothing.
   for (const frame of frames) {
     const parent = frame.parent;
-    frame.valid = parent === null
-      || (parent.valid && (parent.kind === 'array' || parent.seen.get(frame.descentKey) === frame.descentOcc));
+    if (parent === null) {
+      frame.valid = true;
+      frame.obj = payload;
+    } else if (parent.valid && (parent.kind === 'array' || parent.seen.get(frame.descentKey) === frame.descentOcc)) {
+      frame.valid = true;
+      frame.obj = parent.kind === 'array'
+        ? (parent.obj as unknown[])[frame.descentIndex]
+        : (parent.obj as Record<string, unknown>)[frame.descentKey];
+    }
     if (!frame.valid) continue;
     for (const key of frame.survivors) underflowed.mark(frame.obj as object, key);
   }
