@@ -722,15 +722,39 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
   });
 
   it('keeps the event valid when a deeply nested ignored field underflows at every level', async () => {
-    // The audit records only the object-member keys the mapper consults, so underflows in a deeply
-    // nested ignored field produce no records and the post-scan pass stays linear in the response
-    // (#367). An underflow at each level would otherwise make that pass quadratic.
+    // The audit records only the object-member keys the mapper consults, so underflows in a
+    // deeply nested ignored field never produce a mark (#367).
     const depth = 20_000;
     const nested = '{"x":1e-400,"n":'.repeat(depth) + '0' + '}'.repeat(depth);
     const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested},"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
     const page = await rawBackend(body).search(searchInput, signal());
     expect(page.events).toHaveLength(1);
     expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('keeps the audit linear when a deeply nested ignored field repeats an audited key', async () => {
+    // `number` is an audited key, so every nesting level records a token; the validity pass still
+    // marks in one linear sweep, so a megabyte-scale body cannot block the event loop (#367).
+    // The bound catches the quadratic chain-and-path replay this replaces: that pass needed
+    // ~33s for this body, while the linear audit finishes in well under a second.
+    const depth = 40_000;
+    const nested = '{"number":1e-400,"next":'.repeat(depth) + '0' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested},"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    const started = process.hrtime.bigint();
+    const page = await rawBackend(body).search(searchInput, signal());
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    expect(elapsedMs).toBeLessThan(5_000);
+  }, 30_000);
+
+  it('refuses nothing when a duplicated page container hides the underflow in its discarded first occurrence', async () => {
+    // JSON.parse keeps the last `page`, so the underflowed count sits in a discarded subtree and
+    // must never mark the metadata the mapper actually reads (#367).
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":{"size":1e-400,"totalElements":1,"totalPages":1,"number":0},"page":{"size":10,"totalElements":1,"totalPages":1,"number":0}}';
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.coverage).toMatchObject({ page: 0, page_size: 10, total_results: 1, total_pages: 1, has_more: false });
   });
 });
 

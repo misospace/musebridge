@@ -112,51 +112,51 @@ export interface TicketmasterDecodedResponse {
   underflowed: TicketmasterUnderflow;
 }
 
-// A path segment from the response root to a value: an object key or an array index.
-type PathSegment = { key: string } | { index: number };
-
-// The path and the object-key occurrence chain are persistent linked nodes: every descent conses
-// one node instead of copying the whole path, so a deeply nested response costs O(depth) memory,
-// not O(depth^2), and the walk runs on an explicit frame stack instead of the call stack (#367).
-type PathNode = { seg: PathSegment; prev: PathNode | null };
-type ChainNode = { oid: number; key: string; occ: number; prev: ChainNode | null };
-
-// One underflowed token: the path it sat at plus the object-key occurrences that carried it.
-type UnderflowRecord = { path: PathNode | null; chain: ChainNode | null };
+// Where a value sits inside its parent container: an object member with the occurrence count the
+// scan assigned that key, or an array element position.
+type Slot = { kind: 'object'; key: string; occ: number } | { kind: 'array'; index: number };
 
 // The mapper consults underflow marks for exactly these object-member keys: price-range bounds
 // (`min`/`max` in readPriceBound) and page-metadata counts (`size`/`totalElements`/`totalPages`/
-// `number` in readPageMeta). Auditing every underflowed token instead would replay each token's
-// ancestor chain and re-resolve its path, so a deeply nested ignored field carrying an underflow
-// at each level would make the post-scan pass quadratic in the response (#367). Only these keys
-// are recorded; the set must stay in step with the keys the mapper reads.
+// `number` in readPageMeta). A token under any other key is never consulted, so recording it
+// would only add marks no reader can reach (#367). The set must stay in step with the keys the
+// mapper reads.
 const AUDITED_UNDERFLOW_KEYS = new Set(['min', 'max', 'size', 'totalElements', 'totalPages', 'number']);
 
-// One open container during the walk. `seen`/`key`/`occ` serve objects (per-key occurrence
-// counting); `index` serves arrays. `state` is the position within the container.
+// One container during the walk. `obj` mirrors the payload container the raw body sits in, taken
+// at descent from the parent frame's mirror plus the slot, so marking a token costs no path
+// replay. The mirror is correct only while every descent above it was that key's last occurrence:
+// a duplicate key overwritten by a later occurrence points `obj` at the surviving value, and the
+// validity pass withholds every mark beneath such a descent, so a wrong mirror never receives a
+// mark (#367). `seen`/`curKey`/`curOcc` serve objects (per-key occurrence counting); `index`
+// serves arrays; `state` is the position within the container.
 type ScanFrame = {
   kind: 'object' | 'array';
-  oid: number;
-  path: PathNode | null;
-  chain: ChainNode | null;
+  parent: ScanFrame | null;
+  obj: unknown;
+  descentKey: string;
+  descentOcc: number;
   seen: Map<string, number>;
-  key: string;
-  occ: number;
+  curKey: string;
+  curOcc: number;
   index: number;
   state: 'key' | 'value' | 'sep';
+  tokens: { key: string; occ: number }[];
+  survivors: string[];
+  valid: boolean;
 };
 
-// Scan the raw body for number tokens that state a nonzero amount but decode to zero, recording
-// each only against the object-key occurrence that survives JSON.parse's duplicate-key collapse.
-// Runs only after JSON.parse succeeds, so the structure walked is guaranteed valid JSON and an
-// invalid body is never silently repaired. Only the significand states an amount, so `0e-400` is
-// a genuine zero and is never recorded.
+// Scan the raw body for number tokens that state a nonzero amount but decode to zero, and record
+// each only against the payload object and key that carries its surviving occurrence. Runs only
+// after JSON.parse succeeds, so the structure walked is guaranteed valid JSON and an invalid body
+// is never silently repaired. Only the significand states an amount, so `0e-400` is a genuine
+// zero and is never recorded. The walk runs on an explicit frame stack instead of the call stack,
+// and the whole audit is linear in the body: frames buffer their own underflow tokens, and a
+// second pass over the frames — in creation order, so every parent resolves before its children —
+// marks exactly the tokens whose descent chain survived duplicate-key collapse (#367).
 function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnderflow {
   const underflowed = new TicketmasterUnderflow();
-  const records: UnderflowRecord[] = [];
-  // oid -> final per-key occurrence counts, captured as each object closes.
-  const finalCounts = new Map<number, Map<string, number>>();
-  let nextOid = 1;
+  const frames: ScanFrame[] = [];
   const stack: ScanFrame[] = [];
   let pos = 0;
 
@@ -168,26 +168,41 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
 
   const closeFrame = (): void => {
     const frame = stack.pop()!;
-    if (frame.kind === 'object') finalCounts.set(frame.oid, frame.seen);
     pos += 1;
+    // A token states a surviving amount only when its occurrence is the key's last one.
+    if (frame.kind === 'object') {
+      for (const token of frame.tokens) {
+        if (frame.seen.get(token.key) === token.occ) frame.survivors.push(token.key);
+      }
+    }
     valueDone();
   };
 
-  // Scan one value at `pos`, threading the persistent path/chain for the occurrence audit.
-  const scanValue = (path: PathNode | null, chain: ChainNode | null): void => {
+  // Scan one value at `pos` under `parent` at `slot`, mirroring the payload container it opens.
+  const scanValue = (parent: ScanFrame | null, slot: Slot | null): void => {
     const char = body[pos] ?? '';
     if (char === '{' || char === '[') {
-      stack.push({
+      const frame: ScanFrame = {
         kind: char === '{' ? 'object' : 'array',
-        oid: nextOid++,
-        path,
-        chain,
+        parent,
+        obj: parent === null || slot === null
+          ? payload
+          : slot.kind === 'object'
+            ? (parent.obj as Record<string, unknown>)[slot.key]
+            : (parent.obj as unknown[])[slot.index],
+        descentKey: slot !== null && slot.kind === 'object' ? slot.key : '',
+        descentOcc: slot !== null && slot.kind === 'object' ? slot.occ : 0,
         seen: new Map(),
-        key: '',
-        occ: 0,
+        curKey: '',
+        curOcc: 0,
         index: 0,
-        state: char === '{' ? 'key' : 'value'
-      });
+        state: char === '{' ? 'key' : 'value',
+        tokens: [],
+        survivors: [],
+        valid: false
+      };
+      frames.push(frame);
+      stack.push(frame);
       pos += 1;
       return;
     }
@@ -198,9 +213,10 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     }
     if (char === '-' || (char >= '0' && char <= '9')) {
       const end = scanNumber(body, pos);
-      if (path !== null && 'key' in path.seg && AUDITED_UNDERFLOW_KEYS.has(path.seg.key)) {
+      // Only an object member the mapper consults can carry a mark; an array element never does.
+      if (parent !== null && parent.kind === 'object' && slot !== null && slot.kind === 'object' && AUDITED_UNDERFLOW_KEYS.has(slot.key)) {
         const token = body.slice(pos, end);
-        if (tokenUnderflowsToZero(token)) records.push({ path, chain });
+        if (tokenUnderflowsToZero(token)) parent.tokens.push({ key: slot.key, occ: slot.occ });
       }
       pos = end;
       valueDone();
@@ -230,8 +246,8 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
           pos = key.end;
           const occ = (frame.seen.get(key.value) ?? 0) + 1;
           frame.seen.set(key.value, occ);
-          frame.key = key.value;
-          frame.occ = occ;
+          frame.curKey = key.value;
+          frame.curOcc = occ;
           pos = skipWhitespace(body, pos);
           if (body[pos] === ':') pos += 1;
           frame.state = 'value';
@@ -240,10 +256,7 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
         break;
       }
       if (frame.state === 'value') {
-        scanValue(
-          { seg: { key: frame.key }, prev: frame.path },
-          { oid: frame.oid, key: frame.key, occ: frame.occ, prev: frame.chain }
-        );
+        scanValue(frame, { kind: 'object', key: frame.curKey, occ: frame.curOcc });
         continue;
       }
       if (char === ',') { pos += 1; frame.state = 'key'; continue; }
@@ -252,7 +265,7 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     }
     if (frame.state === 'value') {
       if (char === ']') { closeFrame(); continue; }
-      scanValue({ seg: { index: frame.index }, prev: frame.path }, frame.chain);
+      scanValue(frame, { kind: 'array', index: frame.index });
       continue;
     }
     if (char === ',') { pos += 1; frame.index += 1; frame.state = 'value'; continue; }
@@ -260,47 +273,17 @@ function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnd
     break;
   }
 
-  for (const record of records) {
-    if (!everyOccurrenceIsLast(record.chain, finalCounts)) continue;
-    const resolved = resolveUnderflowPath(payload, record.path);
-    if (resolved !== null) underflowed.mark(resolved.parent, resolved.key);
+  // Creation order resolves every parent before its children: a frame is valid only when its own
+  // descent and every descent above it was that key's last occurrence, so a valid frame's mirror
+  // is the payload object JSON.parse kept, and its surviving tokens mark it safely.
+  for (const frame of frames) {
+    const parent = frame.parent;
+    frame.valid = parent === null
+      || (parent.valid && (parent.kind === 'array' || parent.seen.get(frame.descentKey) === frame.descentOcc));
+    if (!frame.valid) continue;
+    for (const key of frame.survivors) underflowed.mark(frame.obj as object, key);
   }
   return underflowed;
-}
-
-// A recorded token survives only when every object key on its path was that key's last occurrence
-// in its container; a duplicate key overwritten by a later occurrence states no surviving amount,
-// so it must not mark the property JSON.parse actually kept (#367).
-function everyOccurrenceIsLast(chain: ChainNode | null, finalCounts: Map<number, Map<string, number>>): boolean {
-  for (let node = chain; node !== null; node = node.prev) {
-    const counts = finalCounts.get(node.oid);
-    if (counts === undefined || counts.get(node.key) !== node.occ) return false;
-  }
-  return true;
-}
-
-// Walk a recorded path against the decoded payload and return the object member it names, or null
-// when the path does not land on an object member. The mapper only consults object members, so a
-// path ending in an array element is never marked.
-function resolveUnderflowPath(payload: unknown, path: PathNode | null): { parent: object; key: string | number } | null {
-  const segments: PathSegment[] = [];
-  for (let node = path; node !== null; node = node.prev) segments.push(node.seg);
-  segments.reverse();
-  if (segments.length === 0) return null;
-  let parent: unknown = payload;
-  for (let i = 0; i < segments.length - 1; i++) {
-    const segment = segments[i]!;
-    if ('index' in segment) {
-      if (!Array.isArray(parent)) return null;
-      parent = parent[segment.index];
-    } else {
-      if (parent === null || typeof parent !== 'object') return null;
-      parent = (parent as Record<string, unknown>)[segment.key];
-    }
-  }
-  if (parent === null || typeof parent !== 'object' || Array.isArray(parent)) return null;
-  const last = segments[segments.length - 1]!;
-  return { parent, key: 'index' in last ? last.index : last.key };
 }
 
 // Only the significand states an amount: `1e-400` states one and underflows, `0e-400` states
