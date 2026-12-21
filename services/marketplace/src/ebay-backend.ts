@@ -83,6 +83,27 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
+// eBay states an offer price as the decimal string `Amount.value`, so a supplied value is
+// validated before it is converted. Number() coerces almost anything into a figure — " " and
+// [] to 0, true to 1, "0x10" to 16 — and a malformed value that survives coercion publishes a
+// free or wrong-price offer instead of exposing provider drift (#362). The grammar is a plain
+// decimal: digits with an optional fractional part, and no sign, exponent, or padding.
+const DECIMAL_PRICE = /^\d+(?:\.\d+)?$/;
+
+function parseProviderPrice(value: unknown): number | null {
+  // An absent, null, or empty price is the unknown-price case and stays null; only a
+  // supplied value that states no decimal amount is refused.
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !DECIMAL_PRICE.test(value)) throw malformedPrice();
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) throw malformedPrice();
+  return amount;
+}
+
+function malformedPrice(): ProviderError {
+  return new ProviderError('UPSTREAM_ERROR', 'The eBay item carried a malformed price value.');
+}
+
 function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'destinationRequested' | 'isEstimatedDestinationConfirmed' | 'marketplace'>): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
@@ -94,10 +115,7 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const url = item.itemWebUrl;
   const title = item.title;
   if (!id || typeof url !== 'string' || typeof title !== 'string') return null;
-  const priceValue = item.price?.value;
-  // Coercion traps: Number(null) and Number('') are both 0, so an absent or unspecified
-  // price must be rejected before coercion, not defaulted to free.
-  const price = priceValue === undefined || priceValue === null || priceValue === '' ? null : Number(priceValue);
+  const price = parseProviderPrice(item.price?.value);
   const priceCurrency = item.price?.currency;
   // A numeric price without a currency marker cannot be attributed — drop the row rather
   // than default it to the configured marketplace currency; a numeric price with no

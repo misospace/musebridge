@@ -646,3 +646,73 @@ describe('EbayShoppingBackend stock availability from item detail (#351)', () =>
     expect(productOfferSchema.parse(offers[0]).availability).toBe('unknown');
   });
 });
+
+describe('EbayShoppingBackend malformed prices (#362)', () => {
+  // eBay states an offer price as the decimal string `Amount.value`. A supplied value that states
+  // no decimal amount is provider drift, not a price: Number() coerces " " and [] to 0 and true
+  // to 1, so an unchecked conversion would publish a free or wrong-price offer instead of
+  // exposing the drift (#362).
+  const MALFORMED = { code: 'UPSTREAM_ERROR', message: 'The eBay item carried a malformed price value.' };
+  const MALFORMED_VALUES: Array<[string, unknown]> = [
+    ['a whitespace-only value', ' '],
+    ['a tab-only value', '\t'],
+    ['a true boolean', true],
+    ['a false boolean', false],
+    ['an empty array', []],
+    ['a one-element array', [1]],
+    ['a hexadecimal string', '0x10'],
+    ['a non-numeric string', 'abc'],
+    ['an exponent string', '1e3'],
+    ['a thousands-separated string', '1,000.00'],
+    ['a signed string', '-5.00'],
+    ['a trailing-point string', '12.'],
+    ['a padded string', ' 12.50 '],
+    ['a numeric value', 12.5]
+  ];
+  const searchRow = (itemId: string, price: unknown) => ({
+    itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`, price
+  });
+  const page = (rows: unknown[]) => ({ itemSummaries: rows, total: rows.length });
+  const stub = (payload: unknown) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const fetchInput = shoppingFetchInputSchema.parse({ id: 'v1|123456789012|0' });
+  const item = (price: unknown) => ({ ...fixture('item-success.json'), price });
+
+  it.each<[string, number]>([
+    ['12.50', 12.5],
+    ['0.00', 0],
+    ['7', 7]
+  ])('maps the provider decimal %s to the amount %s', async (value, amount) => {
+    const offers = await stub(page([searchRow('v1|9301|0', { value, currency: 'USD' })])).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).price).toBe(amount);
+    const fetched = await stub(item({ value, currency: 'USD' })).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(fetched!).price).toBe(amount);
+  });
+
+  it.each<[string, unknown]>([
+    ['an absent price object', undefined],
+    ['a null price value', { value: null, currency: 'USD' }],
+    ['an empty price value', { value: '', currency: 'USD' }]
+  ])('keeps %s as an unknown price instead of refusing the row', async (_label, price) => {
+    const offers = await stub(page([searchRow('v1|9302|0', price)])).search(searchInput, signal());
+    expect(offers).toHaveLength(1);
+    expect(productOfferSchema.parse(offers[0]).price).toBeNull();
+    const fetched = await stub(item(price)).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(fetched!).price).toBeNull();
+  });
+
+  it.each(MALFORMED_VALUES)('refuses %s on the search path as a typed upstream error', async (_label, value) => {
+    await expect(stub(page([searchRow('v1|9303|0', { value, currency: 'USD' })])).search(searchInput, signal()))
+      .rejects.toMatchObject(MALFORMED);
+  });
+
+  it.each(MALFORMED_VALUES)('refuses %s on the fetch path as a typed upstream error', async (_label, value) => {
+    await expect(stub(item({ value, currency: 'USD' })).fetch(fetchInput, signal())).rejects.toMatchObject(MALFORMED);
+  });
+});
