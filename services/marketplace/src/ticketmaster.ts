@@ -27,13 +27,6 @@ export class TicketmasterHttpError extends Error {
   }
 }
 
-export class TicketmasterDecodeError extends Error {
-  constructor() {
-    super('The Ticketmaster response carried a number that underflowed to zero.');
-    this.name = 'TicketmasterDecodeError';
-  }
-}
-
 export class TicketmasterClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -85,26 +78,34 @@ export class TicketmasterClient {
     });
     if (!response.ok) throw await responseError(response);
     const body = await response.text();
-    assertNumbersDecodeFaithfully(body);
-    return JSON.parse(body);
+    return JSON.parse(preserveUnderflowedNumbers(body));
   }
 }
 
-// A JSON number token that states a nonzero amount but decodes to zero underflowed:
-// `1e-400` decodes to +0 and `-1e-400` to -0, and after decoding neither can be told
-// apart from a genuine zero. The audit runs over the raw body before parsing, so an
-// underflowed number refuses the response instead of becoming a published zero the
-// provider never stated (#367).
-function assertNumbersDecodeFaithfully(body: string): void {
+// A JSON number that states a nonzero amount but decodes to zero (`1e-400` -> +0) is
+// indistinguishable from a genuine zero after decoding. Rather than refuse the whole response,
+// each is rewritten to a sentinel the mapper refuses only where it examines an applicable price
+// bound, so underflow past the limit or in a currency-less range cannot fail the result (#367).
+const UNDERFLOW_SENTINEL_KEY = '__ticketmasterUnderflow';
+const UNDERFLOW_SENTINEL_JSON = `{"${UNDERFLOW_SENTINEL_KEY}":true}`;
+
+export function isTicketmasterUnderflowSentinel(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && (value as Record<string, unknown>)[UNDERFLOW_SENTINEL_KEY] === true;
+}
+
+function preserveUnderflowedNumbers(body: string): string {
+  const ranges: Array<[number, number]> = [];
   let inString = false;
   let escaped = false;
   let tokenStart = -1;
   const endToken = (end: number): void => {
-    const token = body.slice(tokenStart, end);
+    const start = tokenStart;
+    const token = body.slice(start, end);
     tokenStart = -1;
-    // A token with no nonzero digit states zero and decodes faithfully; any other token
-    // that decodes to zero lost the magnitude it stated.
-    if (/[1-9]/.test(token) && Number(token) === 0) throw new TicketmasterDecodeError();
+    // Only the significand states an amount, so `0e-400` is a genuine zero, not underflow.
+    const significand = token.split(/[eE]/)[0] ?? token;
+    if (/[1-9]/.test(significand) && Number(token) === 0) ranges.push([start, end]);
   };
   for (let i = 0; i < body.length; i++) {
     const char = body[i] ?? '';
@@ -123,6 +124,14 @@ function assertNumbersDecodeFaithfully(body: string): void {
     endToken(i);
   }
   if (tokenStart !== -1) endToken(body.length);
+  if (ranges.length === 0) return body;
+  let result = '';
+  let last = 0;
+  for (const [start, end] of ranges) {
+    result += body.slice(last, start) + UNDERFLOW_SENTINEL_JSON;
+    last = end;
+  }
+  return result + body.slice(last);
 }
 
 async function responseError(response: Response): Promise<TicketmasterHttpError> {

@@ -631,5 +631,28 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic 1e-400 night","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
     expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
   });
+
+  it('maps an exponent-form zero bound to a genuine zero instead of refusing it', async () => {
+    // `0e-400` states exactly zero: only the significand states an amount, so the
+    // exponent's digits must not mark it as underflow.
+    const searchBody = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":0e-400,"max":50}]}]}}';
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 50, currency: 'USD' });
+    const fetchBody = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":-0e-400}]}';
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 0, currency: 'USD' });
+  });
+
+  it('does not fail the search for an underflowed bound in a row past the caller limit', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]},{"id":"b2","name":"Synthetic Under","url":"https://www.ticketmaster.com/event/b2","priceRanges":[{"currency":"USD","min":1e-400}]}]}}';
+    const page = await rawBackend(body).search(eventsSearchInputSchema.parse({ query: 'synthetic', limit: 1 }), signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    // Examined at the limit, the same row is refused, so the limit is what scopes the refusal.
+    await expect(rawBackend(body).search(eventsSearchInputSchema.parse({ query: 'synthetic', limit: 2 }), signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('ignores an underflowed bound in a range that carries no currency', async () => {
+    const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"min":1e-400,"max":20}]}';
+    expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: null, price_max: null, currency: null });
+  });
 });
 

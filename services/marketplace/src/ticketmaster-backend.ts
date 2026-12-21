@@ -1,6 +1,6 @@
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
-import { TicketmasterClient, TicketmasterDecodeError, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
+import { TicketmasterClient, TicketmasterHttpError, isTicketmasterUnderflowSentinel, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
@@ -88,9 +88,6 @@ export class TicketmasterEventsBackend implements EventsBackend {
 
 function mapError(error: unknown): ProviderError {
   if (error instanceof ProviderError) return error;
-  if (error instanceof TicketmasterDecodeError) {
-    return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response carried a number that underflowed to zero.');
-  }
   if (error instanceof TicketmasterHttpError) {
     if (error.status === 401 || error.status === 403) return new ProviderError('AUTH_EXPIRED', 'Ticketmaster authentication has expired.');
     if (error.status === 404) return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster event was not found.');
@@ -282,11 +279,16 @@ function statusFromCode(value: unknown): EventAvailability['status'] {
 }
 
 const MALFORMED_PRICE_BOUND = 'The Ticketmaster event carried a malformed price range bound.';
+const UNDERFLOWED_NUMBER = 'The Ticketmaster response carried a number that underflowed to zero.';
 
 // A price-range bound states an amount or nothing at all. A bound that states something the
 // decimal grammar cannot read is provider drift, and refusing the event beats publishing a
-// coerced amount the provider never stated (#367).
+// coerced amount the provider never stated (#367). A bound the client preserved as an
+// underflow is refused here, where the mapper examines an applicable bound (#367).
 function readPriceBound(value: unknown): number | null {
+  if (isTicketmasterUnderflowSentinel(value)) {
+    throw new ProviderError('UPSTREAM_ERROR', UNDERFLOWED_NUMBER);
+  }
   if (value === undefined || value === null) return null;
   if (typeof value === 'string') {
     // A blank bound states no amount; a stated amount must read as a plain decimal.
