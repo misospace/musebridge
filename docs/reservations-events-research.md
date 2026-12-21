@@ -110,7 +110,7 @@ Discovery states a price-range bound as a number, and a bound can also arrive as
 - A JSON number is a valid bound when it is finite and not negative.
 - A bound that is absent, `null`, or blank states no bound. It stays `null`, and the other bound of the same range stays as the provider stated it.
 
-**A malformed bound refuses the event with a typed `UPSTREAM_ERROR`.** The mapper never drops the bound and never publishes the other bound beside it, because a range that the provider did not state is not a fact about the event. The refusal reaches both tools. `events_search` fails the whole page, the same way it fails for an unmappable event row. `events_fetch` fails for that event.
+**A malformed bound refuses the event with a typed `UPSTREAM_ERROR`.** The mapper never drops the bound and never publishes the other bound beside it, because a range that the provider did not state is not a fact about the event. The refusal reaches both tools. A malformed bound in any row `events_search` examines fails the whole search result, the same way an unmappable event row does. Examination stops at the caller's limit, so a malformed bound in a row past the limit is never read and cannot fail the result; the limit behavior is unchanged. `events_fetch` fails for that event.
 
 Every range that carries a currency marker is read, and the first range that states at least one bound supplies `price_min`, `price_max`, and `currency`. A malformed bound in a later range refuses the event too, so the mapper never hides drift behind a range that mapped cleanly. A range without a currency marker stays unattributable and stays dropped, and the mapper never reads its bounds.
 
