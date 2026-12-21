@@ -28,13 +28,13 @@ The licences of the components that the Dockerfile installs or downloads are the
 
 | Component | Version | Licence | Notices |
 | --- | --- | --- | --- |
-| `xvfb` | Debian 2:21.1.7-3+deb12u12 | MIT (X11) | `/usr/share/doc/xvfb/copyright` |
+| `xvfb` | Debian 2:21.1.7-3+deb12u13 | MIT (X11) | `/usr/share/doc/xvfb/copyright` |
 | `x11vnc` | Debian 0.9.16-9 | GPL-2.0 | `/usr/share/doc/x11vnc/copyright` |
 | `novnc` | Debian 1:1.3.0-1 | MPL-2.0, plus BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0 and Zlib files | `/usr/share/doc/novnc/copyright` |
 | `websockify` | Debian 0.10.0+dfsg1-4+b1 | GPL-2+, LGPL-2, LGPL-3, MPL-2.0, BSD-2-clauses | `/usr/share/doc/websockify/copyright` |
 | `chromium` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-linux64/WidevineCdm/LICENSE` inside the bundle |
 | `chromium-headless-shell` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-headless-shell-linux64/LICENSE.headless_shell` inside the bundle |
-| `ffmpeg` | Playwright revision 1013 | LGPL-2.1 | `COPYING.LGPLv2.1` inside the bundle |
+| `ffmpeg` | Playwright revision 1013, unpatched upstream FFmpeg `n7.0.1` | LGPL-2.1 | `COPYING.LGPLv2.1` inside the bundle; the corresponding source is not yet delivered, see the questions below |
 
 The npm packages carry the licence that the lockfile records for each one. Most of them are MIT. `playwright` and `playwright-core` are Apache-2.0.
 
@@ -68,7 +68,7 @@ The `checks` job of the CI workflow fails when the committed inventories do not 
 - `node services/marketplace/scripts/generate-npm-closure.mjs --check`
 - `node services/marketplace/scripts/generate-third-party-notices.mjs --check`
 
-On a pull request the `docker` job builds the image locally; on a push to `main` or a version tag it pushes the build as a per-run candidate image and verifies the pushed artifact from inside it, so what CI tested is byte-for-byte what publishing later promotes. The verifier runs this command inside the image:
+The `docker` job builds the image locally and verifies it; nothing is pushed to the registry from this job. The verifier runs this command inside the image:
 
 - `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
 
@@ -78,13 +78,13 @@ The verifier runs nine checks against the image.
 2. The image ships the two inventories.
 3. Every path recorded in the pinned npm closure holds exactly the package and version pinned at that path, and no other package is installed. The comparison is path by path, because removing one nested duplicate copy changes what its parent resolves even when another copy of the same version survives.
 4. Every Debian package from the inventory is installed at exactly the recorded version, and its copyright file carries the recorded licence markers. An apt refresh that changes a recorded version fails here until the inventory and notices follow it.
-5. Every browser build is installed at the recorded path, and the notices that the bundle ships are present.
+5. Every browser build is installed at the recorded path, the notices that the bundle ships are present, and where the inventory records version evidence the shipped binary itself carries the recorded markers, so a recorded source reference describes the binary that ships.
 6. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
 7. The source offer metadata names a revision, a version and a source repository URL that the offer can resolve against.
 
 The verifier also reports, as reports rather than failures, how many installed Debian packages have no copyright file and the full installed Debian inventory with versions. The inventory report records every package an apt refresh or a Playwright dependency pass added against the verified build, even though only the inventoried packages are licensed as components.
 
-On a push, the `docker` job passes the revision and the tag to the image build and pushes the tested candidate. The `source-archive` job attaches the source archive to the release first, because the published image advertises that asset URL and it must resolve by the time the image can run. The `publish` job then promotes the verified candidate digest to the release tags instead of rebuilding, so the image that reaches GHCR is the image that passed verification; promotion carries the provenance and SBOM attestations with it. The `publish` job targets the `release` environment: configuring required reviewers on that environment in the repository settings makes a maintainer approve every push to GHCR, which is the gate the unresolved questions below are pending on.
+On a push, no job publishes anything before it is verified, and the registry never holds a public build candidate. The `publish` job targets the `release` environment: configuring required reviewers on that environment in the repository settings makes a maintainer approve every push to GHCR, which is the gate the unresolved questions below are pending on. Only after that approval does the job build the image locally with the revision and the tag, run the same container verification against that exact build, and push the release tags with their provenance and SBOM attestations; the push reuses the same job's Buildx layer cache with identical inputs, so the layers that reach GHCR are the layers that were verified. The `source-archive` job attaches the source archive to the release first, because the published image advertises that asset URL and it must resolve by the time the image can run.
 
 Run the same checks from the repository root.
 
@@ -101,3 +101,4 @@ The questions below need a maintainer decision. They are tracked in [issue #370]
 3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The verifier now fails when an installed version drifts from the recorded one, so a build goes red until the inventory and notices follow the new version. The maintainer must decide whether the image must pin the versions instead, and how the source offer follows a version that changed.
 4. The image offers the source at a URL. The maintainer must confirm that an offer by URL is what AGPL section 13 requires for a modified network service, or name the mechanism that the image must use.
 5. The AGPL migration pull request #272 replaced the implementation from the historical contribution #59 and kept its attribution in NOTICE and in Git history. The maintainer must confirm that the published image carries no code from that contribution, and how the history of that contribution relates to the corresponding source.
+6. The image redistributes Playwright's FFmpeg build under LGPL-2.1, whose section 4 requires conveying the complete corresponding source of the library whenever its object code is distributed, modified or not. The shipped binary is an unpatched static build of upstream FFmpeg `n7.0.1` with libvpx and reports its own tag and configure flags, but Playwright publishes no build recipe and no libvpx revision for revision 1013 (microsoft/playwright#18833). The maintainer must establish how the image delivers the corresponding source of the shipped binary, for example a written offer or a pinned source archive; a URL to the FFmpeg homepage alone conveys nothing.

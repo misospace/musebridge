@@ -60,6 +60,7 @@ function browserSection(browser, licenseTexts) {
     `- Title: \`${browser.title}\``,
     `- License: \`${browser.license}\``,
     `- Source: ${browser.sourceUrl}`,
+    ...(browser.sourceRef ? [`- Corresponding source: ${browser.sourceRef}`] : []),
     `- Install path: \`${browser.installPath}\``,
   ];
   if (browser.bundledNotices.length > 0) {

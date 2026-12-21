@@ -7,7 +7,7 @@
   "osPackages": [
     {
       "name": "xvfb",
-      "debianVersion": "2:21.1.7-3+deb12u12",
+      "debianVersion": "2:21.1.7-3+deb12u13",
       "license": "MIT",
       "copyrightFile": "/usr/share/doc/xvfb/copyright",
       "copyrightMarkers": [
@@ -87,12 +87,20 @@
       "title": "FFmpeg",
       "license": "LGPL-2.1",
       "installPath": "/ms-playwright/ffmpeg-1013",
-      "sourceUrl": "https://ffmpeg.org/",
+      "sourceUrl": "https://git.ffmpeg.org/ffmpeg.git",
+      "sourceRef": "upstream tag `n7.0.1`, unpatched; the shipped binary reports the tag and the exact configure flags, and statically links libvpx",
       "bundledNotices": [
         "COPYING.LGPLv2.1"
       ],
       "licenseTextFiles": [],
-      "redistributionObligation": "LGPL-2.1 requires the licence text to accompany the redistributed work and, for a modified version, that the modified library source be conveyed; the bundle ships COPYING.LGPLv2.1."
+      "versionEvidence": {
+        "file": "ffmpeg-linux",
+        "contains": [
+          "n7.0.1",
+          "playwright-build-1013"
+        ]
+      },
+      "redistributionObligation": "LGPL-2.1 section 4 requires conveying the complete corresponding source of the covered library whenever its object code is distributed, modified or not, alongside the licence text. The bundle ships only COPYING.LGPLv2.1, and Playwright publishes no build recipe or libvpx revision for revision 1013 (microsoft/playwright#18833), so source delivery for the shipped binary must be established before the image is published. See docs/licensing.md and issue #370."
     }
   ]
 }

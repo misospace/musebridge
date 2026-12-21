@@ -673,7 +673,7 @@ This document lists the third-party components the Musebridge Marketplace MCP co
 ### xvfb
 
 - Package: `xvfb`
-- Debian version: `2:21.1.7-3+deb12u12`
+- Debian version: `2:21.1.7-3+deb12u13`
 - License: `MIT`
 - Copyright file: `/usr/share/doc/xvfb/copyright`
 - Licence markers: `MIT`
@@ -816,7 +816,8 @@ If you are interested in licensing the Software, please contact www.widevine.com
 - Browser version: `not stated by the browser manifest`
 - Title: `FFmpeg`
 - License: `LGPL-2.1`
-- Source: https://ffmpeg.org/
+- Source: https://git.ffmpeg.org/ffmpeg.git
+- Corresponding source: upstream tag `n7.0.1`, unpatched; the shipped binary reports the tag and the exact configure flags, and statically links libvpx
 - Install path: `/ms-playwright/ffmpeg-1013`
 - Notices shipped by the bundle: `COPYING.LGPLv2.1`
-- Redistribution obligation: LGPL-2.1 requires the licence text to accompany the redistributed work and, for a modified version, that the modified library source be conveyed; the bundle ships COPYING.LGPLv2.1.
+- Redistribution obligation: LGPL-2.1 section 4 requires conveying the complete corresponding source of the covered library whenever its object code is distributed, modified or not, alongside the licence text. The bundle ships only COPYING.LGPLv2.1, and Playwright publishes no build recipe or libvpx revision for revision 1013 (microsoft/playwright#18833), so source delivery for the shipped binary must be established before the image is published. See docs/licensing.md and issue #370.
