@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SOURCE_REPOSITORY_URL_PATTERN, SOURCE_REVISION_PATTERN } from './source-archive.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const serviceDir = join(scriptDir, '..');
@@ -51,8 +52,6 @@ function isDirectory(path, entry) {
     return false;
   }
 }
-
-const REPOSITORY_URL_PATTERN = /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 // Installs are keyed by their lockfile-style path, not just name@version: a duplicated nested
 // copy removed from one parent changes what that parent resolves even when the version survives.
@@ -151,6 +150,13 @@ function licenseTextFor(root, fileName) {
   if (existsSync(shipped)) return readFileSync(shipped, 'utf8');
   // An image that does not ship the licence texts is still checked against the repository copy.
   return readFileSync(join(repositoryLicenseTextsDir, fileName), 'utf8');
+}
+
+// An excluded component names the paths the image must not contain as an absolute path whose last
+// segment carries a wildcard, so another upstream revision is caught as well.
+function globMatcher(pattern) {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*/g, '[^/]*');
+  return new RegExp(`^${escaped}$`);
 }
 
 function main() {
@@ -309,6 +315,33 @@ function main() {
     }
   });
 
+  run('excluded-components', () => {
+    if (!components) fail('the image component inventory could not be read');
+    for (const excluded of components.excludedComponents ?? []) {
+      const pattern = excluded.installPathPattern;
+      if (typeof pattern !== 'string' || !pattern.startsWith('/')) {
+        fail(`${excluded.id} has no absolute install path pattern`);
+      }
+      const segments = pattern.split('/').slice(1);
+      const lastSegment = segments.pop();
+      if (!lastSegment || !lastSegment.includes('*')) {
+        fail(`${excluded.id} has an install path pattern without a wildcard last segment`);
+      }
+      const directory = `/${segments.join('/')}`;
+      const matches = globMatcher(lastSegment);
+      let entries;
+      try {
+        entries = readdirSync(join(root, directory));
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!matches.test(entry)) continue;
+        fail(`the image ships ${join(directory, entry)}, but the inventory excludes ${excluded.id}`);
+      }
+    }
+  });
+
   run('third-party-notices-content', () => {
     if (!closure || !components) fail('the distribution inventories could not be read');
     const notices = readText(docsPath('THIRD-PARTY-NOTICES.md'));
@@ -328,17 +361,20 @@ function main() {
         }
       }
     }
+    for (const excluded of components.excludedComponents ?? []) {
+      if (!headings.has(`### ${excluded.id}`)) fail(`the notices file has no ### ${excluded.id} section`);
+    }
   });
 
   run('source-offer-metadata', () => {
     const revision = process.env.SOURCE_REVISION ?? '';
-    if (!/^[0-9a-f]{40}$/.test(revision)) {
+    if (!SOURCE_REVISION_PATTERN.test(revision)) {
       fail('SOURCE_REVISION must be 40 lowercase hexadecimal characters');
     }
     const version = process.env.SOURCE_VERSION ?? '';
     if (version.trim() === '') fail('SOURCE_VERSION must be a non-empty string');
     const repository = process.env.SOURCE_REPOSITORY_URL ?? '';
-    if (!REPOSITORY_URL_PATTERN.test(repository.trim())) {
+    if (!SOURCE_REPOSITORY_URL_PATTERN.test(repository.trim())) {
       fail('SOURCE_REPOSITORY_URL must be an https://github.com/<owner>/<repo> URL so the source offer resolves');
     }
   });

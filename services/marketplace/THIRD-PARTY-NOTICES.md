@@ -809,15 +809,14 @@ If you are interested in licensing the Software, please contact www.widevine.com
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Excluded components
+
+The image does not ship the components listed in this section. Each entry records the licence that applies, the path the image must not contain, and why the corresponding source cannot be delivered with the image.
+
 ### ffmpeg
 
 - Component: `ffmpeg`
-- Playwright revision: `1013`
-- Browser version: `not stated by the browser manifest`
 - Title: `FFmpeg`
 - License: `LGPL-2.1`
-- Source: https://git.ffmpeg.org/ffmpeg.git
-- Corresponding source: upstream tag `n7.0.1`, unpatched; the shipped binary reports the tag and the exact configure flags, and statically links libvpx
-- Install path: `/ms-playwright/ffmpeg-1013`
-- Notices shipped by the bundle: `COPYING.LGPLv2.1`
-- Redistribution obligation: LGPL-2.1 section 4 requires conveying the complete corresponding source of the covered library whenever its object code is distributed, modified or not, alongside the licence text. The bundle ships only COPYING.LGPLv2.1, and Playwright publishes no build recipe or libvpx revision for revision 1013 (microsoft/playwright#18833), so source delivery for the shipped binary must be established before the image is published. See docs/licensing.md and issue #370.
+- Install path pattern: `/ms-playwright/ffmpeg-*`
+- Reason: Playwright publishes no build recipe and no libvpx revision for its FFmpeg build, so the corresponding source of the shipped binary cannot be assembled. LGPL-2.1 section 4 requires conveying that source with the object code, so the image does not ship the binary.

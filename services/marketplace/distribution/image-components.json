@@ -62,6 +62,12 @@
         "chromium.txt",
         "widevine-cdm.txt"
       ],
+      "versionEvidence": {
+        "file": "chrome-linux64/chrome",
+        "contains": [
+          "161.0.8219.4"
+        ]
+      },
       "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution; the WidevineCdm module the bundle ships is separately licensed and is not open source."
     },
     {
@@ -78,29 +84,22 @@
       "licenseTextFiles": [
         "chromium.txt"
       ],
-      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution."
-    },
-    {
-      "id": "ffmpeg",
-      "playwrightRevision": 1013,
-      "browserVersion": null,
-      "title": "FFmpeg",
-      "license": "LGPL-2.1",
-      "installPath": "/ms-playwright/ffmpeg-1013",
-      "sourceUrl": "https://git.ffmpeg.org/ffmpeg.git",
-      "sourceRef": "upstream tag `n7.0.1`, unpatched; the shipped binary reports the tag and the exact configure flags, and statically links libvpx",
-      "bundledNotices": [
-        "COPYING.LGPLv2.1"
-      ],
-      "licenseTextFiles": [],
       "versionEvidence": {
-        "file": "ffmpeg-linux",
+        "file": "chrome-headless-shell-linux64/chrome-headless-shell",
         "contains": [
-          "n7.0.1",
-          "playwright-build-1013"
+          "161.0.8219.4"
         ]
       },
-      "redistributionObligation": "LGPL-2.1 section 4 requires conveying the complete corresponding source of the covered library whenever its object code is distributed, modified or not, alongside the licence text. The bundle ships only COPYING.LGPLv2.1, and Playwright publishes no build recipe or libvpx revision for revision 1013 (microsoft/playwright#18833), so source delivery for the shipped binary must be established before the image is published. See docs/licensing.md and issue #370."
+      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution."
+    }
+  ],
+  "excludedComponents": [
+    {
+      "id": "ffmpeg",
+      "title": "FFmpeg",
+      "license": "LGPL-2.1",
+      "installPathPattern": "/ms-playwright/ffmpeg-*",
+      "reason": "Playwright publishes no build recipe and no libvpx revision for its FFmpeg build, so the corresponding source of the shipped binary cannot be assembled. LGPL-2.1 section 4 requires conveying that source with the object code, so the image does not ship the binary."
     }
   ]
 }

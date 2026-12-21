@@ -43,12 +43,15 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify \
     && rm -rf /var/lib/apt/lists/*
 # Follow Playwright's documented build-your-own-image approach; match the browser to the pinned npm package.
+# LGPL-2.1 section 4 requires the corresponding source of the FFmpeg bundle, and Playwright publishes no
+# build recipe for that build, so the image does not ship the binary.
 RUN ./node_modules/.bin/playwright install --with-deps chromium \
+    && rm -rf /ms-playwright/ffmpeg-* \
     && chown -R node:node /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /app/services/marketplace/dist ./dist
 COPY --chown=node:node services/marketplace/package.json ./package.json
-COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs services/marketplace/scripts/shopping-search-smoke.mjs services/marketplace/scripts/verify-image-distribution.mjs ./scripts/
+COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs services/marketplace/scripts/shopping-search-smoke.mjs services/marketplace/scripts/source-archive.mjs services/marketplace/scripts/verify-image-distribution.mjs services/marketplace/scripts/verify-source-archive.mjs ./scripts/
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

@@ -10,7 +10,9 @@
 !services/marketplace/scripts/
 !services/marketplace/scripts/marketplace-search-smoke.mjs
 !services/marketplace/scripts/shopping-search-smoke.mjs
+!services/marketplace/scripts/source-archive.mjs
 !services/marketplace/scripts/verify-image-distribution.mjs
+!services/marketplace/scripts/verify-source-archive.mjs
 !services/marketplace/THIRD-PARTY-NOTICES.md
 !services/marketplace/distribution/
 !services/marketplace/distribution/*.json

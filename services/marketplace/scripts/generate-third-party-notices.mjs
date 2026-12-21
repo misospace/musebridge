@@ -81,6 +81,18 @@ function browserSection(browser, licenseTexts) {
   return lines.join('\n');
 }
 
+function excludedComponentSection(excluded) {
+  return [
+    `### ${excluded.id}`,
+    '',
+    `- Component: \`${excluded.id}\``,
+    `- Title: \`${excluded.title}\``,
+    `- License: \`${excluded.license}\``,
+    `- Install path pattern: \`${excluded.installPathPattern}\``,
+    `- Reason: ${excluded.reason}`,
+  ].join('\n');
+}
+
 function renderNotices(closure, components, licenseTexts) {
   const blocks = [title, introduction];
   blocks.push(
@@ -101,6 +113,14 @@ function renderNotices(closure, components, licenseTexts) {
 
   blocks.push('## Browsers');
   for (const browser of components.browsers) blocks.push(browserSection(browser, licenseTexts));
+
+  blocks.push('## Excluded components');
+  blocks.push(
+    'The image does not ship the components listed in this section. Each entry records the licence that ' +
+      'applies, the path the image must not contain, and why the corresponding source cannot be delivered ' +
+      'with the image.',
+  );
+  for (const excluded of components.excludedComponents ?? []) blocks.push(excludedComponentSection(excluded));
 
   return `${blocks.join('\n\n')}\n`;
 }

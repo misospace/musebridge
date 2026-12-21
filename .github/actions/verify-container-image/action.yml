@@ -43,3 +43,9 @@ runs:
       env:
         IMAGE: ${{ inputs.image }}
       run: docker run --rm --network none --entrypoint node "$IMAGE" /app/scripts/verify-image-distribution.mjs
+    - name: Verify the source archive is publicly available
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      # This step reaches GitHub, so the container runs with the default network.
+      run: docker run --rm --entrypoint node "$IMAGE" /app/scripts/verify-source-archive.mjs

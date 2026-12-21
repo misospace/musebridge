@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -55,10 +56,19 @@ interface Browser {
   redistributionObligation: string;
 }
 
+interface ExcludedComponent {
+  id: string;
+  title: string;
+  license: string;
+  installPathPattern: string;
+  reason: string;
+}
+
 interface Components {
   baseImage: { reference: string; baseOs: string; notices: string };
   osPackages: OsPackage[];
   browsers: Browser[];
+  excludedComponents: ExcludedComponent[];
 }
 
 interface OsPackageInventoryEntry {
@@ -198,7 +208,9 @@ function buildSyntheticImage(root: string): void {
       writeFileSync(noticePath, `Synthetic ${browser.id} notice ${notice}.\n`);
     }
     if (browser.versionEvidence) {
-      writeFileSync(join(root, browser.installPath, browser.versionEvidence.file), `${browser.versionEvidence.contains.join(' ')}\n`);
+      const evidencePath = join(root, browser.installPath, browser.versionEvidence.file);
+      mkdirSync(dirname(evidencePath), { recursive: true });
+      writeFileSync(evidencePath, `${browser.versionEvidence.contains.join(' ')}\n`);
     }
   }
 }
@@ -212,11 +224,56 @@ function verifyImage(root: string, env: NodeJS.ProcessEnv = {}) {
   });
 }
 
+interface SourceArchiveModule {
+  sourceArchiveTarget: (env: NodeJS.ProcessEnv) => { repository: string; revision: string };
+  revisionArchiveUrl: (repository: string, revision: string) => string;
+  assertRevisionArchiveIsPublic: (url: string, options?: { fetchImpl?: typeof fetch; timeoutMs?: number }) => Promise<void>;
+}
+
+interface ArchiveServer {
+  url: string;
+  close: () => Promise<void>;
+}
+
+const sourceArchiveModuleUrl = pathToFileURL(join(scriptsDir, 'source-archive.mjs')).href;
+
+async function loadSourceArchive(): Promise<SourceArchiveModule> {
+  return (await import(sourceArchiveModuleUrl)) as SourceArchiveModule;
+}
+
+// The archive check is exercised against a loopback server, so the test never reaches the public
+// internet and never depends on a repository that happens to be reachable.
+async function startArchiveServer(respond: (response: ServerResponse) => void): Promise<ArchiveServer> {
+  const server = createServer((_request, response) => respond(response));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('the archive server did not bind a port');
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      }),
+  };
+}
+
 function findDuplicatedPackage() {
   const closure = readClosure();
   const entry = closure.packages.find((candidate) => (candidate.paths?.length ?? 0) > 1);
   if (entry === undefined) throw new Error('the closure carries no duplicated package to test with');
   return entry;
+}
+
+function findExcludedComponent(): ExcludedComponent {
+  const excluded = readComponents().excludedComponents[0];
+  if (excluded === undefined) throw new Error('the inventory records no excluded component to test with');
+  return excluded;
+}
+
+// The inventory names the excluded paths as a wildcard, so the test ships one concrete bundle.
+function excludedInstallPath(excluded: ExcludedComponent, revision: string): string {
+  return excluded.installPathPattern.replace('*', revision);
 }
 
 describe('npm production closure inventory', () => {
@@ -324,6 +381,16 @@ describe('third-party notices document', () => {
 
     expect(notices).toContain(readFileSync(join(licenseTextsDir, 'chromium.txt'), 'utf8'));
   });
+
+  it('names every excluded component', () => {
+    const components = readComponents();
+    const notices = readFileSync(noticesPath, 'utf8');
+    const headings = new Set(notices.split('\n').filter((line) => line.startsWith('### ')));
+
+    for (const excluded of components.excludedComponents) {
+      expect(headings.has(`### ${excluded.id}`), excluded.id).toBe(true);
+    }
+  });
 });
 
 describe('image distribution verifier', () => {
@@ -338,6 +405,7 @@ describe('image distribution verifier', () => {
       expect(result.stdout).toContain('PASS npm-production-closure');
       expect(result.stdout).toContain('PASS os-package-licensing');
       expect(result.stdout).toContain('PASS third-party-notices-content');
+      expect(result.stdout).toContain('PASS excluded-components');
       expect(result.stdout).toContain('PASS source-offer-metadata');
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -436,6 +504,26 @@ describe('image distribution verifier', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL browser-install-paths');
       expect(result.stderr).toContain(browser.versionEvidence.contains[0]!);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the image ships an excluded component', () => {
+    const excluded = findExcludedComponent();
+    const installPath = excludedInstallPath(excluded, '1013');
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const bundlePath = join(root, installPath);
+      mkdirSync(bundlePath, { recursive: true });
+      writeFileSync(join(bundlePath, 'ffmpeg-linux'), 'synthetic excluded bundle\n');
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL excluded-components');
+      expect(result.stderr).toContain(installPath);
+      expect(result.stderr).toContain(excluded.id);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -563,6 +651,100 @@ describe('image distribution verifier', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('source archive availability', () => {
+  it('accepts an archive that answers with gzip bytes', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'application/x-gzip' });
+      response.end(Buffer.from([0x1f, 0x8b, 0x08, 0x00]));
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).resolves.toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects an archive the repository does not serve', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const server = await startArchiveServer((response) => {
+      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.end('not found');
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /answered with status 404/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects an archive that is not a gzip archive', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end('<html>not an archive</html>');
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /did not answer with a gzip archive/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('names the commit archive of the offered revision', async () => {
+    const { revisionArchiveUrl, sourceArchiveTarget } = await loadSourceArchive();
+
+    const target = sourceArchiveTarget({
+      SOURCE_REPOSITORY_URL: 'https://github.com/misospace/musebridge',
+      SOURCE_REVISION: 'a'.repeat(40),
+    });
+
+    expect(target).toEqual({ repository: 'https://github.com/misospace/musebridge', revision: 'a'.repeat(40) });
+    expect(revisionArchiveUrl(target.repository, target.revision)).toBe(
+      `https://github.com/misospace/musebridge/archive/${'a'.repeat(40)}.tar.gz`,
+    );
+  });
+
+  it('rejects a source repository URL that is not a GitHub repository', async () => {
+    const { sourceArchiveTarget } = await loadSourceArchive();
+    const revision = 'a'.repeat(40);
+
+    expect(() => sourceArchiveTarget({ SOURCE_REPOSITORY_URL: '', SOURCE_REVISION: revision })).toThrow(
+      /SOURCE_REPOSITORY_URL/,
+    );
+    expect(() =>
+      sourceArchiveTarget({ SOURCE_REPOSITORY_URL: 'https://gitlab.com/misospace/musebridge', SOURCE_REVISION: revision }),
+    ).toThrow(/SOURCE_REPOSITORY_URL/);
+  });
+
+  it('rejects a source revision that is not a commit hash', async () => {
+    const { sourceArchiveTarget } = await loadSourceArchive();
+    const repository = 'https://github.com/misospace/musebridge';
+
+    expect(() => sourceArchiveTarget({ SOURCE_REPOSITORY_URL: repository, SOURCE_REVISION: 'not-a-revision' })).toThrow(
+      /SOURCE_REVISION/,
+    );
+    expect(() =>
+      sourceArchiveTarget({ SOURCE_REPOSITORY_URL: repository, SOURCE_REVISION: 'A'.repeat(40) }),
+    ).toThrow(/SOURCE_REVISION/);
+  });
+
+  it('fails the verification script when the source repository URL is empty', () => {
+    const result = runScript('verify-source-archive.mjs', [], {
+      SOURCE_REPOSITORY_URL: '',
+      SOURCE_REVISION: 'a'.repeat(40),
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('FAIL source-archive-availability');
+    expect(result.stderr).toContain('SOURCE_REPOSITORY_URL');
   });
 });
 
