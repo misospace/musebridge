@@ -27,6 +27,13 @@ export class TicketmasterHttpError extends Error {
   }
 }
 
+export class TicketmasterDecodeError extends Error {
+  constructor() {
+    super('The Ticketmaster response carried a number that underflowed to zero.');
+    this.name = 'TicketmasterDecodeError';
+  }
+}
+
 export class TicketmasterClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -77,8 +84,45 @@ export class TicketmasterClient {
       headers: { Accept: 'application/json' }, signal
     });
     if (!response.ok) throw await responseError(response);
-    return response.json();
+    const body = await response.text();
+    assertNumbersDecodeFaithfully(body);
+    return JSON.parse(body);
   }
+}
+
+// A JSON number token that states a nonzero amount but decodes to zero underflowed:
+// `1e-400` decodes to +0 and `-1e-400` to -0, and after decoding neither can be told
+// apart from a genuine zero. The audit runs over the raw body before parsing, so an
+// underflowed number refuses the response instead of becoming a published zero the
+// provider never stated (#367).
+function assertNumbersDecodeFaithfully(body: string): void {
+  let inString = false;
+  let escaped = false;
+  let tokenStart = -1;
+  const endToken = (end: number): void => {
+    const token = body.slice(tokenStart, end);
+    tokenStart = -1;
+    // A token with no nonzero digit states zero and decodes faithfully; any other token
+    // that decodes to zero lost the magnitude it stated.
+    if (/[1-9]/.test(token) && Number(token) === 0) throw new TicketmasterDecodeError();
+  };
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i] ?? '';
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') { inString = true; continue; }
+    if (tokenStart === -1) {
+      if (char === '-' || (char >= '0' && char <= '9')) tokenStart = i;
+      continue;
+    }
+    if (char === '-' || char === '+' || char === '.' || char === 'e' || char === 'E' || (char >= '0' && char <= '9')) continue;
+    endToken(i);
+  }
+  if (tokenStart !== -1) endToken(body.length);
 }
 
 async function responseError(response: Response): Promise<TicketmasterHttpError> {

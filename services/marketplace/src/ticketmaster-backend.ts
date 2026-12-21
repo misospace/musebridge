@@ -1,6 +1,6 @@
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
-import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
+import { TicketmasterClient, TicketmasterDecodeError, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
@@ -88,6 +88,9 @@ export class TicketmasterEventsBackend implements EventsBackend {
 
 function mapError(error: unknown): ProviderError {
   if (error instanceof ProviderError) return error;
+  if (error instanceof TicketmasterDecodeError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster response carried a number that underflowed to zero.');
+  }
   if (error instanceof TicketmasterHttpError) {
     if (error.status === 401 || error.status === 403) return new ProviderError('AUTH_EXPIRED', 'Ticketmaster authentication has expired.');
     if (error.status === 404) return new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster event was not found.');

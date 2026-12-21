@@ -600,5 +600,36 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     const ranges = [{ min: '0x10', max: 20 }, { currency: 'USD', min: 10, max: 20 }];
     expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
   });
+
+  const rawUnderflow = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response carried a number that underflowed to zero.' };
+  // A raw body keeps the provider's own numeric token: `1e-400` decodes to +0 and `-1e-400` to -0.
+  const rawBackend = (body: string) => new TicketmasterEventsBackend({
+    apiKey: 'synthetic',
+    fetchImpl: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })
+  });
+
+  it.each([
+    ['a positive underflow', '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":50}]}]}}'],
+    ['a negative underflow', '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":50,"max":-1e-400}]}]}}']
+  ])('refuses a raw search body carrying %s', async (_label, body) => {
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it.each([
+    ['a positive underflow', '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400}]}'],
+    ['a negative underflow', '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":-1e-400}]}']
+  ])('refuses a raw fetch body carrying %s', async (_label, body) => {
+    await expect(rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('keeps a raw genuine zero bound through the audit', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":0,"max":0.000}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 0, currency: 'USD' });
+  });
+
+  it('does not audit digits that sit inside a string', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic 1e-400 night","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
 });
 
