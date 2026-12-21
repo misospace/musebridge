@@ -567,6 +567,123 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
   });
 });
 
+describe('EbayShoppingBackend shipping cost grammar (#363)', () => {
+  const DESTINATION: EbayDeliveryDestination = { country: 'CA', postalCode: 'T2P1G9' };
+  const ECHO = { shipToLocationUsedForEstimate: { country: 'CA', postalCode: 'T2P1G9' } };
+  const row = (itemId: string, extra: Record<string, unknown> = {}) => ({
+    itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`,
+    price: { value: '10.00', currency: 'USD' }, ...extra
+  });
+  const page = (...rows: unknown[]) => ({ itemSummaries: rows, total: rows.length });
+  const stub = (payload: unknown, destination?: EbayDeliveryDestination) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    destination,
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const costRow = (itemId: string, value: unknown) => row(itemId, {
+    shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value, currency: 'USD' } }]
+  });
+  // A refused shipping cost is a typed upstream error, never a dropped row and never a cost.
+  const upstreamError = async (request: Promise<unknown>): Promise<ProviderError> => {
+    const error = await request.then(
+      () => { throw new Error('expected the eBay request to reject'); },
+      (thrown: unknown) => thrown as ProviderError
+    );
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.code).toBe('UPSTREAM_ERROR');
+    expect(error.message).toMatch(/malformed shipping cost/i);
+    return error;
+  };
+
+  it('maps a valid decimal shipping cost to its amount', async () => {
+    const offers = await stub(page(
+      costRow('v1|8301|0', '3.25'),
+      costRow('v1|8302|0', '7.50'),
+      costRow('v1|8303|0', '12.00')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([3.25, 7.5, 12]);
+  });
+
+  it('keeps an all-zero decimal a literal zero', async () => {
+    const offers = await stub(page(
+      costRow('v1|8310|0', '0'),
+      costRow('v1|8311|0', '0.00'),
+      costRow('v1|8312|0', '00.00')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ['a hexadecimal literal', '0x10'],
+    ['an exponent form', '1e3'],
+    ['a non-numeric string', 'abc'],
+    ['a whitespace-padded decimal', ' 3.25 '],
+    ['a whitespace-only string', ' '],
+    ['a negative amount', '-5'],
+    ['a signed amount', '+5'],
+    ['a leading-dot amount', '.5'],
+    ['a numeric value', 12.5],
+    ['a boolean value', true],
+    ['an object value', { amount: '3.25' }]
+  ])('refuses %s as a typed upstream error instead of publishing a cost', async (_label, value) => {
+    await upstreamError(stub(page(costRow('v1|8320|0', value))).search(searchInput, signal()));
+  });
+
+  it('refuses a malformed shipping cost on the fetch path too', async () => {
+    await upstreamError(stub(costRow('v1|8330|0', '0x10'))
+      .fetch(shoppingFetchInputSchema.parse({ id: 'v1|8330|0' }), signal()));
+  });
+
+  it('refuses a decimal that states a positive amount but underflows to zero', async () => {
+    const underflow = `0.${'0'.repeat(323)}1`;
+    await upstreamError(stub(page(costRow('v1|8340|0', underflow))).search(searchInput, signal()));
+  });
+
+  it('keeps an unspecified shipping cost null and never a free cost', async () => {
+    const offers = await stub(page(
+      row('v1|8350|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { currency: 'USD' } }] }),
+      row('v1|8351|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: null, currency: 'USD' } }] }),
+      row('v1|8352|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '', currency: 'USD' } }] })
+    )).search(searchInput, signal());
+    expect(offers).toHaveLength(3);
+    for (const offer of offers) {
+      const parsed = productOfferSchema.parse(offer);
+      expect(parsed.shipping_cost).toBeNull();
+      expect(parsed.shipping_currency).toBeNull();
+    }
+  });
+
+  it('takes the amount from the FREE marker and never reads the value behind it', async () => {
+    const offers = await stub(page(
+      row('v1|8360|0', { shippingOptions: [{ shippingCostType: 'FREE', shippingCost: { value: '0.00', currency: 'USD' } }] }),
+      row('v1|8361|0', { shippingOptions: [{ shippingCostType: 'FREE', shippingCost: { value: 'not-a-decimal', currency: 'USD' } }] })
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([0, 0]);
+  });
+
+  it('keeps a FREE marker without any shipping cost object at null', async () => {
+    const offers = await stub(page(
+      row('v1|8370|0', { shippingOptions: [{ shippingCostType: 'FREE' }] }),
+      row('v1|8371|0')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([null, null]);
+  });
+
+  it('keeps the destination evidence classification unchanged for a valid cost', async () => {
+    const offers = await stub(page(
+      row('v1|8380|0', { shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO }] }),
+      row('v1|8381|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '3.25', currency: 'USD' } }] })
+    ), DESTINATION).search(searchInput, signal());
+    const parsed = offers.map((offer) => productOfferSchema.parse(offer));
+    expect(parsed[0]!.shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'single' });
+    expect(parsed[1]!.shipping_evidence).toEqual({ destination: 'requested_unverified', service: 'single' });
+  });
+});
+
 describe('EbayShoppingBackend stock availability from item detail (#351)', () => {
   const baseItem = () => fixture('item-success.json');
   const stub = (payload: unknown) => new EbayShoppingBackend({
