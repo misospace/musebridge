@@ -524,3 +524,81 @@ describe('eventAvailabilitySchema timing consistency (#282)', () => {
   });
 });
 
+describe('TicketmasterEventsBackend price range bound validation (#367)', () => {
+  const malformed = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster event carried a malformed price range bound.' };
+  const row = (priceRanges: unknown) => ({ id: 'b1', name: 'Synthetic Bound', url: 'https://www.ticketmaster.com/event/b1', priceRanges });
+  const searched = (priceRanges: unknown) => stubBackend(searchPayload([row(priceRanges)])).search(searchInput, signal());
+  const fetched = (priceRanges: unknown) => stubBackend(row(priceRanges)).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal());
+
+  it.each([
+    [25.5, 25.5],
+    [95, 95],
+    [0, 0],
+    ['25.5', 25.5],
+    ['95', 95],
+    ['0', 0],
+    ['0.0', 0],
+    ['0.00', 0],
+    ['00.00', 0]
+  ])('maps the bound %o to %o', async (bound, expected) => {
+    const ranges = [{ currency: 'USD', min: bound, max: bound }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: expected, price_max: expected, currency: 'USD' });
+    expect(await fetched(ranges)).toMatchObject({ price_min: expected, price_max: expected, currency: 'USD' });
+  });
+
+  it.each([
+    ['a hex-looking string', '0x10'],
+    ['a non-numeric string', 'abc'],
+    ['a signed string', '-5'],
+    ['an exponent string', '1e3'],
+    ['a trailing-dot string', '12.'],
+    ['a padded string', ' 12.50 '],
+    ['a grouped string', '1,000.00'],
+    ['a negative number', -5],
+    ['a boolean', true],
+    ['an array', []],
+    ['an object', {}],
+    ['an underflowing decimal', `0.${'0'.repeat(323)}1`]
+  ])('refuses the event when a bound carries %s', async (_label, bound) => {
+    await expect(searched([{ currency: 'USD', min: bound }])).rejects.toMatchObject(malformed);
+    await expect(fetched([{ currency: 'USD', min: bound }])).rejects.toMatchObject(malformed);
+  });
+
+  it('refuses the event when the max bound carries a malformed amount', async () => {
+    await expect(searched([{ currency: 'USD', min: 10, max: '0x10' }])).rejects.toMatchObject(malformed);
+    await expect(fetched([{ currency: 'USD', min: 10, max: '0x10' }])).rejects.toMatchObject(malformed);
+  });
+
+  it.each([
+    ['an absent bound', undefined],
+    ['a null bound', null],
+    ['an empty string bound', ''],
+    ['a whitespace-only bound', '   ']
+  ])('keeps %s stating no bound', async (_label, bound) => {
+    const ranges = [{ currency: 'USD', min: bound, max: 50 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: null, price_max: 50, currency: 'USD' });
+    expect(await fetched(ranges)).toMatchObject({ price_min: null, price_max: 50, currency: 'USD' });
+  });
+
+  it('refuses the event when a later currency-carrying range carries a malformed bound', async () => {
+    const ranges = [{ currency: 'USD', min: 10, max: 20 }, { currency: 'EUR', min: '0x10' }];
+    await expect(searched(ranges)).rejects.toMatchObject(malformed);
+    await expect(fetched(ranges)).rejects.toMatchObject(malformed);
+  });
+
+  it('takes the first range that states a bound and keeps a later usable range out', async () => {
+    const ranges = [{ currency: 'USD', min: 10, max: 20 }, { currency: 'EUR', min: 30, max: 40 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('skips a range that states no bound and takes the next range that does', async () => {
+    const ranges = [{ currency: 'USD' }, { currency: 'EUR', min: 5, max: 7 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 5, price_max: 7, currency: 'EUR' });
+  });
+
+  it('ignores a malformed bound in a range that carries no currency', async () => {
+    const ranges = [{ min: '0x10', max: 20 }, { currency: 'USD', min: 10, max: 20 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+});
+

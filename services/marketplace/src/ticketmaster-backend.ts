@@ -2,7 +2,7 @@ import { ProviderError, type EventsBackend, type EventsSearchPage } from './back
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
 import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
-import { isoWithOffset } from './provider-parse.js';
+import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
 export class TicketmasterEventsBackend implements EventsBackend {
   readonly name = 'ticketmaster';
@@ -278,29 +278,39 @@ function statusFromCode(value: unknown): EventAvailability['status'] {
   return EVENT_STATUS.get(value.trim().toLowerCase()) ?? 'unknown';
 }
 
-function finiteOrNull(value: unknown): number | null {
-  // Coercion trap: Number(null) and Number('') are 0, so an absent or empty bound must be
-  // rejected before coercion rather than defaulted to free.
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const num = Number(value);
-    return Number.isFinite(num) ? num : null;
+const MALFORMED_PRICE_BOUND = 'The Ticketmaster event carried a malformed price range bound.';
+
+// A price-range bound states an amount or nothing at all. A bound that states something the
+// decimal grammar cannot read is provider drift, and refusing the event beats publishing a
+// coerced amount the provider never stated (#367).
+function readPriceBound(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') {
+    // A blank bound states no amount; a stated amount must read as a plain decimal.
+    if (value.trim() === '') return null;
+    const amount = parseDecimalAmount(value);
+    if (amount !== null) return amount;
+  } else if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    // Normalize negative zero so a published bound is never a signed zero.
+    return value === 0 ? 0 : value;
   }
-  return null;
+  throw new ProviderError('UPSTREAM_ERROR', MALFORMED_PRICE_BOUND);
 }
 
 function priceFromRanges(value: unknown): { min: number | null; max: number | null; currency: string | null } {
   if (!Array.isArray(value)) return { min: null, max: null, currency: null };
+  let selected: { min: number | null; max: number | null; currency: string } | null = null;
   for (const range of value) {
     if (!range || typeof range !== 'object') continue;
     const record = range as Record<string, any>;
     if (typeof record.currency !== 'string' || !record.currency) continue;
-    const min = finiteOrNull(record.min);
-    const max = finiteOrNull(record.max);
-    if (min === null && max === null) continue;
-    return { min, max, currency: record.currency };
+    // Every currency-carrying range is read: a malformed bound in a later range refuses the
+    // event even when an earlier range already supplied usable bounds.
+    const min = readPriceBound(record.min);
+    const max = readPriceBound(record.max);
+    if (selected === null && (min !== null || max !== null)) selected = { min, max, currency: record.currency };
   }
-  return { min: null, max: null, currency: null };
+  return selected ?? { min: null, max: null, currency: null };
 }
 
 function venueName(item: Record<string, any>): string | null {
