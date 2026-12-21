@@ -1,6 +1,6 @@
 import { ProviderError, type EventsBackend, type EventsSearchPage } from './backend.js';
 import { calendarDateSchema, eventAvailabilitySchema, type EventAvailability, type EventsSearchCoverage, type EventsSearchSort } from './domain.js';
-import { TicketmasterClient, TicketmasterHttpError, isTicketmasterUnderflowSentinel, type TicketmasterClientOptions } from './ticketmaster.js';
+import { TicketmasterClient, TicketmasterHttpError, type TicketmasterClientOptions, type TicketmasterUnderflow } from './ticketmaster.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 import { isoWithOffset, parseDecimalAmount } from './provider-parse.js';
 
@@ -22,7 +22,7 @@ export class TicketmasterEventsBackend implements EventsBackend {
         // it, the provider serves its default page 0, so the expected echoed page number
         // is 0 either way and the conflict check below always holds.
         const expectedPageIndex = input.page ?? 0;
-        const payload = await this.client.searchEvents(input.query, {
+        const { payload, underflowed } = await this.client.searchEvents(input.query, {
           ...(input.city !== undefined ? { city: input.city } : {}),
           ...(input.start_date !== undefined ? { startDate: input.start_date } : {}),
           ...(input.end_date !== undefined ? { endDate: input.end_date } : {}),
@@ -32,13 +32,14 @@ export class TicketmasterEventsBackend implements EventsBackend {
           ...(input.sort !== undefined ? { sort: EVENT_SORT.get(input.sort)! } : {}),
           ...(input.page !== undefined ? { pageIndex: input.page } : {}),
           limit: input.limit
-        }, requestSignal) as { _embedded?: { events?: unknown }; page?: unknown };
-        const pageMeta = readPageMeta(payload?.page, expectedPageIndex);
-        const embedded = payload?._embedded?.events;
+        }, requestSignal);
+        const envelope = payload as { _embedded?: { events?: unknown }; page?: unknown };
+        const pageMeta = readPageMeta(envelope?.page, expectedPageIndex, underflowed);
+        const embedded = envelope?._embedded?.events;
         if (Array.isArray(embedded) && embedded.length > 0) {
           const events: EventAvailability[] = [];
           for (const item of embedded) {
-            const event = mapEvent(item);
+            const event = mapEvent(item, underflowed);
             // An unmappable row is schema drift, not a result to skip: silently dropping rows
             // turns a nonempty provider page into a partial or empty success indistinguishable
             // from a genuine no-results search, hiding provider drift from availability
@@ -71,8 +72,8 @@ export class TicketmasterEventsBackend implements EventsBackend {
       try {
         const id = input.id ?? eventIdFromUrl(input.url!);
         if (!id) throw new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster event URL does not contain an event id.');
-        const item = await this.client.getEvent(id, requestSignal);
-        const event = mapEvent(item);
+        const { payload, underflowed } = await this.client.getEvent(id, requestSignal);
+        const event = mapEvent(payload, underflowed);
         if (!event) throw new ProviderError('UPSTREAM_ERROR', 'The Ticketmaster event could not be mapped to an availability record.');
         return event;
       } catch (error) {
@@ -120,7 +121,7 @@ interface PageMeta {
 // cannot read never becomes a success with coverage quietly omitted. An echoed `number` that
 // differs from the requested page (a provider clamp or redirect included) is a conflict:
 // rows served at one page are never reported as another page.
-function readPageMeta(value: unknown, expectedPageIndex: number): PageMeta | undefined {
+function readPageMeta(value: unknown, expectedPageIndex: number, underflowed: TicketmasterUnderflow): PageMeta | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value)) throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
   const record = value as Record<string, unknown>;
@@ -128,6 +129,7 @@ function readPageMeta(value: unknown, expectedPageIndex: number): PageMeta | und
   for (const field of ['size', 'totalElements', 'totalPages', 'number'] as const) {
     const raw = record[field];
     if (raw === undefined) continue;
+    if (underflowed.isUnderflowed(record, field)) throw new ProviderError('UPSTREAM_ERROR', UNDERFLOWED_NUMBER);
     const valid = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 && (field !== 'size' || raw >= 1);
     if (!valid) throw new ProviderError('UPSTREAM_ERROR', PAGE_METADATA_DRIFT);
     meta[field] = raw;
@@ -228,7 +230,7 @@ function confirmedLocalDate(item: Record<string, any>): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-function mapEvent(value: unknown): EventAvailability | null {
+function mapEvent(value: unknown, underflowed: TicketmasterUnderflow): EventAvailability | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
   const id = typeof item.id === 'string' ? item.id : '';
@@ -236,7 +238,7 @@ function mapEvent(value: unknown): EventAvailability | null {
   const url = item.url;
   if (!id || typeof name !== 'string' || typeof url !== 'string') return null;
 
-  const price = priceFromRanges(item.priceRanges);
+  const price = priceFromRanges(item.priceRanges, underflowed);
   const startsAt = isoWithOffset(item.dates?.start?.dateTime);
   const localDate = confirmedLocalDate(item);
   const event = {
@@ -283,10 +285,11 @@ const UNDERFLOWED_NUMBER = 'The Ticketmaster response carried a number that unde
 
 // A price-range bound states an amount or nothing at all. A bound that states something the
 // decimal grammar cannot read is provider drift, and refusing the event beats publishing a
-// coerced amount the provider never stated (#367). A bound the client preserved as an
-// underflow is refused here, where the mapper examines an applicable bound (#367).
-function readPriceBound(value: unknown): number | null {
-  if (isTicketmasterUnderflowSentinel(value)) {
+// coerced amount the provider never stated (#367). A bound the client marked as underflowed is
+// refused here, where the mapper examines an applicable bound, so an underflowed bound never
+// passes for a genuine zero (#367).
+function readPriceBound(value: unknown, parent: object, key: string, underflowed: TicketmasterUnderflow): number | null {
+  if (underflowed.isUnderflowed(parent, key)) {
     throw new ProviderError('UPSTREAM_ERROR', UNDERFLOWED_NUMBER);
   }
   if (value === undefined || value === null) return null;
@@ -302,7 +305,7 @@ function readPriceBound(value: unknown): number | null {
   throw new ProviderError('UPSTREAM_ERROR', MALFORMED_PRICE_BOUND);
 }
 
-function priceFromRanges(value: unknown): { min: number | null; max: number | null; currency: string | null } {
+function priceFromRanges(value: unknown, underflowed: TicketmasterUnderflow): { min: number | null; max: number | null; currency: string | null } {
   if (!Array.isArray(value)) return { min: null, max: null, currency: null };
   let selected: { min: number | null; max: number | null; currency: string } | null = null;
   for (const range of value) {
@@ -311,8 +314,8 @@ function priceFromRanges(value: unknown): { min: number | null; max: number | nu
     if (typeof record.currency !== 'string' || !record.currency) continue;
     // Every currency-carrying range is read: a malformed bound in a later range refuses the
     // event even when an earlier range already supplied usable bounds.
-    const min = readPriceBound(record.min);
-    const max = readPriceBound(record.max);
+    const min = readPriceBound(record.min, record, 'min', underflowed);
+    const max = readPriceBound(record.max, record, 'max', underflowed);
     if (selected === null && (min !== null || max !== null)) selected = { min, max, currency: record.currency };
   }
   return selected ?? { min: null, max: null, currency: null };

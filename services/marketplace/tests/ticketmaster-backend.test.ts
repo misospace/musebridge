@@ -654,5 +654,30 @@ describe('TicketmasterEventsBackend price range bound validation (#367)', () => 
     const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"min":1e-400,"max":20}]}';
     expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: null, price_max: null, currency: null });
   });
+
+  it('refuses a raw body whose ignored field carries an invalid number token', async () => {
+    // `01e-400` is not valid JSON. The decoder must reject the body, never rewrite the token
+    // into a shape that parses where the original decoder refused.
+    const invalid = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster request failed.' };
+    const searchBody = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","scores":[01e-400],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(invalid);
+    const fetchBody = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","scores":[01e-400]}';
+    await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(invalid);
+  });
+
+  it('refuses a search whose page container underflows instead of succeeding without coverage', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":1e-400}';
+    await expect(rawBackend(body).search(searchInput, signal()))
+      .rejects.toMatchObject({ code: 'UPSTREAM_ERROR', message: 'The Ticketmaster search response carried unrecognized page metadata.' });
+  });
+
+  it('refuses a search whose page metadata count underflows', async () => {
+    // An underflowed count is never a verified zero: with events it is drift, and an empty page
+    // never resolves to a verified empty success on an underflowed total.
+    const withEvents = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":{"size":10,"totalElements":1e-400,"totalPages":1,"number":0}}';
+    await expect(rawBackend(withEvents).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+    const empty = '{"page":{"size":10,"totalElements":1e-400,"totalPages":0,"number":0}}';
+    await expect(rawBackend(empty).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
 });
 

@@ -46,7 +46,7 @@ export class TicketmasterClient {
     this.apiKey = options.apiKey;
   }
 
-  async searchEvents(query: string, options: TicketmasterSearchOptions, signal?: AbortSignal): Promise<unknown> {
+  async searchEvents(query: string, options: TicketmasterSearchOptions, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
     const params = new URLSearchParams({ apikey: this.apiKey, keyword: query, size: String(options.limit) });
     if (options.city !== undefined) params.set('city', options.city);
     // The user-supplied bounds are calendar dates (YYYY-MM-DD), not instants. Mapping them to
@@ -67,71 +67,170 @@ export class TicketmasterClient {
     return this.apiRequest(`/discovery/v2/events.json?${params}`, signal);
   }
 
-  async getEvent(id: string, signal?: AbortSignal): Promise<unknown> {
+  async getEvent(id: string, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
     const params = new URLSearchParams({ apikey: this.apiKey });
     return this.apiRequest(`/discovery/v2/events/${encodeURIComponent(id)}.json?${params}`, signal);
   }
 
-  private async apiRequest(path: string, signal?: AbortSignal): Promise<unknown> {
+  private async apiRequest(path: string, signal?: AbortSignal): Promise<TicketmasterDecodedResponse> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       headers: { Accept: 'application/json' }, signal
     });
     if (!response.ok) throw await responseError(response);
     const body = await response.text();
-    return JSON.parse(preserveUnderflowedNumbers(body));
+    const payload = JSON.parse(body);
+    return { payload, underflowed: markUnderflowedNumbers(body, payload) };
   }
 }
 
 // A JSON number that states a nonzero amount but decodes to zero (`1e-400` -> +0) is
-// indistinguishable from a genuine zero after decoding. Rather than refuse the whole response,
-// each is rewritten to a sentinel the mapper refuses only where it examines an applicable price
-// bound, so underflow past the limit or in a currency-less range cannot fail the result (#367).
-const UNDERFLOW_SENTINEL_KEY = '__ticketmasterUnderflow';
-const UNDERFLOW_SENTINEL_JSON = `{"${UNDERFLOW_SENTINEL_KEY}":true}`;
+// indistinguishable from a genuine zero after decoding. The response is never rewritten, so a
+// malformed field stays malformed; instead each underflowed number is recorded by the identity of
+// the object and key that carried it. The mapper consults those marks only where it examines an
+// applicable price bound or page-metadata count, so underflow past the caller's limit or in a
+// currency-less range cannot fail the result, and no value ever takes on a shape a validator
+// would accept (#367).
+export class TicketmasterUnderflow {
+  private readonly marks = new Map<object, Set<string | number>>();
 
-export function isTicketmasterUnderflowSentinel(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    && (value as Record<string, unknown>)[UNDERFLOW_SENTINEL_KEY] === true;
+  mark(parent: object, key: string | number): void {
+    let keys = this.marks.get(parent);
+    if (keys === undefined) {
+      keys = new Set();
+      this.marks.set(parent, keys);
+    }
+    keys.add(key);
+  }
+
+  isUnderflowed(parent: object, key: string | number): boolean {
+    return this.marks.get(parent)?.has(key) === true;
+  }
 }
 
-function preserveUnderflowedNumbers(body: string): string {
-  const ranges: Array<[number, number]> = [];
-  let inString = false;
-  let escaped = false;
-  let tokenStart = -1;
-  const endToken = (end: number): void => {
-    const start = tokenStart;
-    const token = body.slice(start, end);
-    tokenStart = -1;
-    // Only the significand states an amount, so `0e-400` is a genuine zero, not underflow.
+export interface TicketmasterDecodedResponse {
+  payload: unknown;
+  underflowed: TicketmasterUnderflow;
+}
+
+// A path segment from the response root to a value: an object key or an array index.
+type PathSegment = { key: string } | { index: number };
+
+// Scan the raw body for underflowed number tokens and resolve each to the decoded object and key
+// that carried it. Runs only after JSON.parse succeeds, so the structure walked is guaranteed
+// valid JSON and an invalid body is never silently repaired. Only the significand states an
+// amount, so `0e-400` is a genuine zero and is never marked.
+function markUnderflowedNumbers(body: string, payload: unknown): TicketmasterUnderflow {
+  const underflowed = new TicketmasterUnderflow();
+  const paths: PathSegment[][] = [];
+  scanValue(body, 0, [], paths);
+  for (const path of paths) {
+    if (path.length === 0) continue;
+    let parent: unknown = payload;
+    for (let i = 0; i < path.length - 1; i++) {
+      const segment = path[i]!;
+      if ('index' in segment) {
+        if (!Array.isArray(parent)) { parent = undefined; break; }
+        parent = parent[segment.index];
+      } else {
+        if (parent === null || typeof parent !== 'object') { parent = undefined; break; }
+        parent = (parent as Record<string, unknown>)[segment.key];
+      }
+    }
+    const last = path[path.length - 1]!;
+    if (parent !== null && typeof parent === 'object' && !Array.isArray(parent)) {
+      underflowed.mark(parent, 'key' in last ? last.key : last.index);
+    }
+  }
+  return underflowed;
+}
+
+function scanValue(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
+  pos = skipWhitespace(body, pos);
+  const char = body[pos] ?? '';
+  if (char === '{') return scanObject(body, pos + 1, path, paths);
+  if (char === '[') return scanArray(body, pos + 1, path, paths);
+  if (char === '"') return skipString(body, pos);
+  if (char === '-' || (char >= '0' && char <= '9')) {
+    const end = scanNumber(body, pos);
+    const token = body.slice(pos, end);
     const significand = token.split(/[eE]/)[0] ?? token;
-    if (/[1-9]/.test(significand) && Number(token) === 0) ranges.push([start, end]);
-  };
-  for (let i = 0; i < body.length; i++) {
+    if (/[1-9]/.test(significand) && Number(token) === 0) paths.push(path);
+    return end;
+  }
+  if (body.startsWith('true', pos)) return pos + 4;
+  if (body.startsWith('false', pos)) return pos + 5;
+  if (body.startsWith('null', pos)) return pos + 4;
+  return pos + 1;
+}
+
+function scanObject(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
+  pos = skipWhitespace(body, pos);
+  if (body[pos] === '}') return pos + 1;
+  while (true) {
+    pos = skipWhitespace(body, pos);
+    if (body[pos] !== '"') break;
+    const key = readStringValue(body, pos);
+    pos = skipWhitespace(body, key.end);
+    if (body[pos] === ':') pos++;
+    pos = scanValue(body, pos, [...path, { key: key.value }], paths);
+    pos = skipWhitespace(body, pos);
+    if (body[pos] === ',') { pos++; continue; }
+    break;
+  }
+  return pos + 1;
+}
+
+function scanArray(body: string, pos: number, path: PathSegment[], paths: PathSegment[][]): number {
+  pos = skipWhitespace(body, pos);
+  if (body[pos] === ']') return pos + 1;
+  let index = 0;
+  while (true) {
+    pos = scanValue(body, pos, [...path, { index }], paths);
+    pos = skipWhitespace(body, pos);
+    if (body[pos] === ',') { pos++; index++; continue; }
+    break;
+  }
+  return pos + 1;
+}
+
+function skipWhitespace(body: string, pos: number): number {
+  while (pos < body.length) {
+    const char = body[pos] ?? '';
+    if (char === ' ' || char === '\t' || char === '\n' || char === '\r') pos++;
+    else break;
+  }
+  return pos;
+}
+
+function skipString(body: string, pos: number): number {
+  let i = pos + 1;
+  while (i < body.length) {
     const char = body[i] ?? '';
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') { inString = true; continue; }
-    if (tokenStart === -1) {
-      if (char === '-' || (char >= '0' && char <= '9')) tokenStart = i;
-      continue;
-    }
-    if (char === '-' || char === '+' || char === '.' || char === 'e' || char === 'E' || (char >= '0' && char <= '9')) continue;
-    endToken(i);
+    if (char === '\\') { i += 2; continue; }
+    if (char === '"') return i + 1;
+    i++;
   }
-  if (tokenStart !== -1) endToken(body.length);
-  if (ranges.length === 0) return body;
-  let result = '';
-  let last = 0;
-  for (const [start, end] of ranges) {
-    result += body.slice(last, start) + UNDERFLOW_SENTINEL_JSON;
-    last = end;
+  return i;
+}
+
+function readStringValue(body: string, pos: number): { value: string; end: number } {
+  const end = skipString(body, pos);
+  const raw = body.slice(pos, end);
+  try {
+    return { value: JSON.parse(raw) as string, end };
+  } catch {
+    return { value: raw, end };
   }
-  return result + body.slice(last);
+}
+
+function scanNumber(body: string, pos: number): number {
+  let i = pos;
+  while (i < body.length) {
+    const char = body[i] ?? '';
+    if (char === '-' || char === '+' || char === '.' || char === 'e' || char === 'E' || (char >= '0' && char <= '9')) i++;
+    else break;
+  }
+  return i;
 }
 
 async function responseError(response: Response): Promise<TicketmasterHttpError> {
