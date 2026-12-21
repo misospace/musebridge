@@ -128,14 +128,14 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
   const option = options[0];
   const shipping = option?.shippingCost;
-  const shippingValue = typeof shipping?.value === 'string' ? shipping.value : undefined;
-  // eBay marks free shipping with shippingCostType on the option, not a field on the cost.
+  // eBay marks free shipping with shippingCostType on the option, not a field on the cost: the
+  // marker states the amount, so the cost value behind it is never read.
   const freeShipping = option?.shippingCostType === 'FREE';
-  const shippingCost = shipping === undefined
+  const shippingCost = shipping === undefined || shipping === null
     ? null
-    : freeShipping || shippingValue === '0' || shippingValue === '0.00'
+    : freeShipping
       ? 0
-      : shippingValue !== undefined && shippingValue.trim() !== '' ? Number(shippingValue) : null;
+      : parseShippingCost(shipping?.value);
   // Bounded shipping provenance (#287). `service` says how many options the response carried — the
   // first is reported as the figure but is never claimed to be the cheapest or a guaranteed option.
   // `destination` classifies the cost against a configured destination. CALCULATED alone only names
@@ -173,6 +173,31 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   };
   const parsed = productOfferSchema.safeParse(offer);
   return parsed.success ? parsed.data : null;
+}
+
+// eBay states a shipping cost as the decimal string `shippingCost.value`, so a supplied value is
+// validated before it is converted. Number() coerces almost anything into a figure — "0x10" to
+// 16, "1e3" to 1000 — and a malformed value that survives coercion publishes a cost the provider
+// never stated. The grammar is a plain decimal: digits with an optional fractional part, and no
+// sign, exponent, or padding.
+const DECIMAL_SHIPPING_COST = /^\d+(?:\.\d+)?$/;
+
+function parseShippingCost(value: unknown): number | null {
+  // An absent, null, or empty cost is the no-cost-stated case and stays null; only a supplied
+  // value that states no decimal amount is refused.
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !DECIMAL_SHIPPING_COST.test(value)) throw malformedShippingCost();
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) throw malformedShippingCost();
+  // A decimal string that states a positive amount but converts to zero has underflowed
+  // (e.g., "0.000...0001" with enough zeros); reject it rather than publish a false zero.
+  // Any all-zero decimal is a legitimate literal zero and stays, including padded forms like "00.00".
+  if (amount === 0 && !/^0+(?:\.0+)?$/.test(value)) throw malformedShippingCost();
+  return amount;
+}
+
+function malformedShippingCost(): ProviderError {
+  return new ProviderError('UPSTREAM_ERROR', 'The eBay item carried a malformed shipping cost value.');
 }
 
 // eBay Browse stock evidence (#351): each `estimatedAvailabilities` entry carries an
