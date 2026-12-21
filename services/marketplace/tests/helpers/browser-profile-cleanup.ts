@@ -1,5 +1,8 @@
 import { rmSync } from 'node:fs';
-import { terminateOwnedBrowserProcesses } from '../../src/browser-process-terminator.js';
+import {
+  terminateOwnedBrowserProcesses,
+  type OwnedBrowserTerminationResult
+} from '../../src/browser-process-terminator.js';
 
 /** A browser profile tree, with the profile directory a browser process owns. */
 export interface BrowserProfileTree {
@@ -18,6 +21,14 @@ export interface ProfileTreeRemovalOptions {
   removeOnce?: (root: string) => void;
   /** Delay between retry passes. */
   retryDelayMs?: number;
+}
+
+/** Stops the processes that own a profile directory, reporting any survivor of the bounded shutdown. */
+export type OwnedBrowserTerminator = (profileDir: string) => Promise<OwnedBrowserTerminationResult>;
+
+export interface ProfileCleanupOptions extends ProfileTreeRemovalOptions {
+  /** Process terminator; replaceable so a test can drive a survivor of the bounded shutdown. */
+  terminate?: OwnedBrowserTerminator;
 }
 
 /**
@@ -62,11 +73,27 @@ function sleepSync(ms: number): void {
  * removal that starts too early only fails later. Ownership is proven by the process itself, so
  * only a process whose own command line declares the profile is signalled. The sweep is
  * Linux-only because that proof reads `/proc`; elsewhere the removal budget is the protection.
+ *
+ * A process that ignored the whole bounded shutdown is reported as a survivor and its tree is
+ * left in place: deleting under a live writer only races it and wastes the retry budget, so the
+ * survivor is surfaced instead of silently outlasting the sweep.
  */
-export async function cleanupBrowserProfiles(trees: BrowserProfileTree[]): Promise<void> {
+export async function cleanupBrowserProfiles(
+  trees: BrowserProfileTree[],
+  options: ProfileCleanupOptions = {}
+): Promise<void> {
+  const terminate = options.terminate ?? terminateOwnedBrowserProcesses;
   for (const tree of trees) {
-    if (tree.profileDir) await terminateOwnedBrowserProcesses(tree.profileDir);
-    removeBrowserProfileTree(tree.root);
+    if (tree.profileDir) {
+      const { failedPids } = await terminate(tree.profileDir);
+      if (failedPids.length > 0) {
+        process.stderr.write(
+          `[marketplace-tests] Left a browser profile tree behind: ${tree.root} (profile owner still alive)\n`
+        );
+        continue;
+      }
+    }
+    removeBrowserProfileTree(tree.root, options);
   }
 }
 

@@ -8,12 +8,27 @@ import { cleanupBrowserProfiles, removeBrowserProfileTree } from './helpers/brow
 /**
  * A stand-in for the browser process that writes into the profile directory it owns: it recreates
  * that directory whenever the removal took it away and writes a file into it again, the way a
- * terminating Chromium keeps writing its last state while it dies.
+ * terminating Chromium keeps writing its last state while it dies. When given an owner-exit marker,
+ * it answers SIGTERM by writing that marker as its last action before exiting, so an observer can
+ * prove the process was gone before the profile tree was removed.
  */
 const WRITER_SCRIPT = `
 import { mkdirSync, writeFileSync } from 'node:fs';
 
-const [profileDir, lifetimeMs] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const [profileDir, lifetimeMs] = argv;
+const markerArg = argv.find((arg) => arg.startsWith('--owner-exit-marker='));
+if (markerArg) {
+  const marker = markerArg.slice('--owner-exit-marker='.length);
+  process.on('SIGTERM', () => {
+    try {
+      writeFileSync(marker, 'exited');
+    } catch {
+      // The observation directory is gone; the removal boundary cannot be ordered, which the test detects.
+    }
+    process.exit(0);
+  });
+}
 const deadline = Date.now() + Number(lifetimeMs);
 let stopping = false;
 const write = () => {
@@ -44,24 +59,40 @@ const SEEDED_FILE_COUNT = 1_000;
 
 describe('browser profile cleanup', () => {
   // The terminator proves ownership through /proc, so it only signals on Linux; elsewhere it
-  // returns without touching the writer and the exit wait below could never pass.
+  // returns without touching the writer and the ordering below could never hold.
   it.skipIf(process.platform !== 'linux')(
     'stops the browser process that owns the profile before the profile tree is removed',
     async () => {
-      const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+      const base = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+      const root = join(base, 'root');
       const profileDir = join(root, 'profile');
-      mkdirSync(profileDir);
+      mkdirSync(profileDir, { recursive: true });
       seedProfileFiles(profileDir);
-      const writer = spawnProfileWriter(root, profileDir, { ownsProfile: true, lifetimeMs: 60_000 });
+      // The marker lives outside the tree so removing the tree cannot erase the ordering evidence.
+      const ownerExitMarker = join(base, 'owner-exit');
+      const writer = spawnProfileWriter(root, profileDir, {
+        ownsProfile: true,
+        lifetimeMs: 60_000,
+        ownerExitMarker
+      });
       try {
         await waitForWriterStart(profileDir);
-        await cleanupBrowserProfiles([{ root, profileDir }]);
+        let removalSawOwnerExit: boolean | undefined;
+        await cleanupBrowserProfiles([{ root, profileDir }], {
+          removeOnce: (target) => {
+            // Sample the owner's exit exactly at the removal boundary: a removal that started
+            // before the owner exited sees no marker, so the ordering regression fails here.
+            if (removalSawOwnerExit === undefined) removalSawOwnerExit = existsSync(ownerExitMarker);
+            rmSync(target, { recursive: true, force: true });
+          }
+        });
+        expect(removalSawOwnerExit).toBe(true);
         await waitForExit(writer);
-        expect(writer.signalCode ?? writer.exitCode).toBeTruthy();
+        expect(writer.exitCode !== null || writer.signalCode !== null).toBe(true);
         expect(existsSync(root)).toBe(false);
       } finally {
         writer.kill('SIGKILL');
-        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       }
     }
   );
@@ -116,6 +147,37 @@ describe('browser profile cleanup', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('leaves the profile tree in place when its owner survives the bounded shutdown', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    writeFileSync(join(profileDir, 'live'), 'x');
+    try {
+      await cleanupBrowserProfiles([{ root, profileDir }], {
+        terminate: async () => ({ platformSupported: true, terminatedPids: [], failedPids: [424_242] })
+      });
+      // A survivor that ignored every signal keeps writing, so the tree is reported, not removed.
+      expect(existsSync(root)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes the profile tree once its owner is confirmed gone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    writeFileSync(join(profileDir, 'live'), 'x');
+    try {
+      await cleanupBrowserProfiles([{ root, profileDir }], {
+        terminate: async () => ({ platformSupported: true, terminatedPids: [424_242], failedPids: [] })
+      });
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 interface WriterOptions {
@@ -123,6 +185,8 @@ interface WriterOptions {
   ownsProfile: boolean;
   /** How long the writer keeps writing before it exits on its own. */
   lifetimeMs: number;
+  /** When set, the writer writes this path as its last action when terminated with SIGTERM. */
+  ownerExitMarker?: string;
 }
 
 function spawnProfileWriter(root: string, profileDir: string, options: WriterOptions): ChildProcess {
@@ -130,6 +194,7 @@ function spawnProfileWriter(root: string, profileDir: string, options: WriterOpt
   writeFileSync(scriptPath, WRITER_SCRIPT);
   const args = [scriptPath, profileDir, String(options.lifetimeMs)];
   if (options.ownsProfile) args.push(`--user-data-dir=${profileDir}`);
+  if (options.ownerExitMarker) args.push(`--owner-exit-marker=${options.ownerExitMarker}`);
   return spawn(process.execPath, args, { stdio: 'ignore' });
 }
 
