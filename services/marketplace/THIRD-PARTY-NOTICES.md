@@ -10,10 +10,10 @@ This document lists the third-party components the Musebridge Marketplace MCP co
 
 ## npm packages
 
-### npm:@hono/node-server@2.1.11
+### npm:@hono/node-server@2.1.13
 
 - Package: `@hono/node-server`
-- Version: `2.1.11`
+- Version: `2.1.13`
 - License: `MIT`
 - Installed at: `node_modules/@hono/node-server`
 
@@ -297,10 +297,10 @@ This document lists the third-party components the Musebridge Marketplace MCP co
 - License: `MIT`
 - Installed at: `node_modules/hasown`
 
-### npm:hono@4.13.26
+### npm:hono@4.13.27
 
 - Package: `hono`
-- Version: `4.13.26`
+- Version: `4.13.27`
 - License: `MIT`
 - Installed at: `node_modules/hono`
 
