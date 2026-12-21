@@ -17,12 +17,12 @@ The image `ghcr.io/misospace/marketplace-mcp` is built from `services/marketplac
 1. The Musebridge service code, under AGPL-3.0-only.
 2. The npm production dependency closure, 94 packages.
 3. The Debian base system packages of the `node:26-bookworm-slim` image, plus the four packages that the Dockerfile installs for the interactive re-auth console: `xvfb`, `x11vnc`, `novnc` and `websockify`.
-4. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4, and `ffmpeg` at revision 1013.
+4. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4. The image does not ship the FFmpeg build that Playwright downloads. The next section explains why.
 
 Three inventories record the details.
 
 - `services/marketplace/distribution/npm-closure.json` lists every npm package with its version, its licence and the paths it is installed at. The file is generated from the repository lockfile.
-- `services/marketplace/distribution/image-components.json` lists the base image, the four installed Debian packages and the browser builds. For each one it records the licence, the licence markers to find in the Debian copyright file or the browser bundle, and the redistribution obligation that the licence states.
+- `services/marketplace/distribution/image-components.json` lists the base image, the four installed Debian packages and the browser builds. For each one it records the licence, the licence markers to find in the Debian copyright file or the browser bundle, and the redistribution obligation that the licence states. It also records the components that the image must not ship.
 - `services/marketplace/distribution/os-packages.json` lists every Debian package the image installs, 322 of them, with its version and the absolute path of the copyright file that covers it. The file is generated from the package set of a built image root.
 
 The licences of the components that the Dockerfile installs or downloads are these.
@@ -35,9 +35,16 @@ The licences of the components that the Dockerfile installs or downloads are the
 | `websockify` | Debian 0.10.0+dfsg1-4+b1 | GPL-2+, LGPL-2, LGPL-3, MPL-2.0, BSD-2-clauses | `/usr/share/doc/websockify/copyright` |
 | `chromium` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-linux64/WidevineCdm/LICENSE` inside the bundle |
 | `chromium-headless-shell` | Playwright revision 1260 | BSD-3-Clause | `THIRD-PARTY-NOTICES.md`, and `chrome-headless-shell-linux64/LICENSE.headless_shell` inside the bundle |
-| `ffmpeg` | Playwright revision 1013, unpatched upstream FFmpeg `n7.0.1` | LGPL-2.1 | `COPYING.LGPLv2.1` inside the bundle; the corresponding source is not yet delivered, see the questions below |
 
 The npm packages carry the licence that the lockfile records for each one. Most of them are MIT. `playwright` and `playwright-core` are Apache-2.0.
+
+### Components the image does not ship
+
+Playwright also downloads an FFmpeg build while the image builds. The image removes that bundle, so the image redistributes no FFmpeg binary.
+
+Section 4 of LGPL-2.1 requires a redistribution to convey the complete corresponding source of the library whenever its object code is distributed, modified or not. Playwright publishes no build recipe and no libvpx revision for its FFmpeg build, so the corresponding source of that binary cannot be assembled. Shipping the binary without that source would break the licence, so the image ships neither.
+
+The `excludedComponents` entry in `services/marketplace/distribution/image-components.json` records the excluded bundle and the reason. The image verification fails when the image ships a path that the entry names, so the exclusion is a fact of the image and not only a statement in this document.
 
 ## Where the notices travel
 
@@ -45,7 +52,7 @@ The image carries these files under `/usr/share/doc/musebridge`.
 
 - `LICENSE` is the Musebridge licence.
 - `NOTICE` is the Musebridge notice.
-- `THIRD-PARTY-NOTICES.md` holds the generated notices for every shipped third-party component. It carries the Chromium licence text and the WidevineCdm notice in full.
+- `THIRD-PARTY-NOTICES.md` holds the generated notices for every shipped third-party component. It carries the Chromium licence text and the WidevineCdm notice in full. It also names the components that the image does not ship and the reason for each one.
 - `distribution/npm-closure.json`, `distribution/image-components.json` and `distribution/os-packages.json` are the three inventories. The notices are generated from the first two, and the built image is checked against all three.
 
 The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well.
@@ -64,6 +71,8 @@ The source URLs are these, where `<repository>` is the configured source reposit
 
 Both archive URLs name an exact revision. Neither URL points at the moving `main` branch. The offer promises the corresponding source only when it can name one of them. A deployment that configures no source repository, or one whose URL does not parse, gets an offer that states the license but names no source URL and directs the user to the operator, because an unverified URL is not a source offer. A deployment that names a repository but records neither the revision nor the release tag of its build gets the same operator fallback, because the repository alone is not the source of an exact build.
 
+The image verification fetches the commit archive URL of the built revision before any image can be published. The check fails when that URL does not answer with a gzip archive, so a published image never promises source at an address that a reader cannot download.
+
 ## Checks that run on every build
 
 The `checks` job of the CI workflow fails when the committed inventories do not match the repository lockfile. It runs these commands:
@@ -75,7 +84,7 @@ The `docker` job builds the image locally and verifies it; nothing is pushed to 
 
 - `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
 
-The verifier runs ten checks against the image.
+The verifier runs eleven checks against the image.
 
 1. The image ships a licence file, a notice file and the third-party notices file.
 2. The image ships the three inventories.
@@ -85,10 +94,17 @@ The verifier runs ten checks against the image.
 6. Every browser build is installed at the recorded path, the notices that the bundle ships are present, and where the inventory records version evidence the shipped binary itself carries the recorded markers, so a recorded source reference describes the binary that ships.
 7. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
 8. The source offer metadata names a revision, a version and a source repository URL that the offer can resolve against.
+9. Every component that the inventory excludes is absent from the image, so the image never ships a bundle whose corresponding source it cannot deliver.
 
 The full installed Debian package set is compared against the shipped inventory rather than reported, so a change in what the image ships stops the build instead of passing it.
 
-On a push, no job publishes anything before it is verified, and the registry never holds a public build candidate. Publication stays off until a maintainer turns it on. The `publish` job runs only when the repository variable `PUBLISH_CONTAINER_IMAGES` is set to `true`. If the variable is not set, the job does not run, so a green push to `main` publishes nothing while the contributor-rights questions below are unresolved. The maintainer sets that variable once the gate is settled. The `release` environment can add a maintainer approval on top of it when the repository has protection rules for the environment. The job then builds the image locally once, with the release labels, runs the same container verification against that exact build, and pushes that same build under the release tags. Nothing is rebuilt between the verification and the push, so the image a package reader pulls is the image the verification ran against. The `source-archive` job attaches the source archive to the release first, because the published image advertises that asset URL and it must resolve by the time the image can run.
+The image verification runs one more command inside the image. It reaches GitHub, so it runs with network access:
+
+- `docker run --rm --entrypoint node marketplace:ci /app/scripts/verify-source-archive.mjs`
+
+That command fetches the commit archive URL of the built revision and fails unless the address answers with a gzip archive. A typo in the source repository, a private repository and a commit that the repository does not hold each fail here, so the source offer of a published image always names an address that a reader can download.
+
+On a push, no job publishes anything before it is verified, and the registry never holds a public build candidate. Publication stays off until a maintainer turns it on. The `publish` job runs only when the repository variable `PUBLISH_CONTAINER_IMAGES` is set to `true`. If the variable is not set, the job does not run, so a green push to `main` publishes nothing while the contributor-rights questions below are unresolved. The maintainer sets that variable once the gate is settled. The `release` environment can add a maintainer approval on top of it when the repository has protection rules for the environment. The job then builds the image locally once, with the release labels, runs the same container verification against that exact build, and pushes that same build under the release tags. Nothing is rebuilt between the verification and the push, so the image a package reader pulls is the image the verification ran against. The same verification also proves that the source archive of the built revision is publicly available and that the image ships none of the excluded components. A published image therefore never promises source at an address that fails, and never redistributes a binary whose corresponding source it cannot deliver. The `source-archive` job attaches the source archive to the release first, because the published image advertises that asset URL and it must resolve by the time the image can run.
 
 Run the same checks from the repository root.
 
@@ -96,6 +112,7 @@ Run the same checks from the repository root.
 - Run `node services/marketplace/scripts/generate-os-package-inventory.mjs --root <image-root> --check` to check the Debian package inventory against the package set of a built image root, and run the same command without `--check` to write the inventory the image ships.
 - Run `docker build -f services/marketplace/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg SOURCE_VERSION=local -t marketplace-mcp .` to build the image.
 - Run `docker run --rm --network none --entrypoint node marketplace-mcp /app/scripts/verify-image-distribution.mjs` to verify the built image.
+- Run `docker run --rm --entrypoint node marketplace-mcp /app/scripts/verify-source-archive.mjs` to check that the source archive of the built revision is publicly available. The command needs network access to GitHub.
 
 ## Questions for the maintainer
 
@@ -106,4 +123,7 @@ The questions below need a maintainer decision. They are tracked in [issue #370]
 3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The verifier fails when the installed package set drifts from the shipped inventory, so a build goes red until the inventory and notices follow the new version. The maintainer must decide whether the image must pin the versions instead, and how the source offer follows a version that changed.
 4. The image offers the source at a URL. The maintainer must confirm that an offer by URL is what AGPL section 13 requires for a modified network service, or name the mechanism that the image must use.
 5. The AGPL migration pull request #272 replaced the implementation from the historical contribution #59 and kept its attribution in NOTICE and in Git history. The maintainer must confirm that the published image carries no code from that contribution, and how the history of that contribution relates to the corresponding source.
-6. The image redistributes Playwright's FFmpeg build under LGPL-2.1, whose section 4 requires conveying the complete corresponding source of the library whenever its object code is distributed, modified or not. The shipped binary is an unpatched static build of upstream FFmpeg `n7.0.1` with libvpx and reports its own tag and configure flags, but Playwright publishes no build recipe and no libvpx revision for revision 1013 (microsoft/playwright#18833). The maintainer must establish how the image delivers the corresponding source of the shipped binary, for example a written offer or a pinned source archive; a URL to the FFmpeg homepage alone conveys nothing.
+
+## Answered questions
+
+The FFmpeg question from an earlier version of this document is answered by exclusion. The image ships no FFmpeg binary, because the corresponding source of the Playwright build cannot be assembled. The image removes the bundle while it builds, and the verification fails if the image ships it. If the image records video later, the maintainer must establish how the corresponding source of that build is delivered.
