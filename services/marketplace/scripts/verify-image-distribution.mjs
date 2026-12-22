@@ -53,6 +53,8 @@ function isDirectory(path, entry) {
   }
 }
 
+const LICENSE_OR_NOTICE_PATTERN = /^(?:licen[cs]e|copying|notice|copyright|patent)(?:\.[^.]+)*$/i;
+
 // Installs are keyed by their lockfile-style path, not just name@version: a duplicated nested
 // copy removed from one parent changes what that parent resolves even when the version survives.
 function collectInstalledPackages(root) {
@@ -68,7 +70,13 @@ function collectInstalledPackages(root) {
       manifest = null;
     }
     if (manifest && typeof manifest.name === 'string' && typeof manifest.version === 'string') {
-      if (manifest.name !== workspacePackageName) installed.set(installedPath, `${manifest.name}@${manifest.version}`);
+      if (manifest.name !== workspacePackageName) {
+        installed.set(installedPath, {
+          pair: `${manifest.name}@${manifest.version}`,
+          license: typeof manifest.license === 'string' ? manifest.license : null,
+          directory: packageDirectory,
+        });
+      }
     }
   };
   const scan = (nodeModulesPath, lockStylePath) => {
@@ -112,6 +120,24 @@ function collectInstalledPackages(root) {
   };
   scan(join(root, nodeModulesDir), 'node_modules');
   return installed;
+}
+
+function hasLicenseOrNoticeFile(packageDirectory) {
+  let entries;
+  try {
+    entries = readdirSync(packageDirectory, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  return entries.some((entry) => {
+    if (!LICENSE_OR_NOTICE_PATTERN.test(entry.name)) return false;
+    try {
+      const stats = statSync(join(packageDirectory, entry.name));
+      return stats.isFile() && stats.size > 0;
+    } catch {
+      return false;
+    }
+  });
 }
 
 // dpkg keeps removed packages in the status file, and a removed package ships no code.
@@ -194,6 +220,8 @@ function main() {
   const docsPath = (relativePath) => join(root, docsDir, relativePath);
   let closure = null;
   let components = null;
+  let closureByPath = null;
+  let installedPackages = null;
 
   run('license-file', () => {
     readText(docsPath('LICENSE'));
@@ -218,15 +246,23 @@ function main() {
     for (const entry of closure.packages ?? []) {
       if (entry.name === workspacePackageName) continue;
       for (const lockPath of entry.paths ?? []) {
-        pinned.set(lockPath, `${entry.name}@${entry.version}`);
+        pinned.set(lockPath, entry);
       }
     }
     const installed = collectInstalledPackages(root);
-    const missing = [...pinned].filter(([path]) => !installed.has(path)).map(([path, pair]) => `${pair} at ${path}`).sort();
-    const unexpected = [...installed].filter(([path]) => !pinned.has(path)).map(([path, pair]) => `${pair} at ${path}`).sort();
+    closureByPath = pinned;
+    installedPackages = installed;
+    const missing = [...pinned]
+      .filter(([path]) => !installed.has(path))
+      .map(([path, entry]) => `${entry.name}@${entry.version} at ${path}`)
+      .sort();
+    const unexpected = [...installed]
+      .filter(([path]) => !pinned.has(path))
+      .map(([path, record]) => `${record.pair} at ${path}`)
+      .sort();
     const mismatched = [...pinned]
-      .filter(([path, pair]) => installed.has(path) && installed.get(path) !== pair)
-      .map(([path, pair]) => `${path}: pinned ${pair}, installed ${installed.get(path)}`)
+      .filter(([path, entry]) => installed.has(path) && installed.get(path).pair !== `${entry.name}@${entry.version}`)
+      .map(([path, entry]) => `${path}: pinned ${entry.name}@${entry.version}, installed ${installed.get(path).pair}`)
       .sort();
     if (missing.length > 0 || unexpected.length > 0 || mismatched.length > 0) {
       const details = [];
@@ -235,6 +271,28 @@ function main() {
       if (mismatched.length > 0) details.push(`pinned at a different version ${mismatched.join(', ')}`);
       fail(details.join('; '));
     }
+  });
+
+  run('npm-license-files', () => {
+    if (!closureByPath || !installedPackages) fail('the npm closure inventory could not be read');
+    const mismatchedLicences = [];
+    const missingFiles = [];
+    for (const [path, record] of installedPackages) {
+      const entry = closureByPath.get(path);
+      if (entry === undefined) continue;
+      if (record.license !== entry.license) {
+        mismatchedLicences.push(`${path}: inventory ${entry.license ?? 'none'}, manifest ${record.license ?? 'none'}`);
+      }
+      if (!hasLicenseOrNoticeFile(record.directory)) {
+        missingFiles.push(`${record.pair} at ${path}`);
+      }
+    }
+    const details = [];
+    if (mismatchedLicences.length > 0) {
+      details.push(`installed manifest states a different licence ${mismatchedLicences.sort().join(', ')}`);
+    }
+    if (missingFiles.length > 0) details.push(`no non-empty licence or notice file ${missingFiles.sort().join(', ')}`);
+    if (details.length > 0) fail(details.join('; '));
   });
 
   run('os-package-licensing', () => {

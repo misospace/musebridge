@@ -58,7 +58,7 @@ The image carries these files under `/usr/share/doc/musebridge`.
 - `THIRD-PARTY-NOTICES.md` holds the generated notices for every shipped third-party component. It carries the Chromium licence text and the WidevineCdm notice in full. It also names the components that the image does not ship and the reason for each one.
 - `distribution/npm-closure.json`, `distribution/image-components.json` and `distribution/os-packages.json` are the three inventories. The notices are generated from the first two, and the built image is checked against all three.
 
-The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well. The Node.js runtime and the npm CLI carry their licence files at `/usr/local/LICENSE` and `/usr/local/lib/node_modules/npm/LICENSE`, inherited from the base image.
+The Debian packages of the base image carry their own copyright file under `/usr/share/doc/<package>/copyright`, so their notices travel with the image as well. Each npm package carries its own licence or notice file inside its installed directory under `/app/node_modules`, and the image verification fails when any installed path has no non-empty one. The Node.js runtime and the npm CLI carry their licence files at `/usr/local/LICENSE` and `/usr/local/lib/node_modules/npm/LICENSE`, inherited from the base image.
 
 ## Source for the exact running version
 
@@ -86,18 +86,19 @@ The `docker` job builds the image locally and verifies it; nothing is pushed to 
 
 - `docker run --rm --network none --entrypoint node marketplace:ci /app/scripts/verify-image-distribution.mjs`
 
-The verifier runs twelve checks against the image.
+The verifier runs thirteen checks against the image.
 
 1. The image ships a licence file, a notice file and the third-party notices file.
 2. The image ships the three inventories.
 3. Every path recorded in the pinned npm closure holds exactly the package and version pinned at that path, and no other package is installed. The comparison is path by path, because removing one nested duplicate copy changes what its parent resolves even when another copy of the same version survives.
-4. Every Debian package from the inventory is installed at exactly the recorded version, and its copyright file carries the recorded licence markers. An apt refresh that changes a recorded version fails here until the inventory and notices follow it.
-5. Every Debian package the image installs is the package the shipped Debian inventory records, at the recorded version, no other package is installed, and every recorded copyright file is present. A package an apt refresh or a Playwright dependency pass added, a package the image dropped, a package that changed version and a notice the image does not carry each fail here.
-6. Every browser build is installed at the recorded path, the notices that the bundle ships are present, and where the inventory records version evidence the shipped binary itself carries the recorded markers, so a recorded source reference describes the binary that ships.
-7. The Node.js runtime and the npm CLI the base image inherits are installed at the recorded paths, their notice files ship, and the recorded version evidence matches the binaries that ship, so a base-image bump fails the build until the records follow it.
-8. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
-9. The source offer metadata names a revision and a source repository URL that the offer can resolve against.
-10. Every component that the inventory excludes is absent from the image, so the image never ships a bundle whose corresponding source it cannot deliver.
+4. Every installed npm package states the licence the closure inventory records and ships a non-empty licence, copyright, copying, patent or notice file at its installed path, so the SPDX identifiers in the notices document are tied to files the image carries.
+5. Every Debian package from the inventory is installed at exactly the recorded version, and its copyright file carries the recorded licence markers. An apt refresh that changes a recorded version fails here until the inventory and notices follow it.
+6. Every Debian package the image installs is the package the shipped Debian inventory records, at the recorded version, no other package is installed, and every recorded copyright file is present. A package an apt refresh or a Playwright dependency pass added, a package the image dropped, a package that changed version and a notice the image does not carry each fail here.
+7. Every browser build is installed at the recorded path, the notices that the bundle ships are present, and where the inventory records version evidence the shipped binary itself carries the recorded markers, so a recorded source reference describes the binary that ships.
+8. The Node.js runtime and the npm CLI the base image inherits are installed at the recorded paths, their notice files ship, and the recorded version evidence matches the binaries that ship, so a base-image bump fails the build until the records follow it.
+9. The notices file has a section for every pinned package and every component, and carries the licence texts in full.
+10. The source offer metadata names a revision and a source repository URL that the offer can resolve against.
+11. Every component that the inventory excludes is absent from the image, so the image never ships a bundle whose corresponding source it cannot deliver.
 
 The full installed Debian package set is compared against the shipped inventory rather than reported, so a change in what the image ships stops the build instead of passing it.
 
@@ -120,10 +121,10 @@ Run the same checks from the repository root.
 
 ## Questions for the maintainer
 
-The questions below need a maintainer decision. They are tracked in [issue #370](https://github.com/misospace/musebridge/issues/370). The service assumes no answer for any of them.
+The questions below need a maintainer decision. They are tracked in [issue #370](https://github.com/misospace/musebridge/issues/370). The service assumes no answer for any of them. The maintainer must answer every question, including the full Debian inventory question below, before setting `PUBLISH_CONTAINER_IMAGES`.
 
 1. The Playwright Chromium build ships the WidevineCdm module. The notice inside that module states that the module may not be used, modified, sold or otherwise distributed without a separate licence agreement with Google. The service never uses Widevine. The maintainer must decide whether to remove the module from the image, to seek an agreement, or to keep it as it is.
-2. `x11vnc` is GPL-2.0, and parts of `websockify` are GPL-2+, LGPL-2 and LGPL-3. The image ships the unmodified Debian binaries with their copyright files. The maintainer must confirm that this satisfies the source obligation, or name the source that the image must offer.
+2. The image ships the whole Debian base system, not only the four packages the Dockerfile installs. `services/marketplace/distribution/os-packages.json` records every installed package and its copyright file, and each copyright file is the authority for that package's licence. The base set includes GPL-covered packages such as `bash` and `coreutils`; `x11vnc` and `websockify` add GPL and LGPL obligations. Before publication is enabled, the maintainer must review the corresponding-source obligation for the full installed inventory, not only the Dockerfile packages, and confirm that the shipped copyright files satisfy it or name the source the image must offer.
 3. The Dockerfile installs the Debian packages without a version, so the version can change when the Debian archive updates. The verifier fails when the installed package set drifts from the shipped inventory, so a build goes red until the inventory and notices follow the new version. The maintainer must decide whether the image must pin the versions instead, and how the source offer follows a version that changed.
 4. The image offers the source at a URL. The maintainer must confirm that an offer by URL is what AGPL section 13 requires for a modified network service, or name the mechanism that the image must use.
 5. The AGPL migration pull request #272 replaced the implementation from the historical contribution #59 and kept its attribution in NOTICE and in Git history. The maintainer must confirm that the published image carries no code from that contribution, and how the history of that contribution relates to the corresponding source.

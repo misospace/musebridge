@@ -153,7 +153,11 @@ function lockfileProductionPackages(): ClosurePackage[] {
 
 function writeManifest(directory: string, entry: ClosurePackage): void {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, 'package.json'), `${JSON.stringify({ name: entry.name, version: entry.version }, null, 2)}\n`);
+  writeFileSync(
+    join(directory, 'package.json'),
+    `${JSON.stringify({ name: entry.name, version: entry.version, license: entry.license }, null, 2)}\n`,
+  );
+  writeFileSync(join(directory, 'LICENSE'), `Synthetic licence text for ${entry.name}@${entry.version}.\n`);
 }
 
 function syntheticOsPackages(): SyntheticOsPackage[] {
@@ -435,6 +439,7 @@ describe('image distribution verifier', () => {
       expect(result.stderr).toBe('');
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('PASS npm-production-closure');
+      expect(result.stdout).toContain('PASS npm-license-files');
       expect(result.stdout).toContain('PASS os-package-licensing');
       expect(result.stdout).toContain('PASS runtime-components');
       expect(result.stdout).toContain('PASS third-party-notices-content');
@@ -502,6 +507,78 @@ describe('image distribution verifier', () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('FAIL npm-production-closure');
       expect(result.stderr).toContain(`${entry.paths![0]}: pinned ${entry.name}@${entry.version}, installed ${entry.name}@9.9.9`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when one installed copy of a duplicated package has no licence file', () => {
+    const entry = findDuplicatedPackage();
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const installedPath = entry.paths![0]!;
+      rmSync(join(root, 'app', installedPath, 'LICENSE'));
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-license-files');
+      expect(result.stderr).toContain(`${entry.name}@${entry.version} at ${installedPath}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when a scoped installed package has no licence file', () => {
+    const entry = readClosure().packages.find((candidate) => candidate.name.startsWith('@'));
+    if (entry === undefined) throw new Error('the closure carries no scoped package to test with');
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const installedPath = entry.paths![0]!;
+      rmSync(join(root, 'app', installedPath, 'LICENSE'));
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-license-files');
+      expect(result.stderr).toContain(`${entry.name}@${entry.version} at ${installedPath}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when an installed package licence file is empty', () => {
+    const entry = findDuplicatedPackage();
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      const installedPath = entry.paths![0]!;
+      writeFileSync(join(root, 'app', installedPath, 'LICENSE'), '');
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-license-files');
+      expect(result.stderr).toContain(`${entry.name}@${entry.version} at ${installedPath}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the installed manifest states a different licence', () => {
+    const entry = readClosure().packages.find((candidate) => candidate.name === 'accepts');
+    if (entry === undefined) throw new Error('the closure carries no accepts package to test with');
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-distribution-'));
+    try {
+      buildSyntheticImage(root);
+      writeFileSync(
+        join(root, 'app', 'node_modules', 'accepts', 'package.json'),
+        `${JSON.stringify({ name: entry.name, version: entry.version, license: 'Apache-2.0' }, null, 2)}\n`,
+      );
+      const result = verifyImage(root);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('FAIL npm-license-files');
+      expect(result.stderr).toContain(`node_modules/accepts: inventory ${entry.license}, manifest Apache-2.0`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
