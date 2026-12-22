@@ -582,6 +582,27 @@ describe('marketplace_listing_edit over the fixture backend', () => {
     expect(page.structuredContent.observed_count).toBe(5);
   });
 
+  it('refuses an edit on an approved-removed listing as NOT_FOUND, even with the pre-removal expectation', async () => {
+    const providerState = new FixtureProviderState();
+    const backend = new FixtureBackend(undefined, undefined, providerState);
+    backend.removeListing({ idempotency_token: 'remove-0123456789abcdef', listing_id: 'fixture-own-bike-001' }, new AbortController().signal);
+
+    // The expectation is exactly the pre-removal state the underlying record still holds, so only
+    // the own-set membership check can catch this: a removed listing is not the operator's.
+    const input = editInput({ changes: { title: 'Vintage road bike, still for sale' } });
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(input)) });
+
+    const result = await invoke(handlers, TOOL, input as unknown as Record<string, unknown>);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'No listing matched the supplied identifier.' } });
+    expect(providerState.editedListings.has('fixture-own-bike-001')).toBe(false);
+
+    const page = await invoke(handlers, 'marketplace_my_listings', {});
+    expect(page.structuredContent.observed_count).toBe(4);
+    expect((page.structuredContent.listings as Array<{ id: string }>).some(({ id }) => id === 'fixture-own-bike-001')).toBe(false);
+  });
+
   it('replaces the photo set with the new one, never appending, with both sides carried in the payload', async () => {
     const backend = freshFixtureBackend();
     const oldImages = ['https://fbcdn.net/synthetic/kayak-old-1.jpg'];

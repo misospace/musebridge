@@ -1023,11 +1023,14 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
   // The fixture's current own-listing record for one id. Membership is established first — a seeded
   // seller record (whose synthetic content starts empty: they never carried description, condition,
   // or images) or a create this provider state holds (whose content seeds from the prepared listing
-  // the create carried) — and only then are an applied edit and any mark-sold status override
-  // composed on top, so the expectation check sees exactly the state the reconcile read serves. An
-  // id outside this provider state's own set is not the operator's (the edit's NOT_FOUND), even when
-  // the edit store holds an entry for it.
+  // the create carried), and neither when an approved removal deleted the listing — and only then
+  // are an applied edit and any mark-sold status override composed on top, so the expectation check
+  // sees exactly the state the reconcile read serves. An id outside this provider state's own set is
+  // not the operator's (the edit's NOT_FOUND), even when the edit store holds an entry for it.
   private currentOwnListing(id: string): FixtureEditedListing | null {
+    // A removed listing has left the held own set, so it stays outside membership even though the
+    // underlying seeded or published record still exists.
+    if (this.providerState.removedListingIds.has(id)) return null;
     const seeded = FIXTURE_OWN_LISTINGS.find((listing) => listing.id === id);
     const published = [...this.providerState.publishedListings.values()].find(({ record }) => record.id === id);
     if (seeded === undefined && published === undefined) return null;
