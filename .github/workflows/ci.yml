@@ -101,12 +101,15 @@ jobs:
   # protection rules for the environment.
   #
   # The job builds the image once, with the release labels, the provenance and SBOM attestations,
-  # and pushes it under a per-run candidate tag. It then runs the full container verification
-  # against that pushed candidate and promotes the verified digest to the release tags with a
-  # manifest re-tag, so nothing is rebuilt between the verification and the publication and the
-  # published artifact is the verified one, attestations included. A mutable apt input cannot
-  # change the shipped packages after they were checked. A verification failure creates no release
-  # tag. The per-run candidate tag stays on the package after the run, whether it succeeded or
+  # and pushes it under a per-run candidate tag in the staging package
+  # ghcr.io/misospace/marketplace-mcp-candidate, which a first publish creates private and this
+  # workflow's token can read back. It then runs the full container verification against that
+  # pushed candidate and promotes the verified digest to the release tags of the public package
+  # with a manifest re-tag, so nothing is rebuilt between the verification and the publication,
+  # the published artifact is the verified one with its attestations, and an unverified or failed
+  # candidate never becomes pullable from the public package. A mutable apt input cannot change
+  # the shipped packages after they were checked. A verification failure creates no release tag.
+  # The per-run candidate tag stays in the staging package after the run, whether it succeeded or
   # failed, and a maintainer can delete it from the package settings.
   publish:
     name: Publish to GHCR
@@ -162,7 +165,7 @@ jobs:
           push: true
           provenance: true
           sbom: true
-          tags: ghcr.io/misospace/marketplace-mcp:candidate-${{ github.run_id }}
+          tags: ghcr.io/misospace/marketplace-mcp-candidate:candidate-${{ github.run_id }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
@@ -170,19 +173,20 @@ jobs:
       - name: Verify the pushed candidate before anything is released
         uses: ./.github/actions/verify-container-image
         with:
-          image: ghcr.io/misospace/marketplace-mcp@${{ steps.build.outputs.digest }}
+          image: ghcr.io/misospace/marketplace-mcp-candidate@${{ steps.build.outputs.digest }}
       - name: Promote the verified digest to the release tags
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          # The release tags are manifest re-tags of the verified candidate digest, so the image a
-          # package reader pulls is the image the verification ran against, attestations included.
+          # The release tags are manifest re-tags of the verified candidate digest in the staging
+          # package, so the image a package reader pulls is the image the verification ran against,
+          # attestations included, and nothing reached the public package before that verification.
           if [ -z "$TAGS" ]; then
             echo "no release tag was produced for $GITHUB_REF" >&2
             exit 1
           fi
           while read -r tag; do
             [ -n "$tag" ] || continue
-            docker buildx imagetools create -t "$tag" "ghcr.io/misospace/marketplace-mcp@$DIGEST"
+            docker buildx imagetools create -t "$tag" "ghcr.io/misospace/marketplace-mcp-candidate@$DIGEST"
           done <<<"$TAGS"
