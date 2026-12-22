@@ -155,6 +155,34 @@ describe('browser profile cleanup', () => {
     }
   });
 
+  it.each(['EBUSY', 'EPERM'])('retries the removal when a pass fails with %s', (code) => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
+    const profileDir = join(root, 'profile');
+    mkdirSync(profileDir);
+    writeFileSync(join(profileDir, 'live'), 'x');
+    let passes = 0;
+    try {
+      expect(() =>
+        removeBrowserProfileTree(root, {
+          retryDelayMs: 0,
+          removeOnce: (target) => {
+            passes += 1;
+            if (passes === 1) {
+              // Windows holds a profile file open during shutdown, so the first pass fails with
+              // EBUSY or EPERM; the retry after the handle closes removes the tree.
+              throw Object.assign(new Error('Resource busy or permission denied'), { code });
+            }
+            rmSync(target, { recursive: true, force: true });
+          }
+        })
+      ).not.toThrow();
+      expect(passes).toBe(2);
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('leaves the profile tree in place when its owner survives the bounded shutdown', async () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-profile-cleanup-'));
     const profileDir = join(root, 'profile');

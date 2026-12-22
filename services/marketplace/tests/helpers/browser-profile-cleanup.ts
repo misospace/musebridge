@@ -14,7 +14,9 @@ export interface BrowserProfileTree {
 
 const REMOVAL_MAX_RETRIES = 5;
 const REMOVAL_RETRY_DELAY_MS = 50;
-const NOT_EMPTY_ERROR_CODES = new Set(['ENOTEMPTY', 'EEXIST']);
+// ENOTEMPTY/EEXIST: a dying browser recreated a file after the pass listed the tree.
+// EBUSY/EPERM: Windows holds profile files open during shutdown, so rmSync transiently fails.
+const RETRYABLE_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM']);
 
 export interface ProfileTreeRemovalOptions {
   /** One removal pass; replaceable so a test can force a first-attempt `ENOTEMPTY`. */
@@ -35,9 +37,10 @@ export interface ProfileCleanupOptions extends ProfileTreeRemovalOptions {
  * Remove a browser profile tree, tolerating a profile directory that a browser process on its
  * way out still writes to.
  *
- * A pass that finds the tree non-empty is retried with a fixed delay, so the last write of a
- * dying browser is absorbed. A directory that stays non-empty after the whole budget is reported
- * instead of failing the test file: a cleanup race must never fail a test run.
+ * A pass that fails with a transient removal error — the tree non-empty because a dying browser
+ * rewrote it, or a file still held open on Windows — is retried with a fixed delay. A tree that
+ * still cannot be removed after the whole budget is reported instead of failing the test file:
+ * a cleanup race must never fail a test run or abort the remaining sweep.
  */
 export function removeBrowserProfileTree(root: string, options: ProfileTreeRemovalOptions = {}): void {
   const removeOnce = options.removeOnce ?? defaultRemoveOnce;
@@ -48,7 +51,7 @@ export function removeBrowserProfileTree(root: string, options: ProfileTreeRemov
       removeOnce(root);
       return;
     } catch (error) {
-      if (!isNotEmptyError(error)) throw error;
+      if (!isRetryableRemovalError(error)) throw error;
       lastError = error;
       if (attempt < REMOVAL_MAX_RETRIES) sleepSync(retryDelayMs);
     }
@@ -97,8 +100,8 @@ export async function cleanupBrowserProfiles(
   }
 }
 
-function isNotEmptyError(error: unknown): boolean {
-  return NOT_EMPTY_ERROR_CODES.has(errorCode(error));
+function isRetryableRemovalError(error: unknown): boolean {
+  return RETRYABLE_REMOVAL_ERROR_CODES.has(errorCode(error));
 }
 
 function errorCode(error: unknown): string {
