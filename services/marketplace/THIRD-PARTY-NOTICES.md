@@ -4,7 +4,7 @@ This document lists the third-party components the Musebridge Marketplace MCP co
 
 ## Base image
 
-- Reference: `node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f`
+- Reference: `node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214`
 - Base operating system: `Debian 12 (bookworm)`
 - Notices: The Debian base system ships a copyright file for every installed package under /usr/share/doc/<package>/copyright. The Node.js runtime and the npm CLI the base image inherits are not Debian packages; the runtime records below carry their licence, notice file and version evidence. The Musebridge licence, notice and third-party notices travel with the image in /usr/share/doc/musebridge/.
 
@@ -16,7 +16,7 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 
 - Component: `node`
 - Title: `Node.js`
-- Version: `26.15.0`
+- Version: `26.15.1`
 - License: `MIT`
 - Source: https://github.com/nodejs/node
 - Install path: `/usr/local/bin/node`

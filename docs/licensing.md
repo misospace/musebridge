@@ -17,7 +17,7 @@ The image `ghcr.io/misospace/marketplace-mcp` is built from `services/marketplac
 1. The Musebridge service code, under AGPL-3.0-only.
 2. The npm production dependency closure, 94 packages.
 3. The Debian base system packages of the `node:26-bookworm-slim` image, plus the four packages that the Dockerfile installs for the interactive re-auth console: `xvfb`, `x11vnc`, `novnc` and `websockify`.
-4. The Node.js runtime (26.15.0) and the npm CLI (11.21.3) that the base image installs from the official Node.js distribution. They are not Debian packages, so the Debian inventory does not record them; the `runtime` records in `image-components.json` carry their licence, notice file and version evidence.
+4. The Node.js runtime (26.15.1) and the npm CLI (11.21.3) that the base image installs from the official Node.js distribution. They are not Debian packages, so the Debian inventory does not record them; the `runtime` records in `image-components.json` carry their licence, notice file and version evidence.
 5. The browser builds that Playwright downloads while the image builds: `chromium` and `chromium-headless-shell` at Playwright revision 1260, which is Chrome for Testing 161.0.8219.4. The image does not ship the FFmpeg build that Playwright downloads. The next section explains why.
 
 Three inventories record the details.
@@ -39,7 +39,7 @@ The licences of the components that the Dockerfile installs or downloads are the
 
 The npm packages carry the licence that the lockfile records for each one. Most of them are MIT. `playwright` and `playwright-core` are Apache-2.0.
 
-The Node.js runtime and the npm CLI are inherited from the base image rather than installed by the Dockerfile. The runtime is Node.js 26.15.0 under the MIT licence, and the base image ships its notice at `/usr/local/LICENSE`. The npm CLI is npm 11.21.3 under the Artistic License 2.0, and its bundle ships its notice at `/usr/local/lib/node_modules/npm/LICENSE`. The image verification fails when either notice file or either recorded version evidence is missing from the image, so a base-image bump fails the build until these records follow it.
+The Node.js runtime and the npm CLI are inherited from the base image rather than installed by the Dockerfile. The runtime is Node.js 26.15.1 under the MIT licence, and the base image ships its notice at `/usr/local/LICENSE`. The npm CLI is npm 11.21.3 under the Artistic License 2.0, and its bundle ships its notice at `/usr/local/lib/node_modules/npm/LICENSE`. The image verification fails when either notice file or either recorded version evidence is missing from the image, so a base-image bump fails the build until these records follow it.
 
 ### Components the image does not ship
 
