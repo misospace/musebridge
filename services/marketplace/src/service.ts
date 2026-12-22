@@ -32,6 +32,7 @@ import {
 import { registerMarketplaceTools } from './tools.js';
 import { ReauthManager, ProcessReauthRuntime, REAUTH_LEASE_DEFAULT_MS, REAUTH_LEASE_MAX_MS, type ReauthRuntime } from './reauth.js';
 import { createReauthAdminServer, type ReauthAdminServer } from './admin.js';
+import { buildSourceOffer, buildSourceOfferInstructions, SOURCE_OFFER_ROUTE } from './source-offer.js';
 
 const MAX_REQUEST_BODY_SIZE = 64 * 1024;
 const REAUTH_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -134,6 +135,17 @@ export interface ServiceOptions {
    * it is for tests/dev only.
    */
   grantConsumptionStore?: GrantConsumptionStore;
+  /**
+   * Exact revision the running build was made from, used by the AGPL source offer; the
+   * environment form is SOURCE_REVISION, read at assembly time. Not a tool input.
+   */
+  sourceRevision?: string;
+  /**
+   * Repository that holds the source of this deployment's build, used by the AGPL source offer;
+   * the environment form is SOURCE_REPOSITORY_URL, read at assembly time. A fork sets it to its
+   * own repository; unconfigured means the offer claims no source location. Not a tool input.
+   */
+  sourceRepositoryUrl?: string;
 }
 
 export interface MarketplaceService {
@@ -283,6 +295,10 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
     throw new RangeError('backendTimeoutMs must be a positive integer below 60000');
   }
   const logger = options.logger ?? console;
+  const sourceOffer = buildSourceOffer({
+    revision: options.sourceRevision ?? process.env.SOURCE_REVISION,
+    repositoryUrl: options.sourceRepositoryUrl ?? process.env.SOURCE_REPOSITORY_URL
+  });
   const browser = options.browser ?? new BrowserSessionManager({
     ...(options.browserProfileDir !== undefined ? { profileDir: options.browserProfileDir } : {}),
     logger
@@ -486,6 +502,15 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ ok: true }));
       return;
     }
+    if (pathname === SOURCE_OFFER_ROUTE) {
+      if (request.method !== 'GET') {
+        response.writeHead(405, { allow: 'GET', 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Method not allowed' }));
+        request.resume();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(sourceOffer));
+      return;
+    }
     response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Not found' }));
     request.resume();
   }
@@ -494,7 +519,12 @@ export function createMarketplaceService(options: ServiceOptions = {}): Marketpl
     // Create the connection synchronously, before any await, so the close()
     // snapshot can never miss an in-flight request while its body is still
     // being read. The unconditional 'close' cleanup below covers early exits.
-    const mcp = new Server({ name: 'marketplace', version: SERVICE_VERSION }, { capabilities: { tools: {} } });
+    const mcp = new Server(
+      { name: 'marketplace', version: SERVICE_VERSION },
+      // The initialization instructions are how a client learns that this service has a source
+      // offer; without them the offer is only reachable by a caller who already knows the route.
+      { capabilities: { tools: {} }, instructions: buildSourceOfferInstructions(sourceOffer) }
+    );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

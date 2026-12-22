@@ -1,0 +1,51 @@
+name: Verify the Marketplace container image
+description: >-
+  Runs the packaged smoke checks, the Chromium launch, the re-auth console stack and the
+  distribution verifier against a built image. The image is never published here.
+inputs:
+  image:
+    description: Image reference to verify — a local tag or a registry reference such as a digest.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify packaged Marketplace search smoke script
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: >-
+        docker run --rm --network none --entrypoint node "$IMAGE"
+        --check /app/scripts/marketplace-search-smoke.mjs
+    - name: Verify packaged Shopping search smoke script
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: >-
+        docker run --rm --network none --entrypoint node "$IMAGE"
+        --check /app/scripts/shopping-search-smoke.mjs
+    - name: Verify Chromium in the image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: >-
+        docker run --rm --entrypoint node "$IMAGE" --input-type=module -e
+        "import('playwright').then(async ({chromium})=>{const c=await chromium.launchPersistentContext('/tmp/marketplace-profile',{headless:true});const p=await c.newPage();await p.setContent('<h1>ok</h1>');console.log('chromium-ok');await c.close();}).catch((e)=>{console.error(e);process.exit(1)})"
+    - name: Smoke-test re-auth console stack
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        output=$(docker run --rm --network none -v "$GITHUB_WORKSPACE/services/marketplace/scripts:/smoke:ro" --entrypoint node "$IMAGE" /smoke/reauth-smoke.mjs)
+        printf '%s\n' "$output"
+        grep -Fq 'SMOKE_RESULT {"orphans":[],"tempDirectories":[]}' <<<"$output"
+    - name: Verify the image distribution
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: docker run --rm --network none --entrypoint node "$IMAGE" /app/scripts/verify-image-distribution.mjs
+    - name: Verify the source archive is publicly available
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      # This step reaches GitHub, so the container runs with the default network.
+      run: docker run --rm --entrypoint node "$IMAGE" /app/scripts/verify-source-archive.mjs

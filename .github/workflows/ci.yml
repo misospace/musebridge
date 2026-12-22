@@ -40,6 +40,10 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --ignore-scripts
+      - name: Check the third-party distribution inventories
+        run: |
+          node services/marketplace/scripts/generate-npm-closure.mjs --check
+          node services/marketplace/scripts/generate-third-party-notices.mjs --check
       - name: Install Chromium
         # No --with-deps: GitHub-hosted ubuntu runners already ship the shared libraries Chromium
         # needs, and the dependency pass costs ~5 minutes downloading font packages from a slow
@@ -65,6 +69,8 @@ jobs:
   docker:
     name: Build container
     runs-on: ubuntu-latest
+    env:
+      SOURCE_REPOSITORY_URL: ${{ vars.SOURCE_REPOSITORY_URL || 'https://github.com/misospace/musebridge' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -78,34 +84,52 @@ jobs:
           push: false
           load: true
           tags: marketplace:ci
-      - name: Verify packaged Marketplace search smoke script
-        run: >-
-          docker run --rm --network none --entrypoint node marketplace:ci
-          --check /app/scripts/marketplace-search-smoke.mjs
-      - name: Verify packaged Shopping search smoke script
-        run: >-
-          docker run --rm --network none --entrypoint node marketplace:ci
-          --check /app/scripts/shopping-search-smoke.mjs
-      - name: Verify Chromium in the image
-        run: >-
-          docker run --rm --entrypoint node marketplace:ci --input-type=module -e
-          "import('playwright').then(async ({chromium})=>{const c=await chromium.launchPersistentContext('/tmp/marketplace-profile',{headless:true});const p=await c.newPage();await p.setContent('<h1>ok</h1>');console.log('chromium-ok');await c.close();}).catch((e)=>{console.error(e);process.exit(1)})"
-      - name: Smoke-test re-auth console stack
-        run: |
-          output=$(docker run --rm --network none -v "$PWD/services/marketplace/scripts:/smoke:ro" --entrypoint node marketplace:ci /smoke/reauth-smoke.mjs)
-          printf '%s\n' "$output"
-          grep -Fq 'SMOKE_RESULT {"orphans":[],"tempDirectories":[]}' <<<"$output"
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
+      - name: Verify the image
+        uses: ./.github/actions/verify-container-image
+        with:
+          image: marketplace:ci
 
-  # Publishing lives here so the validation checks are not run twice on every push to main; the
-  # publish job reuses the `checks` job above instead of duplicating them in a second workflow.
+  # Publishing lives here so the checks above are not run twice on every push to main, and it is
+  # the only job with registry write access. Publication fails closed: the job only runs when the
+  # repository variable PUBLISH_CONTAINER_IMAGES is set to "true", and an unset variable leaves
+  # the job skipped, so a green push to main publishes nothing while the contributor-rights gate
+  # in issue #370 is unresolved. The maintainer sets that variable once the gate is settled; the
+  # `release` environment can add a maintainer approval on top of it when the repository has
+  # protection rules for the environment.
+  #
+  # The job builds the image once, with the release labels, the provenance and SBOM attestations,
+  # and pushes it under a per-run candidate tag in the staging package
+  # ghcr.io/misospace/marketplace-mcp-candidate, which a first publish creates private and this
+  # workflow's token can read back. It then runs the full container verification against that
+  # pushed candidate and promotes the verified digest to the release tags of the public package
+  # with a manifest re-tag, so nothing is rebuilt between the verification and the publication,
+  # the published artifact is the verified one with its attestations, and an unverified or failed
+  # candidate never becomes pullable from the public package. A mutable apt input cannot change
+  # the shipped packages after they were checked. A verification failure creates no release tag.
+  # The per-run candidate tag stays in the staging package after the run, whether it succeeded or
+  # failed, and a maintainer can delete it from the package settings.
   publish:
     name: Publish to GHCR
     needs: [actionlint, checks, docker]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: >-
+      always() && github.event_name == 'push'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      && needs.actionlint.result == 'success'
+      && needs.checks.result == 'success'
+      && needs.docker.result == 'success'
+      && vars.PUBLISH_CONTAINER_IMAGES == 'true'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       packages: write
+    env:
+      # A fork sets this repository variable to its own repository so the published image and its
+      # source offer name the fork rather than upstream, where the fork's commits cannot resolve.
+      SOURCE_REPOSITORY_URL: ${{ vars.SOURCE_REPOSITORY_URL || 'https://github.com/misospace/musebridge' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -126,13 +150,61 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
-      - name: Build and publish image
+          # The metadata action derives these from the repository, which would name the upstream
+          # project and the licence as AGPL-3.0. The deployment's own repository, the licence the
+          # Dockerfile ships and the exact commit archive of the built revision are the ones that
+          # are true. The archive is the address the source offer inside the image names, so the
+          # published metadata puts the corresponding source next to the object code.
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.description=AGPL-3.0-only. Repository: ${{ env.SOURCE_REPOSITORY_URL }}. Complete corresponding source of this exact image: ${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
+      - name: Build and push the candidate under test
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: services/marketplace/Dockerfile
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
           provenance: true
           sbom: true
+          tags: ghcr.io/misospace/marketplace-mcp-candidate:candidate-${{ github.run_id }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
+      - name: Verify the pushed candidate before anything is released
+        uses: ./.github/actions/verify-container-image
+        with:
+          image: ghcr.io/misospace/marketplace-mcp-candidate@${{ steps.build.outputs.digest }}
+      - name: Verify the candidate metadata names the exact source archive
+        env:
+          CANDIDATE: ghcr.io/misospace/marketplace-mcp-candidate:candidate-${{ github.run_id }}
+          ARCHIVE: ${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
+        run: |
+          # The published metadata must name the archive of the revision this image was built
+          # from, so a recipient of the object code finds the corresponding source in the
+          # package metadata without running the image first.
+          docker pull "$CANDIDATE"
+          label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$CANDIDATE")
+          if [ "$label" != "$ARCHIVE" ]; then
+            echo "the candidate metadata names '$label', not the verified archive '$ARCHIVE'" >&2
+            exit 1
+          fi
+      - name: Promote the verified digest to the release tags
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          # The release tags are manifest re-tags of the verified candidate digest in the staging
+          # package, so the image a package reader pulls is the image the verification ran against,
+          # attestations included, and nothing reached the public package before that verification.
+          if [ -z "$TAGS" ]; then
+            echo "no release tag was produced for $GITHUB_REF" >&2
+            exit 1
+          fi
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            docker buildx imagetools create -t "$tag" "ghcr.io/misospace/marketplace-mcp-candidate@$DIGEST"
+          done <<<"$TAGS"
