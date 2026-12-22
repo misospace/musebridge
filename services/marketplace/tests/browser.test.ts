@@ -14,6 +14,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createFakePlaywrightHarness } from './helpers/fake-browser-playwright.js';
 import { symlinkOrSkip } from './helpers/symlink-or-skip.js';
 import { browserAvailable } from './helpers/browser-availability.js';
+import { cleanupBrowserProfiles, type BrowserProfileTree } from './helpers/browser-profile-cleanup.js';
 
 type SyntheticServer = {
   server: Server;
@@ -23,7 +24,7 @@ type SyntheticServer = {
 };
 
 let synthetic: SyntheticServer;
-const profileDirs: string[] = [];
+const profileTrees: BrowserProfileTree[] = [];
 const managers: BrowserSessionManager[] = [];
 
 beforeAll(async () => {
@@ -36,7 +37,7 @@ afterAll(async () => {
 
 afterEach(async () => {
   await Promise.allSettled(managers.splice(0).map((manager) => manager.close()));
-  for (const profileDir of profileDirs.splice(0)) rmSync(profileDir, { recursive: true, force: true });
+  await cleanupBrowserProfiles(profileTrees.splice(0));
   synthetic.requests.length = 0;
 });
 
@@ -379,7 +380,7 @@ describe('canonical profile directory identity', () => {
 describe('interactive lease ownership', () => {
   it('re-establishes the interactive ownership when a previous begin outlived its lease', async () => {
     const harness = createFakePlaywrightHarness({ settleTimeoutMs: 10, launchTimeoutMs: 1_000 });
-    profileDirs.push(harness.profileDir);
+    profileTrees.push({ root: harness.profileDir });
     const manager = harness.manager;
     managers.push(manager);
 
@@ -996,7 +997,7 @@ describe.skipIf(!browserAvailable)('browser session manager', () => {
 
   it('reports launch failures when the profile path is a regular file', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'marketplace-browser-test-'));
-    profileDirs.push(parent);
+    profileTrees.push({ root: parent });
     const profileFile = join(parent, 'not-a-directory');
     writeFileSync(profileFile, 'synthetic');
     const manager = makeManager(profileFile);
@@ -1103,8 +1104,8 @@ function makeManager(profileDir: string, options: BrowserSessionOptions = {}): B
 
 function makeProfileDir(): string {
   const parent = mkdtempSync(join(tmpdir(), 'marketplace-browser-test-'));
-  profileDirs.push(parent);
   const profileDir = join(parent, 'profile');
+  profileTrees.push({ root: parent, profileDir });
   return profileDir;
 }
 
