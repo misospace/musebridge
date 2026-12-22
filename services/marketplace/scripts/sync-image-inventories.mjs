@@ -168,7 +168,7 @@ function run() {
     if (entry.version === evidence.version && sameMarkers(entry.versionEvidence?.contains, evidence.contains)) continue;
     changes.push(`${entry.id} runtime record -> ${evidence.version}`);
     entry.version = evidence.version;
-    entry.versionEvidence = { ...entry.versionEvidence, ...evidence };
+    entry.versionEvidence = { ...entry.versionEvidence, contains: evidence.contains };
   }
   for (const osPackage of components.osPackages ?? []) {
     const version = installed.get(osPackage.name);

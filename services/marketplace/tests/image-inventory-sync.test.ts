@@ -196,11 +196,36 @@ describe('image inventory sync', () => {
       const updatedNode = updated.runtime.find((entry) => entry.id === 'node');
       expect(updatedNode?.version).not.toBe(node?.version);
       expect(updatedNode?.versionEvidence?.contains.at(-1)).toContain(`NODE_PATCH_VERSION ${Number(patchMatch?.[1]) + 1}`);
+      // The sync must not widen the evidence record beyond its committed {file, contains} shape.
+      expect(Object.keys(updatedNode?.versionEvidence ?? {}).sort()).toEqual(['contains', 'file']);
       expect(updated.osPackages.find((entry) => entry.name === 'xvfb')?.debianVersion).toBe(`${xvfb?.debianVersion}+sync-test`);
 
       const notices = readFileSync(join(sandbox.dir, 'THIRD-PARTY-NOTICES.md'), 'utf8');
       expect(notices).toContain(`sha256:${digest}`);
       expect(notices).toContain(updatedNode?.version ?? '');
+    });
+  });
+
+  it('records a base-image digest bump even when no version moves', () => {
+    withSandbox((sandbox) => {
+      const digest = 'b'.repeat(64);
+      writeFileSync(
+        join(sandbox.dir, 'Dockerfile'),
+        readFileSync(join(sandbox.dir, 'Dockerfile'), 'utf8').replace(/sha256:[0-9a-f]{64}/, `sha256:${digest}`),
+      );
+
+      const result = sandbox.run([]);
+      expect(result.status).toBe(0);
+
+      const before = readComponents();
+      const updated = JSON.parse(
+        readFileSync(join(sandbox.dir, 'distribution', 'image-components.json'), 'utf8'),
+      ) as Components;
+      expect(updated.baseImage.reference).toContain(`sha256:${digest}`);
+      expect(updated.runtime.map((entry) => entry.version)).toEqual(before.runtime.map((entry) => entry.version));
+      expect(readFileSync(join(sandbox.dir, 'distribution', 'os-packages.json'), 'utf8')).toBe(
+        readFileSync(join(distributionDir, 'os-packages.json'), 'utf8'),
+      );
     });
   });
 
