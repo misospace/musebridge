@@ -524,3 +524,362 @@ describe('eventAvailabilitySchema timing consistency (#282)', () => {
   });
 });
 
+describe('TicketmasterEventsBackend price range bound validation (#367)', () => {
+  const malformed = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster event carried a malformed price range bound.' };
+  const row = (priceRanges: unknown) => ({ id: 'b1', name: 'Synthetic Bound', url: 'https://www.ticketmaster.com/event/b1', priceRanges });
+  const searched = (priceRanges: unknown) => stubBackend(searchPayload([row(priceRanges)])).search(searchInput, signal());
+  const fetched = (priceRanges: unknown) => stubBackend(row(priceRanges)).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal());
+
+  it.each([
+    [25.5, 25.5],
+    [95, 95],
+    [0, 0],
+    ['25.5', 25.5],
+    ['95', 95],
+    ['0', 0],
+    ['0.0', 0],
+    ['0.00', 0],
+    ['00.00', 0]
+  ])('maps the bound %o to %o', async (bound, expected) => {
+    const ranges = [{ currency: 'USD', min: bound, max: bound }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: expected, price_max: expected, currency: 'USD' });
+    expect(await fetched(ranges)).toMatchObject({ price_min: expected, price_max: expected, currency: 'USD' });
+  });
+
+  it.each([
+    ['a hex-looking string', '0x10'],
+    ['a non-numeric string', 'abc'],
+    ['a signed string', '-5'],
+    ['an exponent string', '1e3'],
+    ['a trailing-dot string', '12.'],
+    ['a padded string', ' 12.50 '],
+    ['a grouped string', '1,000.00'],
+    ['a negative number', -5],
+    ['a boolean', true],
+    ['an array', []],
+    ['an object', {}],
+    ['an underflowing decimal', `0.${'0'.repeat(323)}1`]
+  ])('refuses the event when a bound carries %s', async (_label, bound) => {
+    await expect(searched([{ currency: 'USD', min: bound }])).rejects.toMatchObject(malformed);
+    await expect(fetched([{ currency: 'USD', min: bound }])).rejects.toMatchObject(malformed);
+  });
+
+  it('refuses the event when the max bound carries a malformed amount', async () => {
+    await expect(searched([{ currency: 'USD', min: 10, max: '0x10' }])).rejects.toMatchObject(malformed);
+    await expect(fetched([{ currency: 'USD', min: 10, max: '0x10' }])).rejects.toMatchObject(malformed);
+  });
+
+  it.each([
+    ['an absent bound', undefined],
+    ['a null bound', null],
+    ['an empty string bound', ''],
+    ['a whitespace-only bound', '   ']
+  ])('keeps %s stating no bound', async (_label, bound) => {
+    const ranges = [{ currency: 'USD', min: bound, max: 50 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: null, price_max: 50, currency: 'USD' });
+    expect(await fetched(ranges)).toMatchObject({ price_min: null, price_max: 50, currency: 'USD' });
+  });
+
+  it('refuses the event when a later currency-carrying range carries a malformed bound', async () => {
+    const ranges = [{ currency: 'USD', min: 10, max: 20 }, { currency: 'EUR', min: '0x10' }];
+    await expect(searched(ranges)).rejects.toMatchObject(malformed);
+    await expect(fetched(ranges)).rejects.toMatchObject(malformed);
+  });
+
+  it('takes the first range that states a bound and keeps a later usable range out', async () => {
+    const ranges = [{ currency: 'USD', min: 10, max: 20 }, { currency: 'EUR', min: 30, max: 40 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('skips a range that states no bound and takes the next range that does', async () => {
+    const ranges = [{ currency: 'USD' }, { currency: 'EUR', min: 5, max: 7 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 5, price_max: 7, currency: 'EUR' });
+  });
+
+  it('ignores a malformed bound in a range that carries no currency', async () => {
+    const ranges = [{ min: '0x10', max: 20 }, { currency: 'USD', min: 10, max: 20 }];
+    expect((await searched(ranges)).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  const rawUnderflow = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response carried a number that underflowed to zero.' };
+  // A raw body keeps the provider's own numeric token: `1e-400` decodes to +0 and `-1e-400` to -0.
+  const rawBackend = (body: string) => new TicketmasterEventsBackend({
+    apiKey: 'synthetic',
+    fetchImpl: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })
+  });
+
+  it.each([
+    ['a positive underflow', '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":50}]}]}}'],
+    ['a negative underflow', '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":50,"max":-1e-400}]}]}}']
+  ])('refuses a raw search body carrying %s', async (_label, body) => {
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it.each([
+    ['a positive underflow', '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400}]}'],
+    ['a negative underflow', '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":-1e-400}]}']
+  ])('refuses a raw fetch body carrying %s', async (_label, body) => {
+    await expect(rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('keeps a raw genuine zero bound through the audit', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":0,"max":0.000}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 0, currency: 'USD' });
+  });
+
+  it('does not audit digits that sit inside a string', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic 1e-400 night","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('maps an exponent-form zero bound to a genuine zero instead of refusing it', async () => {
+    // `0e-400` states exactly zero: only the significand states an amount, so the
+    // exponent's digits must not mark it as underflow.
+    const searchBody = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":0e-400,"max":50}]}]}}';
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 50, currency: 'USD' });
+    const fetchBody = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":-0e-400}]}';
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 0, currency: 'USD' });
+  });
+
+  it('does not fail the search for an underflowed bound in a row past the caller limit', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]},{"id":"b2","name":"Synthetic Under","url":"https://www.ticketmaster.com/event/b2","priceRanges":[{"currency":"USD","min":1e-400}]}]}}';
+    const page = await rawBackend(body).search(eventsSearchInputSchema.parse({ query: 'synthetic', limit: 1 }), signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    // Examined at the limit, the same row is refused, so the limit is what scopes the refusal.
+    await expect(rawBackend(body).search(eventsSearchInputSchema.parse({ query: 'synthetic', limit: 2 }), signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('ignores an underflowed bound in a range that carries no currency', async () => {
+    const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"min":1e-400,"max":20}]}';
+    expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: null, price_max: null, currency: null });
+  });
+
+  it('refuses a raw body whose ignored field carries an invalid number token', async () => {
+    // `01e-400` is not valid JSON. The decoder must reject the body, never rewrite the token
+    // into a shape that parses where the original decoder refused.
+    const invalid = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster request failed.' };
+    const searchBody = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","scores":[01e-400],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    await expect(rawBackend(searchBody).search(searchInput, signal())).rejects.toMatchObject(invalid);
+    const fetchBody = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","scores":[01e-400]}';
+    await expect(rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(invalid);
+  });
+
+  it('refuses a raw response over the byte cap with a typed error on search and fetch', async () => {
+    // A large-but-constructible body must be refused whole before decode or audit, never
+    // partially served and never an unbounded audit pass (#367).
+    const oversized = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":"${'x'.repeat(2 * 1024 * 1024)}"}`;
+    const tooLarge = { code: 'UPSTREAM_ERROR', message: 'The Ticketmaster response exceeded the maximum allowed size.' };
+    await expect(rawBackend(oversized).search(searchInput, signal())).rejects.toMatchObject(tooLarge);
+    await expect(rawBackend(oversized).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).rejects.toMatchObject(tooLarge);
+  });
+
+  it('serves a valid large response under the byte cap', async () => {
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"notes":"${'x'.repeat(512 * 1024)}"}]}}`;
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('audits a response whose ignored field is packed with empty containers', async () => {
+    // 690,000 empty arrays fit under the byte cap and carry no audited token: the audit skips
+    // them without retaining bookkeeping, so a container-packed body cannot turn into hundreds of
+    // megabytes of transient allocation, and the event still maps (#367).
+    const filler = '[' + '[],'.repeat(689_999) + '[]]';
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
+    expect(body.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('still refuses an underflowed bound in a response packed with empty containers', async () => {
+    // Skipping irrelevant containers must not skip the tokens that matter: the same packed body
+    // with an underflowed examined bound still marks and refuses (#367).
+    const filler = '[' + '[],'.repeat(689_999) + '[]]';
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":20}],"filler":${filler}}]}}`;
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('serves a deeply nested ignored field even at depths no examined path can reach', async () => {
+    // 100,000 nesting levels fit under the byte cap at 2 bytes per level. The mapper cannot read
+    // this deep, so the audit consumes the subtree without per-level frames and the event still
+    // maps — an irrelevant depth can neither grow the audit nor fail the result (#367).
+    const filler = '['.repeat(99_990) + '{"min":1e-400}' + ']'.repeat(99_990);
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}`;
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('does not fail when a discarded deep priceRanges subtree alone crosses the structural budget', async () => {
+    // The first priceRanges nests 100,000 levels — far past any per-level budget — and a later
+    // duplicate key overwrites it, so JSON.parse keeps only the valid array and the mapper never
+    // reads the deep content: discarded content alone can never exhaust an audit budget or fail
+    // the result on either path (#367).
+    const deep = '['.repeat(100_000) + ']'.repeat(100_000);
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(searchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    expect(fetchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('serves a response whose ignored fields pack deep sibling branches with underflow tokens', async () => {
+    // Bookkeeping is scoped to the mapper's examined paths, so tokens under a never-read field
+    // allocate nothing at all: two branches that would each hold a 40,000-frame descent chain are
+    // skipped framelessly and the event maps (#367).
+    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
+    const filler = `[${branch},${branch}]`;
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}]}}`;
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}],"filler":${filler}}`;
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('does not fail on underflowed currency-less ranges past the retained-frame budget', async () => {
+    // The mapper skips ranges that carry no currency, so their bounds cannot enter the audit's
+    // bookkeeping: an examined event packed with more currency-less underflowed ranges than the
+    // retained-frame budget maps exactly like the same body with genuine zeroes (#367).
+    const junk = Array.from({ length: 66_000 }, () => '{"min":1e-400}').join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20},${junk}]}]}}`;
+    expect(body.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('does not fail on underflowed bounds in rows past the caller limit past the retained-frame budget', async () => {
+    // The mapper maps events until it holds the caller's limit, so rows beyond it cannot enter the
+    // audit's bookkeeping either: one examined row followed by three times as many rows as the
+    // retained-frame budget would need, each carrying an underflowed currency-bearing range,
+    // still maps the examined row (#367). The rows are unmappable on purpose: nothing may map,
+    // mark, or refuse them.
+    const junk = Array.from({ length: 22_000 }, () => '{"priceRanges":[{"currency":"USD","min":1e-400}]}').join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]},${junk}]}}`;
+    expect(body.length).toBeLessThan(2 * 1024 * 1024);
+    const page = await rawBackend(body).search(eventsSearchInputSchema.parse({ query: 'synthetic', limit: 1 }), signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10 });
+  });
+
+  it('refuses a search whose page container underflows instead of succeeding without coverage', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":1e-400}';
+    await expect(rawBackend(body).search(searchInput, signal()))
+      .rejects.toMatchObject({ code: 'UPSTREAM_ERROR', message: 'The Ticketmaster search response carried unrecognized page metadata.' });
+  });
+
+  it('refuses a search whose page metadata count underflows', async () => {
+    // An underflowed count is never a verified zero: with events it is drift, and an empty page
+    // never resolves to a verified empty success on an underflowed total.
+    const withEvents = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":{"size":10,"totalElements":1e-400,"totalPages":1,"number":0}}';
+    await expect(rawBackend(withEvents).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+    const empty = '{"page":{"size":10,"totalElements":1e-400,"totalPages":0,"number":0}}';
+    await expect(rawBackend(empty).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('keeps the surviving occurrence of a duplicated bound instead of refusing it', async () => {
+    // JSON.parse keeps the last duplicate key, so the range states min 25. The earlier underflowing
+    // token states no surviving amount and must not mark the bound the mapper actually reads.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":25,"max":50}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });
+  });
+
+  it('refuses a duplicated bound whose surviving occurrence is the underflow', async () => {
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":25,"min":1e-400,"max":50}]}]}}';
+    await expect(rawBackend(body).search(searchInput, signal())).rejects.toMatchObject(rawUnderflow);
+  });
+
+  it('does not refuse a bound whose underflow is overwritten by a genuine zero', async () => {
+    // The surviving occurrence states a plain zero, so there is no underflow to refuse.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":0,"max":50}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 0, price_max: 50, currency: 'USD' });
+  });
+
+  it('keeps the surviving priceRanges container when a duplicated key overwrites an enclosing object', async () => {
+    // The first priceRanges array is discarded by JSON.parse; its underflowed bound states no
+    // surviving amount and must not mark the bounds of the array that is actually read.
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"max":99}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}';
+    expect((await rawBackend(body).search(searchInput, signal())).events[0]).toMatchObject({ price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('does not fail when a discarded duplicate array exhausts the retained-frame budget', async () => {
+    // The discarded first array carries more currency-bearing underflowed ranges than the
+    // retained-frame budget allows; the surviving array is valid, so the same guarantee that
+    // ignores a bound the mapper never reads must serve this body on both paths (#367).
+    const junk = Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}').join(',');
+    const searchBody = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(searchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect((await rawBackend(searchBody).search(searchInput, signal())).events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+    const fetchBody = `{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    expect(fetchBody.length).toBeLessThan(2 * 1024 * 1024);
+    expect(await rawBackend(fetchBody).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ id: 'b1', price_min: 10, price_max: 20, currency: 'USD' });
+  });
+
+  it('keeps the surviving occurrence of a duplicated bound on the fetch path', async () => {
+    const body = '{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":1e-400,"min":25,"max":50}]}';
+    expect(await rawBackend(body).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal())).toMatchObject({ price_min: 25, price_max: 50, currency: 'USD' });
+  });
+
+  it('keeps the event when a duplicated ignored field is overwritten with null after nested containers', async () => {
+    // JSON.parse keeps null for `details`, so the first occurrence's subtree is discarded. The
+    // scan never dereferences the decoded payload while walking, so descending into that
+    // discarded subtree cannot crash the audit (#367).
+    const event = '"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","details":{"attractions":[{"id":"a1"}]},"details":null,"priceRanges":[{"currency":"USD","min":10,"max":20}]';
+    expect((await rawBackend(`{"_embedded":{"events":[{${event}}]}}`).search(searchInput, signal())).events[0])
+      .toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    expect(await rawBackend(`{${event}}`).fetch(eventsFetchInputSchema.parse({ id: 'b1' }), signal()))
+      .toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('keeps the event when an overwritten ignored subtree changes container shape', async () => {
+    // The discarded occurrence is a nested object while the survivor is an array: the audit must
+    // resolve mirrors only along surviving descents and never replay the discarded shape (#367).
+    const event = '"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":{"deep":{"deeper":[1e-400]},"meta":{"min":1e-400}},"nested":[[1,2]],"priceRanges":[{"currency":"USD","min":10,"max":20}]';
+    const page = await rawBackend(`{"_embedded":{"events":[{${event}}]}}`).search(searchInput, signal());
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('scans a deeply nested ignored field without exhausting the call stack', async () => {
+    // A valid event carrying a deeply nested ignored field must not turn into UPSTREAM_ERROR: the
+    // underflow scan walks the body on an explicit frame stack, not the call stack (#367).
+    const depth = 20_000;
+    const nested = '{"a":'.repeat(depth) + '1' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested}}]}}`;
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1' });
+  });
+
+  it('keeps the event valid when a deeply nested ignored field underflows at every level', async () => {
+    // The audit records only the object-member keys the mapper consults, so underflows in a
+    // deeply nested ignored field never produce a mark (#367).
+    const depth = 20_000;
+    const nested = '{"x":1e-400,"n":'.repeat(depth) + '0' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested},"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+  });
+
+  it('keeps the audit linear when a deeply nested ignored field repeats an audited key', async () => {
+    // `number` is an audited key, so every nesting level records a token; the validity pass still
+    // marks in one linear sweep, so a megabyte-scale body cannot block the event loop (#367).
+    // The bound catches the quadratic chain-and-path replay this replaces: that pass needed
+    // ~33s for this body, while the linear audit finishes in well under a second.
+    const depth = 40_000;
+    const nested = '{"number":1e-400,"next":'.repeat(depth) + '0' + '}'.repeat(depth);
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","nested":${nested},"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    const started = process.hrtime.bigint();
+    const page = await rawBackend(body).search(searchInput, signal());
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({ id: 'b1', price_min: 10, price_max: 20 });
+    expect(elapsedMs).toBeLessThan(5_000);
+  }, 30_000);
+
+  it('refuses nothing when a duplicated page container hides the underflow in its discarded first occurrence', async () => {
+    // JSON.parse keeps the last `page`, so the underflowed count sits in a discarded subtree and
+    // must never mark the metadata the mapper actually reads (#367).
+    const body = '{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[{"currency":"USD","min":10,"max":20}]}]},"page":{"size":1e-400,"totalElements":1,"totalPages":1,"number":0},"page":{"size":10,"totalElements":1,"totalPages":1,"number":0}}';
+    const page = await rawBackend(body).search(searchInput, signal());
+    expect(page.events).toHaveLength(1);
+    expect(page.coverage).toMatchObject({ page: 0, page_size: 10, total_results: 1, total_pages: 1, has_more: false });
+  });
+});
+

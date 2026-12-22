@@ -326,7 +326,7 @@ describe('fixture MCP service', () => {
     expect(client.getServerVersion()).toEqual({ name: 'marketplace', version: SERVICE_VERSION });
     const tools = await client.listTools();
     expect(tools.tools.map(({ name }) => name)).toEqual([
-      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_my_listings', 'marketplace_listing_prepare', 'marketplace_listing_publish', 'marketplace_listing_edit', 'marketplace_listing_mark_sold', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list', 'threads_profile_get'
+      'marketplace_search', 'marketplace_fetch', 'marketplace_saved_listings', 'marketplace_seller_info', 'marketplace_my_listings', 'marketplace_listing_prepare', 'marketplace_listing_publish', 'marketplace_listing_edit', 'marketplace_listing_mark_sold', 'marketplace_listing_remove', 'marketplace_status', 'shopping_search', 'shopping_fetch', 'events_search', 'events_fetch', 'messenger_threads_list', 'messenger_thread_read', 'messenger_prepare', 'messenger_send', 'consumer_threads_list', 'consumer_threads_search', 'threads_posts_list', 'threads_replies_list', 'threads_mentions_list', 'threads_profile_get'
     ]);
     expect(tools.tools.map(({ description }) => description)).toEqual([
       'Search marketplace listings. Read-only. Each result is one bounded observed window, never the provider catalog: coverage reports the observed card count, whether the window was truncated by a scan/output limit or dropped a valid card, and whether the provider confirmed the set was exhausted — completeness is never claimed just because fewer than the limit were returned. Optional filters (conditions, max_age_days, delivery, sort) apply to that observed window only, never to the whole-market search or the provider ranking. The result reports which requested dimensions were applied and which this backend cannot observe. A filter never matches a listing whose fact was not observed, and no filter adds a provider request or a provider-side parameter.',
@@ -338,6 +338,7 @@ describe('fixture MCP service', () => {
       'Publish one previously prepared marketplace listing, authorized by a single-use approval grant bound to the exact prepared payload. This is a real external write: it submits the canonical_listing and idempotency_token returned by marketplace_listing_prepare unchanged, adding or resolving no field after authorization, and is registered only when the configured backend implements both a validated provider create path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed publish (canonical listing id and URL) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original create instead of a second publish. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing publishes autonomously.',
       'Edit one of the operator\'s OWN marketplace listings, authorized by a single-use approval grant bound to the exact edit payload: the listing id, the explicit edit operation marker, the expected current state — status and updated_at read from marketplace_my_listings, plus the old photo set whenever the photo set changes (that read carries no images, so the caller declares the set currently on the listing and the backend re-verifies it) — and the explicitly changed fields only — omitted fields keep their current values, and a new photo set replaces the old set whole, never appending. This is a real external write and a separate action from marketplace_listing_publish: a publish approval can never authorize an edit, and an edit never changes the listing status. The backend verifies the listing is still in the operator\'s own set and its current state still matches the expectation before applying anything, so a stale expectation fails closed with nothing applied. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed edit (the updated record) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing edits autonomously.',
       'Mark one active marketplace listing as sold, authorized by a single-use approval grant bound to the exact listing and idempotency token. This is a real external write: it transitions the listing status from active to sold, and is registered only when the configured backend implements both a validated provider status-transition path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed transition (canonical listing id) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original transition instead of a second mark-sold. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing marks sold autonomously.',
+      'Permanently remove one marketplace listing, authorized by a single-use approval grant bound to the exact listing and idempotency token. This is a real external write and a permanent deletion — distinct from the mark-sold transition, which only changes a listing\'s status — and is registered only when the configured backend implements both a validated provider removal path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed removal (canonical listing id) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original removal instead of a second delete. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing removes autonomously.',
       'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
       'Search one configured shopping source for products with prices, availability, and provenance. Read-only.',
       'Fetch one product offer by canonical ID or URL from the configured shopping source. Read-only.',
@@ -389,6 +390,9 @@ describe('fixture MCP service', () => {
     const searchListingProperties = isRecord(searchListingItems) ? searchListingItems.properties : undefined;
     expect(isRecord(searchListingProperties) ? searchListingProperties.description : undefined)
       .toMatchObject({ type: 'string', maxLength: MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH });
+    // The currency pin is advertised, not only enforced at parse time (#315).
+    expect(isRecord(searchListingProperties) ? searchListingProperties.currency : undefined)
+      .toMatchObject({ type: 'string', pattern: '^[A-Z]{3}$' });
     const fetchOutputSchema: unknown = tools.tools.find(({ name }) => name === 'marketplace_fetch')?.outputSchema;
     const fetchSuccessProperties = isRecord(fetchOutputSchema) && Array.isArray(fetchOutputSchema.anyOf) && isRecord(fetchOutputSchema.anyOf[0])
       ? fetchOutputSchema.anyOf[0].properties
@@ -398,6 +402,8 @@ describe('fixture MCP service', () => {
       : undefined;
     expect(isRecord(fetchListingProperties) ? fetchListingProperties.description : undefined)
       .toMatchObject({ type: 'string', maxLength: MAX_LISTING_DESCRIPTION_LENGTH });
+    expect(isRecord(fetchListingProperties) ? fetchListingProperties.currency : undefined)
+      .toMatchObject({ type: 'string', pattern: '^[A-Z]{3}$' });
     const result = await client.callTool({ name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } });
     const output = structured(result);
     expect(output.backend).toBe('fixture');
@@ -448,9 +454,10 @@ describe('fixture MCP service', () => {
     // content against the outputSchema listTools advertised, so this catches drift in both
     // directions: an advertised schema the handler does not emit, and a handler that parsed its
     // result with an unrelated tool's schema.
-    // messenger_send and marketplace_listing_publish are excluded on purpose: both are write-class
-    // and require a single-use HMAC approval grant, so the default deny-all authorizer refuses them,
-    // and that refusal path parses against the shared runtimeFailureSchema instead of their own output
+    // messenger_send, marketplace_listing_publish, marketplace_listing_mark_sold, and
+    // marketplace_listing_remove are excluded on purpose: all are write-class and require a
+    // single-use HMAC approval grant, so the default deny-all authorizer refuses them, and that
+    // refusal path parses against the shared runtimeFailureSchema instead of their own output
     // schemas. Their grant-bound success paths are covered in the dedicated write-tool test files.
     const minimalArguments: ReadonlyArray<{ name: string; arguments: Record<string, unknown> }> = [
       { name: 'marketplace_search', arguments: { query: 'BIKE', location: 'portland' } },
@@ -476,7 +483,7 @@ describe('fixture MCP service', () => {
   ];
     const client = await connectClient();
     const advertised = await client.listTools();
-    const coveredNames = advertised.tools.map(({ name }) => name).filter((name) => name !== 'messenger_send' && name !== 'marketplace_listing_publish' && name !== 'marketplace_listing_edit' && name !== 'marketplace_listing_mark_sold').sort();
+    const coveredNames = advertised.tools.map(({ name }) => name).filter((name) => name !== 'messenger_send' && name !== 'marketplace_listing_publish' && name !== 'marketplace_listing_edit' && name !== 'marketplace_listing_mark_sold' && name !== 'marketplace_listing_remove').sort();
     expect(coveredNames).toEqual(minimalArguments.map(({ name }) => name).sort());
     for (const { name, arguments: args } of minimalArguments) {
       const result = await client.callTool({ name, arguments: args });
@@ -1219,7 +1226,7 @@ describe('fixture MCP service', () => {
     expect(result).toEqual({
       ok: true,
       service_version: SERVICE_VERSION,
-      schema_version: '1.25.0',
+      schema_version: '1.27.0',
       backend: 'status-only',
       facebook_session: { status: 'session_unknown' },
       // Neither surface is served by a Facebook browser scope here: the marketplace backend is
@@ -1357,7 +1364,7 @@ describe('fixture MCP service', () => {
     expect(customSearch).not.toHaveProperty('coverage');
     expect(customFetch.backend).toBe('consumer-test');
     expect(customStatus.backend).toBe('consumer-test');
-    expect(customStatus.schema_version).toBe('1.25.0');
+    expect(customStatus.schema_version).toBe('1.27.0');
     expect(customStatus.capabilities).toEqual([
       { surface: 'marketplace', provider: 'facebook', backend: 'consumer-test' },
       { surface: 'shopping', provider: 'ebay', backend: 'fixture' },
@@ -1496,6 +1503,23 @@ describe('fixture MCP service', () => {
     const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
     expect(fetched.listing.description).toBe(oversized);
     expect(fetched.listing.description_coverage).toBe('observed_full');
+  });
+
+  // A host backend serving a currency outside the #315 pin fails closed on both surfaces.
+  it('refuses a host-injected listing whose currency is not an upper-case 3-letter code', async () => {
+    await Promise.allSettled(clients.splice(0).map((openClient) => openClient.close()));
+    await service.close();
+    const backend: MarketplaceBackend = {
+      name: 'bad-currency',
+      search: () => [{ ...FIXTURE_LISTINGS[0]!, currency: 'US' }],
+      fetch: () => ({ ...FIXTURE_LISTINGS[0]!, currency: 'usd' })
+    };
+    await startServiceWith(backend, { error: vi.fn() });
+    const client = await connectClient();
+    const searched = structured(await client.callTool({ name: 'marketplace_search', arguments: { query: 'bike', location: 'portland' } }));
+    expect(searched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
+    const fetched = structured(await client.callTool({ name: 'marketplace_fetch', arguments: { id: 'fixture-bike-001' } }));
+    expect(fetched).toEqual({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'The backend could not complete the request.' } });
   });
 
   it('refuses an oversized host search listing regardless of the coverage label it omits or claims', async () => {
@@ -1734,7 +1758,7 @@ describe('fixture MCP service', () => {
     ]);
     expect(structured(first).listings[0].id).toBe('fixture-chair-002');
     expect(structured(second).listing.state).toBe('sold');
-    expect(structured(third).schema_version).toBe('1.25.0');
+    expect(structured(third).schema_version).toBe('1.27.0');
   });
 
   it('bounds shutdown with both an in-flight backend call and a partial request body', async () => {

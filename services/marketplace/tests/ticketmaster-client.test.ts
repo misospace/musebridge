@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { TicketmasterClient, TicketmasterHttpError } from '../src/ticketmaster.js';
+import { TicketmasterAuditBudgetError, TicketmasterClient, TicketmasterHttpError, TicketmasterResponseTooLargeError } from '../src/ticketmaster.js';
 
 const options = { apiKey: 'synthetic-api-key', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // keeps step with MAX_RESPONSE_BYTES in src/ticketmaster.ts
+const padToJson = (total: number) => {
+  const shell = '{"id":"synthetic","filler":""}';
+  return `{"id":"synthetic","filler":"${'x'.repeat(total - shell.length)}"}`;
+};
 
 describe('TicketmasterClient', () => {
   it('sends the Discovery query parameters without an Authorization header and uses local-time bounds for date-only inputs', async () => {
@@ -132,6 +138,116 @@ describe('TicketmasterClient', () => {
     const url = new URL(seenUrl);
     expect(url.pathname).toBe('/discovery/v2/events/abc%2Fdef.json');
     expect(url.searchParams.get('apikey')).toBe('synthetic-api-key');
+  });
+
+  it('decodes a valid response at the byte cap', async () => {
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_BODY_BYTES), { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect(payload).toMatchObject({ id: 'synthetic' });
+  });
+
+  it('refuses a response one byte over the cap before decoding it', async () => {
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_BODY_BYTES + 1), { status: 200 }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
+  it('cancels a stream that crosses the cap when the declared length lies', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x7b)); },
+      cancel() { cancelled = true; }
+    });
+    // No content-length header, so only the count over the chunks can enforce the cap (#367).
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancels an over-length declared body without streaming it', async () => {
+    let cancelled = false;
+    let produced = 0;
+    // Chunk counts tell the two cap paths apart: the declared-length refusal stops after the
+    // stream's first pull, while the streamed refusal needs 2 MiB of chunks to trigger (#367).
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_BODY_BYTES + 1) } }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(produced).toBeLessThan(64);
+  });
+
+  it('refuses an over-length declared body when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({ cancel() { return Promise.reject(new Error('synthetic cancel failure')); } });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_BODY_BYTES + 1) } }) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
+  it('refuses a stream that crossed the cap when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x7b)); },
+      cancel() { return Promise.reject(new Error('synthetic cancel failure')); }
+    });
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getEvent('synthetic')).rejects.toBeInstanceOf(TicketmasterResponseTooLargeError);
+  });
+
+  it('decodes a deeply nested irrelevant body without a structural refusal', async () => {
+    // 100,000 nesting levels fit under the byte cap at 2 bytes per level. The audit never reads
+    // this shape, and off-path subtrees allocate nothing per level, so depth alone can neither
+    // grow the audit nor fail the decode (#367).
+    const deep = '['.repeat(100_000) + ']'.repeat(100_000);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(deep, { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    let depth = 0;
+    let cursor: unknown = payload;
+    while (Array.isArray(cursor)) { depth += 1; cursor = cursor[0]; }
+    expect(depth).toBe(100_000);
+  });
+
+  it('audits a fetch whose first priceRanges is deep content a duplicate key overwrites', async () => {
+    // The deep first occurrence crosses any plausible structural budget, but JSON.parse keeps
+    // only the valid second one: discarded content alone can never exhaust an audit budget or
+    // refuse the body (#367).
+    const deep = '['.repeat(100_000) + ']'.repeat(100_000);
+    const body = `{"priceRanges":[${deep}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}`;
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect((payload as { priceRanges: unknown[] }).priceRanges).toEqual([{ currency: 'USD', min: 10, max: 20 }]);
+  });
+
+  it('audits ignored deep sibling branches without retaining their frames', async () => {
+    // Bookkeeping is scoped to the mapper's examined paths, so an ignored field's deep branches
+    // keep no frames at all: two branches that would each retain a 40,000-frame chain under a
+    // path-blind audit stay entirely out of the retained budget here (#367).
+    const branch = '['.repeat(40_000) + '{"min":1e-400}' + ']'.repeat(40_000);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(`{"a":${branch},"b":${branch}}`, { status: 200 }) });
+    const { payload } = await client.getEvent('synthetic');
+    expect(payload).toMatchObject({ a: expect.anything(), b: expect.anything() });
+  });
+
+  it('refuses a search whose examined underflowed ranges cross the retained-frame budget', async () => {
+    // Retention is scoped, but the budget still bounds drifted examined content: an examined
+    // event's currency-carrying underflowed ranges each retain their range frame, and a single
+    // range the mapper reads would already refuse the event (#367).
+    const ranges = ['{"currency":"USD","min":10,"max":20}', ...Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}')].join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${ranges}]}]}}`;
+    expect(body.length).toBeLessThan(MAX_BODY_BYTES);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    await expect(client.searchEvents('synthetic', { limit: 1 })).rejects.toBeInstanceOf(TicketmasterAuditBudgetError);
+  });
+
+  it('does not fail when a discarded duplicate array exhausts the retained-frame budget', async () => {
+    // The first priceRanges is overwritten, so JSON.parse keeps only the short valid one and the
+    // mapper never reads the junk array's bounds: the budget must not refuse a body whose
+    // retained-but-discarded occurrences alone cross it (#367).
+    const junk = Array.from({ length: 65_600 }, () => '{"currency":"U","min":1e-400}').join(',');
+    const body = `{"_embedded":{"events":[{"id":"b1","name":"Synthetic Bound","url":"https://www.ticketmaster.com/event/b1","priceRanges":[${junk}],"priceRanges":[{"currency":"USD","min":10,"max":20}]}]}}`;
+    expect(body.length).toBeLessThan(MAX_BODY_BYTES);
+    const client = new TicketmasterClient({ ...options, fetchImpl: async () => new Response(body, { status: 200 }) });
+    const { payload } = await client.searchEvents('synthetic', { limit: 1 });
+    expect((payload as { _embedded: { events: { priceRanges: unknown[] }[] } })._embedded.events[0]!.priceRanges).toEqual([{ currency: 'USD', min: 10, max: 20 }]);
   });
 
   it('exposes a 401 as a typed HTTP error', async () => {

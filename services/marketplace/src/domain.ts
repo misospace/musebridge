@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.25.0';
+export const SCHEMA_VERSION = '1.27.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -128,12 +128,17 @@ export const LISTING_CONDITIONS = ['new', 'used_like_new', 'used_good', 'used_fa
 export const listingConditionSchema = z.enum(LISTING_CONDITIONS);
 export type ListingCondition = typeof LISTING_CONDITIONS[number];
 
+// Upper-case 3-letter currency shape for every served unit (#315); prepared and own listings add
+// an ISO 4217 registry refine, so the consumer contract alone still admits a code like `ABC`.
+export const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
+const currencyCodeSchema = z.string().regex(CURRENCY_CODE_PATTERN, 'Must be an upper-case 3-letter currency code');
+
 const listingShape = {
   id: z.string().min(1).max(MAX_LISTING_ID_LENGTH),
   url: httpUrlSchema,
   title: z.string().min(1).max(256),
   price: z.number().finite().nonnegative().nullable(),
-  currency: z.string().min(1).max(3),
+  currency: currencyCodeSchema,
   location: z.string().min(1).max(MAX_LOCATION_LENGTH),
   posted_at: isoDateTimeSchema.nullable(),
   updated_at: isoDateTimeSchema.nullable(),
@@ -218,7 +223,6 @@ export type ConversationThreadMessages = {
 // layer unions the two. Facts only — deal scoring stays consumer-side.
 export const productConditionSchema = z.enum(['new', 'used', 'refurbished', 'unknown']);
 export const productAvailabilitySchema = z.enum(['in_stock', 'out_of_stock', 'preorder', 'unknown']);
-const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, 'Must be an ISO 4217 currency code');
 
 // Shipping-estimate provenance (#287), additive in schema 1.18.0; per-value semantics live in
 // README and docs/provider-architecture.md. Invariants: `shipping_cost` is never a guaranteed landed
@@ -1510,10 +1514,12 @@ export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, 
 // own-listings read carries no images, so the old set is the caller's own current one (prepared or
 // previously-edited photos) that the payload carries beside the new set, covering the replacement.
 // The backend re-verifies the listing's ownership and current
-// state before applying anything, so a stale expectation fails closed instead of editing a
-// listing that moved on. Risk class `send` — it needs a single-use approval grant and never
-// self-issues one. Mark-sold and removal are separate actions and are never conflated with edit;
-// an edit never changes the listing's status.
+// state before applying anything — and to claim that duplicate/stale protection it MUST enforce
+// the check at the write boundary (an atomic conditional update or an equivalent proven exclusion
+// covering any outstanding submit), not merely read-then-write — so a stale expectation fails
+// closed instead of editing a listing that moved on. Risk class `send` — it needs a single-use
+// approval grant and never self-issues one. Mark-sold and removal are separate actions and are
+// never conflated with edit; an edit never changes the listing's status.
 export const LISTING_EDIT_FIELDS = ['title', 'price', 'currency', 'location', 'description', 'condition', 'images'] as const;
 
 // The canonical seller-text form the edit contract stores: trimmed with internal whitespace runs
@@ -1557,8 +1563,9 @@ export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
 // the backend re-verifies it order-independently: the same photos listed in another order are the
 // same set, not stale state.
 // After an unconfirmed photo edit the caller still holds both candidate sets, so this field stays
-// answerable: the reconcile read's `updated_at` says whether the edit landed, and the backend's
-// photo-set check says which set the listing holds.
+// answerable on a retry under fresh approval — but the reconcile read's `updated_at` is a
+// staleness signal, not proof this edit landed, so when the outcome or the image set stays
+// unverified the edit stays `unknown` until independently verified state reconciles it.
 const listingEditExpectedSchema = z.object({
   status: ownListingStatusSchema,
   updated_at: isoDateTimeSchema.nullable(),
@@ -1615,9 +1622,12 @@ export type EditedListing = z.infer<typeof editedListingSchema>;
 // edit carrying the updated record; `unknown` means the submit was dispatched but its outcome was
 // never confirmed, so the caller reconciles against own-listing state before any retry and never
 // blind-resubmits. An ambiguous submit is never reported as a guessed success or failure. A
-// photo-changing edit that lands here keeps both candidate photo sets with the caller (the set it
-// declared and the set it sent), so the reconcile read's `updated_at` marker and the backend's
-// photo-set check still resolve the set the listing holds.
+// photo-changing edit that lands here is not provably recoverable by the reconcile read alone:
+// the read carries no image set, and its `updated_at` marker is a staleness signal, not causal
+// proof — an unrelated write may have advanced the marker while this edit never applied, and an
+// unchanged marker cannot prove an outstanding ambiguous submit will never apply. When the actual
+// outcome or the listing's image set stays unverified, it stays `unknown`: stop and reconcile
+// through independently verified state rather than treating the write attempt as a read probe.
 export const listingEditStatusSchema = z.enum(['edited', 'unknown']);
 export type ListingEditStatus = z.infer<typeof listingEditStatusSchema>;
 
@@ -1666,34 +1676,74 @@ export type MarkListingSoldInput = z.infer<typeof markListingSoldInputSchema>;
 export const markListingSoldStatusSchema = z.enum(['marked_sold', 'unknown']);
 export type MarkListingSoldStatus = z.infer<typeof markListingSoldStatusSchema>;
 
-export const markListingSoldSuccessSchema = z.object({
-  ok: z.literal(true),
-  backend: backendNameSchema,
-  status: markListingSoldStatusSchema,
-  listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
-  idempotency_token: idempotencyTokenSchema,
-  reconciliation: z.literal('reconcile_before_retry').optional()
-}).strict().superRefine((result, ctx) => {
-  if (result.status === 'marked_sold') {
-    if (result.listing_id === null) {
-      ctx.addIssue({ code: 'custom', message: 'a marked_sold result must carry a canonical provider listing id', path: ['listing_id'] });
+// The success contract shared by the two approved writes that target one listing by id
+// (#344, #345), stated once: `ok`, the configured backend, the outcome status, the canonical
+// listing id proven only when the result is confirmed, the echoed idempotency token, and the
+// reconcile-before-retry directive that only an unknown submit may carry. The cross-field
+// invariant is one rule per outcome: a confirmed result must carry the canonical identity and
+// nothing to reconcile, and an unknown result must name no identity — only the directive. Only
+// the confirmed outcome's vocabulary and its drift-message wording differ per action; the
+// publish contract (#223) additionally proves a canonical URL, so its schema stays explicit.
+function listingTargetWriteSuccessSchema<const Confirmed extends 'marked_sold' | 'removed'>(options: {
+  readonly confirmedStatus: Confirmed;
+  /** The action's own wording for the confirmed outcome, as the schema's drift message states it. */
+  readonly confirmedNoun: string;
+}) {
+  return z.object({
+    ok: z.literal(true),
+    backend: backendNameSchema,
+    status: z.enum([options.confirmedStatus, 'unknown'] as const),
+    listing_id: z.string().min(1).max(MAX_LISTING_ID_LENGTH).nullable(),
+    idempotency_token: idempotencyTokenSchema,
+    reconciliation: z.literal('reconcile_before_retry').optional()
+  }).strict().superRefine((result, ctx) => {
+    if (result.status === options.confirmedStatus) {
+      if (result.listing_id === null) {
+        ctx.addIssue({ code: 'custom', message: `a ${options.confirmedStatus} result must carry a canonical provider listing id`, path: ['listing_id'] });
+      }
+      if (result.reconciliation !== undefined) {
+        ctx.addIssue({ code: 'custom', message: `a confirmed ${options.confirmedNoun} has nothing to reconcile before retry`, path: ['reconciliation'] });
+      }
     }
-    if (result.reconciliation !== undefined) {
-      ctx.addIssue({ code: 'custom', message: 'a confirmed mark-sold has nothing to reconcile before retry', path: ['reconciliation'] });
+    if (result.status === 'unknown') {
+      if (result.listing_id !== null) {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
+      }
+      if (result.reconciliation !== 'reconcile_before_retry') {
+        ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+      }
     }
-  }
-  if (result.status === 'unknown') {
-    if (result.listing_id !== null) {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing identity it did not confirm', path: ['listing_id'] });
-    }
-    if (result.reconciliation !== 'reconcile_before_retry') {
-      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
-    }
-  }
-});
+  });
+}
+
+export const markListingSoldSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'marked_sold', confirmedNoun: 'mark-sold' });
 
 export const listingEditOutputSchema = z.union([listingEditSuccessSchema, runtimeFailureSchema]);
 export const markListingSoldOutputSchema = z.union([markListingSoldSuccessSchema, runtimeFailureSchema]);
+
+// Approved marketplace listing remove. The input is `{ idempotency_token, listing_id }`:
+// the grant authorizes `subjectDigest({ idempotency_token, listing_id })`, binding the exact
+// listing and token the caller intends to remove. Removal is a permanent deletion distinct from
+// the mark-sold transition, so it carries its own action and digest and never reuses the
+// mark-sold or publish authorization. Risk class `send` — it needs a single-use approval grant
+// and never self-issues one.
+export const removeListingInputSchema = z.object({
+  idempotency_token: idempotencyTokenSchema,
+  listing_id: listingIdSchema
+}).strict();
+
+export type RemoveListingInput = z.infer<typeof removeListingInputSchema>;
+
+// Remove outcome vocabulary. `removed` is a provider-confirmed permanent deletion carrying a
+// canonical listing id; `unknown` means the submit was dispatched but its outcome was never
+// confirmed, so the caller reconciles against own-listing state before any retry and never
+// blind-resubmits.
+export const removeListingStatusSchema = z.enum(['removed', 'unknown']);
+export type RemoveListingStatus = z.infer<typeof removeListingStatusSchema>;
+
+export const removeListingSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'removed', confirmedNoun: 'removal' });
+
+export const removeListingOutputSchema = z.union([removeListingSuccessSchema, runtimeFailureSchema]);
 
 export type RuntimeFailure = z.infer<typeof runtimeFailureSchema>;
 export type ProviderErrorCode = typeof PROVIDER_ERROR_CODES[number];

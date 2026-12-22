@@ -566,3 +566,282 @@ describe('EbayShoppingBackend shipping evidence (#287)', () => {
     expect(JSON.stringify(parsed)).not.toContain('V6B');
   });
 });
+
+describe('EbayShoppingBackend shipping cost grammar (#363)', () => {
+  const DESTINATION: EbayDeliveryDestination = { country: 'CA', postalCode: 'T2P1G9' };
+  const ECHO = { shipToLocationUsedForEstimate: { country: 'CA', postalCode: 'T2P1G9' } };
+  const row = (itemId: string, extra: Record<string, unknown> = {}) => ({
+    itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`,
+    price: { value: '10.00', currency: 'USD' }, ...extra
+  });
+  const page = (...rows: unknown[]) => ({ itemSummaries: rows, total: rows.length });
+  const stub = (payload: unknown, destination?: EbayDeliveryDestination) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    destination,
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const costRow = (itemId: string, value: unknown) => row(itemId, {
+    shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value, currency: 'USD' } }]
+  });
+  // A refused shipping cost is a typed upstream error, never a dropped row and never a cost.
+  const upstreamError = async (request: Promise<unknown>): Promise<ProviderError> => {
+    const error = await request.then(
+      () => { throw new Error('expected the eBay request to reject'); },
+      (thrown: unknown) => thrown as ProviderError
+    );
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.code).toBe('UPSTREAM_ERROR');
+    expect(error.message).toMatch(/malformed shipping cost/i);
+    return error;
+  };
+
+  it('maps a valid decimal shipping cost to its amount', async () => {
+    const offers = await stub(page(
+      costRow('v1|8301|0', '3.25'),
+      costRow('v1|8302|0', '7.50'),
+      costRow('v1|8303|0', '12.00')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([3.25, 7.5, 12]);
+  });
+
+  it('keeps an all-zero decimal a literal zero', async () => {
+    const offers = await stub(page(
+      costRow('v1|8310|0', '0'),
+      costRow('v1|8311|0', '0.00'),
+      costRow('v1|8312|0', '00.00')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ['a hexadecimal literal', '0x10'],
+    ['an exponent form', '1e3'],
+    ['a non-numeric string', 'abc'],
+    ['a whitespace-padded decimal', ' 3.25 '],
+    ['a whitespace-only string', ' '],
+    ['a negative amount', '-5'],
+    ['a signed amount', '+5'],
+    ['a leading-dot amount', '.5'],
+    ['a numeric value', 12.5],
+    ['a boolean value', true],
+    ['an object value', { amount: '3.25' }]
+  ])('refuses %s as a typed upstream error instead of publishing a cost', async (_label, value) => {
+    await upstreamError(stub(page(costRow('v1|8320|0', value))).search(searchInput, signal()));
+  });
+
+  it('refuses a malformed shipping cost on the fetch path too', async () => {
+    await upstreamError(stub(costRow('v1|8330|0', '0x10'))
+      .fetch(shoppingFetchInputSchema.parse({ id: 'v1|8330|0' }), signal()));
+  });
+
+  it('refuses a decimal that states a positive amount but underflows to zero', async () => {
+    const underflow = `0.${'0'.repeat(323)}1`;
+    await upstreamError(stub(page(costRow('v1|8340|0', underflow))).search(searchInput, signal()));
+  });
+
+  it('keeps an unspecified shipping cost null and never a free cost', async () => {
+    const offers = await stub(page(
+      row('v1|8350|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { currency: 'USD' } }] }),
+      row('v1|8351|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: null, currency: 'USD' } }] }),
+      row('v1|8352|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '', currency: 'USD' } }] })
+    )).search(searchInput, signal());
+    expect(offers).toHaveLength(3);
+    for (const offer of offers) {
+      const parsed = productOfferSchema.parse(offer);
+      expect(parsed.shipping_cost).toBeNull();
+      expect(parsed.shipping_currency).toBeNull();
+    }
+  });
+
+  it('takes the amount from the FREE marker and never reads the value behind it', async () => {
+    const offers = await stub(page(
+      row('v1|8360|0', { shippingOptions: [{ shippingCostType: 'FREE', shippingCost: { value: '0.00', currency: 'USD' } }] }),
+      row('v1|8361|0', { shippingOptions: [{ shippingCostType: 'FREE', shippingCost: { value: 'not-a-decimal', currency: 'USD' } }] })
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([0, 0]);
+  });
+
+  it('keeps a FREE marker without any shipping cost object at null', async () => {
+    const offers = await stub(page(
+      row('v1|8370|0', { shippingOptions: [{ shippingCostType: 'FREE' }] }),
+      row('v1|8371|0')
+    )).search(searchInput, signal());
+    expect(offers.map((offer) => productOfferSchema.parse(offer).shipping_cost)).toEqual([null, null]);
+  });
+
+  it('keeps the destination evidence classification unchanged for a valid cost', async () => {
+    const offers = await stub(page(
+      row('v1|8380|0', { shippingOptions: [{ shippingCostType: 'CALCULATED', shippingCost: { value: '7.50', currency: 'USD' }, ...ECHO }] }),
+      row('v1|8381|0', { shippingOptions: [{ shippingCostType: 'FIXED', shippingCost: { value: '3.25', currency: 'USD' } }] })
+    ), DESTINATION).search(searchInput, signal());
+    const parsed = offers.map((offer) => productOfferSchema.parse(offer));
+    expect(parsed[0]!.shipping_evidence).toEqual({ destination: 'provider_confirmed', service: 'single' });
+    expect(parsed[1]!.shipping_evidence).toEqual({ destination: 'requested_unverified', service: 'single' });
+  });
+});
+
+describe('EbayShoppingBackend stock availability from item detail (#351)', () => {
+  const baseItem = () => fixture('item-success.json');
+  const stub = (payload: unknown) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const fetchInput = shoppingFetchInputSchema.parse({ id: 'v1|123456789012|0' });
+
+  it.each([
+    ['IN_STOCK', 'in_stock'],
+    ['LIMITED_STOCK', 'in_stock'],
+    ['OUT_OF_STOCK', 'out_of_stock']
+  ])('maps the detail estimatedAvailabilityStatus %s to %s', async (status, expected) => {
+    const offer = await stub({ ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: status }] })
+      .fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(offer).availability).toBe(expected);
+  });
+
+  it('keeps availability unknown when the detail carries no stock evidence', async () => {
+    const withoutEvidence = baseItem();
+    delete withoutEvidence.estimatedAvailabilities;
+    for (const payload of [withoutEvidence, { ...baseItem(), estimatedAvailabilities: [] }]) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
+  it('keeps availability unknown for unrecognized, malformed, or non-object stock evidence', async () => {
+    const payloads = [
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'OUT_OF_STOCKISH' }] },
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailableQuantity: 5 }] },
+      { ...baseItem(), estimatedAvailabilities: [null, 'IN_STOCK', { estimatedAvailabilityStatus: 42 }] },
+      { ...baseItem(), estimatedAvailabilities: { estimatedAvailabilityStatus: 'IN_STOCK' } }
+    ];
+    for (const payload of payloads) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
+  it('keeps availability unknown for prototype-inherited status keys', async () => {
+    // `__proto__` and `constructor` are inherited by every plain object; the Map lookup
+    // must answer undefined for them so they never settle a stock state.
+    const payloads = [
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: '__proto__' }] },
+      { ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'constructor' }] }
+    ];
+    for (const payload of payloads) {
+      const offer = await stub(payload).fetch(fetchInput, signal());
+      expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+    }
+  });
+
+  it('keeps availability unknown when the detail entries contradict each other', async () => {
+    const offer = await stub({ ...baseItem(), estimatedAvailabilities: [
+      { estimatedAvailabilityStatus: 'IN_STOCK' },
+      { estimatedAvailabilityStatus: 'OUT_OF_STOCK' }
+    ] }).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(offer).availability).toBe('unknown');
+  });
+
+  it('never reports an expired listing in stock even when its snapshot says IN_STOCK', async () => {
+    const offer = await stub({ ...baseItem(), itemEndDate: '2001-01-01T00:00:00Z', estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'IN_STOCK' }] })
+      .fetch(fetchInput, signal());
+    const parsed = productOfferSchema.parse(offer);
+    expect(parsed.availability).toBe('unknown');
+    expect(parsed.state).toBe('unknown');
+  });
+
+  it('keeps search availability unknown because summaries carry no stock evidence', async () => {
+    const offers = await stub({ itemSummaries: [{ ...baseItem(), estimatedAvailabilities: [{ estimatedAvailabilityStatus: 'IN_STOCK' }] }], total: 1 })
+      .search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).availability).toBe('unknown');
+  });
+});
+
+describe('EbayShoppingBackend malformed prices (#362)', () => {
+  // eBay states an offer price as the decimal string `Amount.value`. A supplied value that states
+  // no decimal amount is provider drift, not a price: Number() coerces " " and [] to 0 and true
+  // to 1, so an unchecked conversion would publish a free or wrong-price offer instead of
+  // exposing the drift (#362).
+  const MALFORMED = { code: 'UPSTREAM_ERROR', message: 'The eBay item carried a malformed price value.' };
+  const MALFORMED_VALUES: Array<[string, unknown]> = [
+    ['a whitespace-only value', ' '],
+    ['a tab-only value', '\t'],
+    ['a true boolean', true],
+    ['a false boolean', false],
+    ['an empty array', []],
+    ['a one-element array', [1]],
+    ['a hexadecimal string', '0x10'],
+    ['a non-numeric string', 'abc'],
+    ['an exponent string', '1e3'],
+    ['a thousands-separated string', '1,000.00'],
+    ['a signed string', '-5.00'],
+    ['a trailing-point string', '12.'],
+    ['a padded string', ' 12.50 '],
+    ['a numeric value', 12.5],
+    // A decimal string that underflows to zero (positive digits beyond floating-point precision)
+    // is provider drift: eBay stated a positive amount but JavaScript converted it to 0.
+    ['an underflow decimal with 323 zeros', '0.' + '0'.repeat(323) + '1'],
+    ['an underflow decimal with 324 zeros', '0.' + '0'.repeat(324) + '1'],
+    ['an underflow decimal with 330 zeros', '0.' + '0'.repeat(330) + '9']
+  ];
+  const searchRow = (itemId: string, price: unknown) => ({
+    itemId, itemWebUrl: `https://www.ebay.com/itm/${itemId.split('|')[1]}`, title: `Synthetic ${itemId}`, price
+  });
+  const page = (rows: unknown[]) => ({ itemSummaries: rows, total: rows.length });
+  const stub = (payload: unknown) => new EbayShoppingBackend({
+    clientId: 'synthetic',
+    clientSecret: 'synthetic',
+    baseUrl: 'http://127.0.0.1:1',
+    fetchImpl: async (input) => Response.json(
+      String(input).includes('/oauth2/token') ? { access_token: 'synthetic', expires_in: 3600 } : payload
+    )
+  });
+  const fetchInput = shoppingFetchInputSchema.parse({ id: 'v1|123456789012|0' });
+  const item = (price: unknown) => ({ ...fixture('item-success.json'), price });
+
+  it.each<[string, number]>([
+    ['12.50', 12.5],
+    ['0.00', 0],
+    ['7', 7],
+    // Literal zeros must stay as zero prices, not be rejected as underflow, including padded integer parts.
+    ['0', 0],
+    ['0.0', 0],
+    ['0.000', 0],
+    ['00.00', 0],
+    ['00', 0],
+    ['000.000', 0]
+  ])('maps the provider decimal %s to the amount %s', async (value, amount) => {
+    const offers = await stub(page([searchRow('v1|9301|0', { value, currency: 'USD' })])).search(searchInput, signal());
+    expect(productOfferSchema.parse(offers[0]).price).toBe(amount);
+    const fetched = await stub(item({ value, currency: 'USD' })).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(fetched!).price).toBe(amount);
+  });
+
+  it.each<[string, unknown]>([
+    ['an absent price object', undefined],
+    ['a null price value', { value: null, currency: 'USD' }],
+    ['an empty price value', { value: '', currency: 'USD' }]
+  ])('keeps %s as an unknown price instead of refusing the row', async (_label, price) => {
+    const offers = await stub(page([searchRow('v1|9302|0', price)])).search(searchInput, signal());
+    expect(offers).toHaveLength(1);
+    expect(productOfferSchema.parse(offers[0]).price).toBeNull();
+    const fetched = await stub(item(price)).fetch(fetchInput, signal());
+    expect(productOfferSchema.parse(fetched!).price).toBeNull();
+  });
+
+  it.each(MALFORMED_VALUES)('refuses %s on the search path as a typed upstream error', async (_label, value) => {
+    await expect(stub(page([searchRow('v1|9303|0', { value, currency: 'USD' })])).search(searchInput, signal()))
+      .rejects.toMatchObject(MALFORMED);
+  });
+
+  it.each(MALFORMED_VALUES)('refuses %s on the fetch path as a typed upstream error', async (_label, value) => {
+    await expect(stub(item({ value, currency: 'USD' })).fetch(fetchInput, signal())).rejects.toMatchObject(MALFORMED);
+  });
+});

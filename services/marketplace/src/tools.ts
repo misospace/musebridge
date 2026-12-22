@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingEditReceipt, type ListingMarkSoldReceipt, type ListingPublishReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingEditReceipt, type ListingMarkSoldReceipt, type ListingPublishReceipt, type ListingRemoveReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -51,6 +51,8 @@ import {
   listingEditOutputSchema,
   markListingSoldInputSchema,
   markListingSoldOutputSchema,
+  removeListingInputSchema,
+  removeListingOutputSchema,
   canonicalizeProspectiveListing,
   type RuntimeFailure,
   type ThreadSendInput,
@@ -320,6 +322,14 @@ export const TOOLS = [
     definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
+    name: 'marketplace_listing_remove',
+    description: 'Permanently remove one marketplace listing, authorized by a single-use approval grant bound to the exact listing and idempotency token. This is a real external write and a permanent deletion — distinct from the mark-sold transition, which only changes a listing\'s status — and is registered only when the configured backend implements both a validated provider removal path and the marketplace_my_listings read that reconciliation depends on. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed removal (canonical listing id) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval — that retry stays safe because the backend dedupes the idempotency token, bound to the exact payload, so a repeated token resolves to the original removal instead of a second delete. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing removes autonomously.',
+    inputSchema: removeListingInputSchema,
+    outputSchema: removeListingOutputSchema,
+    requires: { marketplaceMethods: ['removeListing', 'listOwnListings'] },
+    definition: { riskClass: 'send', scope: marketplaceScope }
+  },
+  {
     name: 'marketplace_status',
     description: 'Report service and schema versions, the configured backend name, and the per-surface Facebook session state (marketplace and messenger).',
     inputSchema: statusInputSchema,
@@ -527,6 +537,18 @@ export function assertWritableToolsHaveAuthorizer(
 function requireBackend<T>(backend: T | undefined, message: string): T {
   if (!backend) throw new ProviderError('UPSTREAM_ERROR', message);
   return backend;
+}
+
+/**
+ * Whether a failed approved write was interrupted after its submit was dispatched — a TIMEOUT, or
+ * a failure the backend tagged `submit_triggered` — so dispatch reports the shared 'unknown'
+ * receipt instead of surfacing a not-submitted failure. Any other failure keeps its typed
+ * pre-submit shape. The publish, mark-sold, remove, and messenger-send paths all apply this one
+ * run-once rule, so it is stated here once instead of restated per catch block.
+ */
+function isReconcilableSubmitFailure(error: unknown): boolean {
+  return error instanceof ProviderError
+    && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
 }
 
 export function registerMarketplaceTools(
@@ -775,9 +797,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => publishListing.call(backend, publishInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           output = receipt.status === 'published'
@@ -793,9 +813,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => editListing.call(backend, editInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           // A confirmed edit must name the listing the grant authorized and keep its approved status —
@@ -823,9 +841,7 @@ export function registerMarketplaceTools(
           try {
             receipt = await runOperation((signal) => markListingSold.call(backend, markSoldInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
             receipt = { status: 'unknown' };
           }
           // The receipt must answer the listing the grant authorized: one naming another listing is
@@ -836,6 +852,31 @@ export function registerMarketplaceTools(
           output = receipt.status === 'marked_sold'
             ? { ok: true, backend: backendName, status: 'marked_sold', listing_id: receipt.listing_id, idempotency_token: markSoldInput.idempotency_token }
             : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: markSoldInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
+        } else if (name === 'marketplace_listing_remove') {
+          // The registration gate withheld this tool when the backend lacks the removal path; this
+          // check keeps a directly-invoked dispatch path honest about the same boundary.
+          const removeListing = backend.removeListing;
+          if (!removeListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing remove path.');
+          const removeInput = parsed.data as z.infer<typeof removeListingInputSchema>;
+          // Same run-once contract as marketplace_listing_publish above: the grant was consumed against
+          // the digest over { idempotency_token, listing_id }, dispatch never resubmits, a TIMEOUT or
+          // submit-triggered failure becomes 'unknown' for reconcile-before-retry, and duplicate
+          // protection is the backend's provider-side token idempotency, not grant consumption.
+          let receipt: ListingRemoveReceipt;
+          try {
+            receipt = await runOperation((signal) => removeListing.call(backend, removeInput, signal));
+          } catch (error) {
+            if (!isReconcilableSubmitFailure(error)) throw error;
+            receipt = { status: 'unknown' };
+          }
+          // The receipt must answer the listing the grant authorized: one naming another listing is
+          // rejected rather than reported as a confirmed removal, the same guard seller_info applies.
+          if (receipt.status === 'removed' && receipt.listing_id !== removeInput.listing_id) {
+            throw new TypeError('The remove receipt names a different listing than the request.');
+          }
+          output = receipt.status === 'removed'
+            ? { ok: true, backend: backendName, status: 'removed', listing_id: receipt.listing_id, idempotency_token: removeInput.idempotency_token }
+            : { ok: true, backend: backendName, status: 'unknown', listing_id: null, idempotency_token: removeInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'messenger_threads_list') {
           const conversations = requireBackend(options.conversations, 'The messenger surface is not configured on this deployment.');
           const listing = await runOperation((signal) => conversations.listThreads(parsed.data as z.infer<typeof threadsListInputSchema>, signal));
@@ -902,9 +943,7 @@ export function registerMarketplaceTools(
           try {
             await runOperation((signal) => conversations.sendThread(sendInput, signal));
           } catch (error) {
-            const reconcilable = error instanceof ProviderError
-              && (error.code === 'TIMEOUT' || error.metadata.submit_triggered === true);
-            if (!reconcilable) throw error;
+            if (!isReconcilableSubmitFailure(error)) throw error;
           }
           // The single observation reads the thread for the idempotency token bound to this
           // grant; a missing token or a failed read yields 'unknown', and the message is never

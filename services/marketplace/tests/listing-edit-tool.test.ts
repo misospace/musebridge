@@ -135,6 +135,20 @@ class UnconfirmedEditBackend extends FixtureBackend {
   }
 }
 
+// A fixture backend whose first edit loses the confirmation WITHOUT applying: the submit went out,
+// but the provider state never changed. Later edits behave as the reference implementation does.
+class UnappliedUnconfirmedEditBackend extends FixtureBackend {
+  private unapplied = true;
+
+  override editListing(input: ReturnType<typeof listingEditInputSchema.parse>, signal: AbortSignal): ListingEditReceipt | null {
+    if (this.unapplied) {
+      this.unapplied = false;
+      throw new ProviderError('UPSTREAM_ERROR', 'The listing edit could not be confirmed.', { submit_triggered: true });
+    }
+    return super.editListing(input, signal);
+  }
+}
+
 type GrantFields = {
   grant_id: string;
   provider: string;
@@ -692,6 +706,45 @@ describe('marketplace_listing_edit over the fixture backend', () => {
     });
     const applied = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
     expect(applied.structuredContent).toMatchObject({ ok: true, status: 'edited', listing: { images: nextImages } });
+  });
+
+  it('keeps an unapplied edit unknown across an unrelated edit: the advanced marker proves nothing about the ambiguous submit', async () => {
+    const providerState = new FixtureProviderState();
+    const backend = new UnappliedUnconfirmedEditBackend(undefined, undefined, providerState);
+    const oldImages = ['https://fbcdn.net/synthetic/kayak-old-1.jpg'];
+    const newImages = ['https://fbcdn.net/synthetic/kayak-new-1.jpg'];
+    backend.publishListing({ idempotency_token: 'pubtok-0123456789abcdef', listing: preparedListingWithImages(oldImages) }, new AbortController().signal);
+
+    let current = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: null, images: oldImages },
+      changes: { images: newImages }
+    });
+    let grantIndex = 0;
+    const handlers = register(backend, { authorizer: hmacAuthorizer(), approvalGrant: vi.fn(() => buildGrant(current, { grant_id: `grant-unap-${String(grantIndex++).padStart(20, '0')}` })) });
+
+    // The photo edit went out unconfirmed and never applied: the provider state holds no edit at all.
+    const unconfirmed = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+    expect(unconfirmed.structuredContent).toMatchObject({ ok: true, status: 'unknown', reconciliation: 'reconcile_before_retry' });
+    expect(providerState.editedListings.has('fixture-published-001')).toBe(false);
+
+    // An unrelated title edit over the same expectation lands: same status, advanced marker, photos untouched.
+    current = editInput({
+      listing_id: 'fixture-published-001',
+      expected: { status: 'active', updated_at: null },
+      changes: { title: 'Synthetic kayak, retitled' }
+    });
+    const unrelated = await invoke(handlers, TOOL, current as unknown as Record<string, unknown>);
+    expect(unrelated.structuredContent).toMatchObject({ ok: true, status: 'edited' });
+
+    // The reconcile read shows an advanced marker — but it moved because of the unrelated edit, not
+    // the ambiguous submit. The listing still holds the old set: the marker is a staleness signal,
+    // not causal proof that the outstanding edit landed.
+    const page = await invoke(handlers, 'marketplace_my_listings', {});
+    const row = (page.structuredContent.listings as Array<{ id: string; status: string; updated_at: string | null }>).find(({ id }) => id === 'fixture-published-001');
+    expect(row?.status).toBe('active');
+    expect(row?.updated_at).not.toBeNull();
+    expect(providerState.editedListings.get('fixture-published-001')?.images).toEqual(oldImages);
   });
 
   it('refuses an edit with no changed fields as InvalidParams', async () => {

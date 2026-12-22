@@ -95,10 +95,25 @@ Mapping notes:
 
 - `status` is derived from Ticketmaster's `dates.status.code`. Live Discovery responses yield only `on_sale`, `off_sale`, `cancelled`, `postponed`, `rescheduled`, or `unknown`; an unrecognized code maps to `unknown` rather than guessing. **`sold_out` is fixture-only** — Discovery cannot prove sold-out, so a live response must never produce it.
 - `starts_at` is taken from `dates.start.dateTime` (an ISO 8601 instant carrying an offset) when present and parseable; otherwise it is `null` (date/time TBD/TBA, or no resolvable instant). The mapper deliberately does **not** fabricate an offset by combining `localDate`/`localTime` with `dates.timezone`. The `dateTBD` / `dateTBA` / `timeTBA` flags are honored by treating their absence as "no resolvable instant": a `dateTime` is required and a missing or malformed one yields `null` rather than a guessed value. A provider `dateTime` that lacks an offset (e.g. `2025-06-01T19:30:00`) is likewise rejected as having no resolvable instant and yields `starts_at: null` — the same outcome as TBD/TBA.
-- `price_min` / `price_max` / `currency` come from `priceRanges[]` (face value; fees not guaranteed).
+- `price_min` / `price_max` / `currency` come from `priceRanges[]` (face value; fees not guaranteed). A string bound is read as a plain decimal before it is converted, and a numeric bound must be a finite, nonnegative JSON number; a bound that states neither refuses the event instead of publishing an amount the provider never stated.
 - `on_sale_start` / `on_sale_end` come from `sales.public.startDateTime` / `endDateTime`.
 - `venue` / `location` come from `_embedded.venues[]` (name; city and country code).
 - `classifications` and `images` are bounded projections of `classifications[]` and `images[]`.
+
+### Price-range bounds are validated before conversion
+
+Discovery states a price-range bound as a number, and a bound can also arrive as text. The mapper reads a bound before it converts it, because `Number()` turns almost any text into a figure: `"0x10"` becomes `16`, `"abc"` becomes `NaN`, and `" "` becomes `0`. A bound that states neither a plain decimal nor a finite, nonnegative JSON number is provider drift, not a price.
+
+- A plain decimal is digits with an optional fractional part. A sign, an exponent, a grouping separator, and padding are not part of the grammar.
+- A literal zero stays zero, including the padded forms `00.00` and `0.000`.
+- A decimal that states a positive amount but converts to zero underflowed, and it is refused.
+- A JSON number is a valid bound when it is finite and not negative.
+- A JSON number token that states a nonzero amount but underflows to zero is provider drift: `1e-400` decodes to `+0` and `-1e-400` to `-0`, and neither can be told apart from a genuine zero. The client preserves that fact through decoding, and the mapper refuses an underflowed bound with a typed `UPSTREAM_ERROR` when it examines an applicable bound, so an underflowed bound can never publish a zero the provider never stated. Only the significand states an amount, so exponent digits never mark a token: `0e-400` is a genuine zero. An underflow in a row past the caller's limit or in a range without a currency marker is never examined, so it cannot fail the result. An underflowed page-metadata count is refused the same way, so a malformed count never becomes a verified zero or a coverage claim the provider never stated.
+- A bound that is absent, `null`, or blank states no bound. It stays `null`, and the other bound of the same range stays as the provider stated it.
+
+**A malformed bound refuses the event with a typed `UPSTREAM_ERROR`.** The mapper never drops the bound and never publishes the other bound beside it, because a range that the provider did not state is not a fact about the event. The refusal reaches both tools. A malformed bound in any row `events_search` examines fails the whole search result, the same way an unmappable event row does. Examination stops at the caller's limit, so a malformed bound in a row past the limit is never read and cannot fail the result; the limit behavior is unchanged. `events_fetch` fails for that event.
+
+Every range that carries a currency marker is read, and the first range that states at least one bound supplies `price_min`, `price_max`, and `currency`. A malformed bound in a later range refuses the event too, so the mapper never hides drift behind a range that mapped cleanly. A range without a currency marker stays unattributable and stays dropped, and the mapper never reads its bounds.
 
 ### Calendar date bounds are local-time, never UTC
 

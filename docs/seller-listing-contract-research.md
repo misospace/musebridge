@@ -96,10 +96,15 @@ of the Messenger live-validation protocol apply unchanged.
   typed pre-submit refusal with nothing applied), applies exactly the changed fields (omitted fields
   keep their values), and replaces the photo set with the new one whole, carrying both the old and
   new sets in the grant-bound payload. That expectation check is also the edit path's duplicate
-  boundary, because the edit carries no provider-side idempotency token, and it is what makes an
-  unconfirmed photo edit recoverable: the caller holds both candidate photo sets, the reconcile
-  read's `updated_at` marker says whether the edit landed, and the photo-set check says which set
-  the listing holds. The live Facebook backend implements neither method and is
+  boundary, because the edit carries no provider-side idempotency token — a backend must enforce
+  that check at the write boundary (an atomic conditional update or an equivalent proven exclusion
+  covering any outstanding submit), not merely read-then-write. The check does not make an
+  unconfirmed photo edit provably recoverable: the reconcile read carries no image set, and its
+  `updated_at` marker is a staleness signal, not causal proof — an unrelated write may have advanced
+  the marker while this edit never applied, and an unchanged marker cannot prove an outstanding
+  ambiguous submit will never apply. When the actual outcome or the image set stays unverified, the
+  edit stays `unknown`: stop, and reconcile through independently verified state rather than
+  treating the write attempt as a read probe. The live Facebook backend implements neither method and is
   withheld until gate 2 records the owned-listing detail / edit entry point and gate 5 records the
   edit confirmation and error classes; no edit route, selector, or confirmation signal may be
   invented before that evidence exists.

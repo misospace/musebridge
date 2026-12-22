@@ -103,8 +103,9 @@ describe('sortListingsForSearchOrder', () => {
   });
 
   it('treats a currency code differing only in case as the same unit', () => {
-    const lower = makeListing('f-case-lower', { price: 300, currency: 'usd' });
-    const upper = makeListing('f-case-upper', { price: 10, currency: 'USD' });
+    // #315 keeps served listings upper-case; these rows exercise the helper's case-insensitive grouping directly.
+    const lower = { ...makeListing('f-case-lower'), price: 300, currency: 'usd' };
+    const upper = { ...makeListing('f-case-upper'), price: 10, currency: 'USD' };
     expect(ids(sortListingsForSearchOrder('price_asc', [lower, upper]))).toEqual(['f-case-upper', 'f-case-lower']);
   });
 
@@ -210,8 +211,9 @@ describe('applyMarketplaceSearchFilters', () => {
   });
 
   it('applies a price sort when priced rows share one unit written in mixed case (#337)', () => {
-    const lower = makeListing('f-mix-case-a', { price: 300, currency: 'usd' });
-    const upper = makeListing('f-mix-case-b', { price: 10, currency: 'USD' });
+    // As above: mixed-case rows exist only to exercise the helper's grouping (#315 pin).
+    const lower = { ...makeListing('f-mix-case-a'), price: 300, currency: 'usd' };
+    const upper = { ...makeListing('f-mix-case-b'), price: 10, currency: 'USD' };
     const outcome = applyMarketplaceSearchFilters([lower, upper], { sort: 'price_asc' }, ['sort'], NOW);
     expect(outcome.applied).toEqual(['sort']);
     expect(ids(outcome.listings)).toEqual(['f-mix-case-b', 'f-mix-case-a']);

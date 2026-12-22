@@ -83,6 +83,31 @@ function mapError(error: unknown): ProviderError {
   return new ProviderError('UPSTREAM_ERROR', 'The eBay request failed.');
 }
 
+// eBay states an offer price as the decimal string `Amount.value`, so a supplied value is
+// validated before it is converted. Number() coerces almost anything into a figure — " " and
+// [] to 0, true to 1, "0x10" to 16 — and a malformed value that survives coercion publishes a
+// free or wrong-price offer instead of exposing provider drift (#362). The grammar is a plain
+// decimal: digits with an optional fractional part, and no sign, exponent, or padding.
+const DECIMAL_PRICE = /^\d+(?:\.\d+)?$/;
+
+function parseProviderPrice(value: unknown): number | null {
+  // An absent, null, or empty price is the unknown-price case and stays null; only a
+  // supplied value that states no decimal amount is refused.
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !DECIMAL_PRICE.test(value)) throw malformedPrice();
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) throw malformedPrice();
+  // A decimal string that states a positive amount but converts to zero has underflowed
+  // (e.g., "0.000...0001" with enough zeros); reject it rather than publish a false zero.
+  // Any all-zero decimal is a legitimate literal zero and stays, including padded forms like "00.00".
+  if (amount === 0 && !/^0+(?:\.0+)?$/.test(value)) throw malformedPrice();
+  return amount;
+}
+
+function malformedPrice(): ProviderError {
+  return new ProviderError('UPSTREAM_ERROR', 'The eBay item carried a malformed price value.');
+}
+
 function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'destinationRequested' | 'isEstimatedDestinationConfirmed' | 'marketplace'>): ProductOffer | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Record<string, any>;
@@ -94,10 +119,7 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const url = item.itemWebUrl;
   const title = item.title;
   if (!id || typeof url !== 'string' || typeof title !== 'string') return null;
-  const priceValue = item.price?.value;
-  // Coercion traps: Number(null) and Number('') are both 0, so an absent or unspecified
-  // price must be rejected before coercion, not defaulted to free.
-  const price = priceValue === undefined || priceValue === null || priceValue === '' ? null : Number(priceValue);
+  const price = parseProviderPrice(item.price?.value);
   const priceCurrency = item.price?.currency;
   // A numeric price without a currency marker cannot be attributed — drop the row rather
   // than default it to the configured marketplace currency; a numeric price with no
@@ -106,14 +128,14 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
   const option = options[0];
   const shipping = option?.shippingCost;
-  const shippingValue = typeof shipping?.value === 'string' ? shipping.value : undefined;
-  // eBay marks free shipping with shippingCostType on the option, not a field on the cost.
+  // eBay marks free shipping with shippingCostType on the option, not a field on the cost: the
+  // marker states the amount, so the cost value behind it is never read.
   const freeShipping = option?.shippingCostType === 'FREE';
-  const shippingCost = shipping === undefined
+  const shippingCost = shipping === undefined || shipping === null
     ? null
-    : freeShipping || shippingValue === '0' || shippingValue === '0.00'
+    : freeShipping
       ? 0
-      : shippingValue !== undefined && shippingValue.trim() !== '' ? Number(shippingValue) : null;
+      : parseShippingCost(shipping?.value);
   // Bounded shipping provenance (#287). `service` says how many options the response carried — the
   // first is reported as the figure but is never claimed to be the cheapest or a guaranteed option.
   // `destination` classifies the cost against a configured destination. CALCULATED alone only names
@@ -131,13 +153,14 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
   const country = item.itemLocation?.country;
   const location = typeof city === 'string' && city ? `${city}${typeof country === 'string' && country ? `, ${country}` : ''}` : typeof country === 'string' && country ? country : null;
   const end = typeof item.itemEndDate === 'string' ? Date.parse(item.itemEndDate) : NaN;
+  const expired = Number.isFinite(end) && end <= Date.now();
   const offer = {
     provider: 'ebay', id, product_id: typeof item.epid === 'string' ? item.epid : null, url, title,
     // A provider-returned currency is always kept as-is; only an offer with no price at all
     // takes the deployment's configured marketplace currency, where there is no amount to misread (#286).
     price: price === null ? null : price, currency: typeof priceCurrency === 'string' ? priceCurrency : client.marketplace.currency,
     condition: condition(item.condition),
-    availability: detail ? (typeof item.estimatedAvailableQuantity === 'number' ? item.estimatedAvailableQuantity > 0 ? 'in_stock' : 'out_of_stock' : 'unknown') : 'unknown',
+    availability: detail ? availabilityFromDetail(item, expired) : 'unknown',
     shipping_cost: shipping === undefined ? null : shippingCost,
     // Currency is only meaningful paired with a numeric cost — a currency without a cost
     // (unspecified value, free shipping) is not interpretable.
@@ -146,10 +169,63 @@ function mapOffer(value: unknown, detail: boolean, client: Pick<EbayClient, 'des
     location, seller: typeof item.seller?.username === 'string' && item.seller.username ? { name: item.seller.username } : null,
     posted_at: null, updated_at: null,
     images: [item.image?.imageUrl, ...(Array.isArray(item.additionalImages) ? item.additionalImages.map((image: any) => image?.imageUrl) : [])].filter((image): image is string => typeof image === 'string').slice(0, 6),
-    state: Number.isFinite(end) && end <= Date.now() ? 'unknown' : 'active'
+    state: expired ? 'unknown' : 'active'
   };
   const parsed = productOfferSchema.safeParse(offer);
   return parsed.success ? parsed.data : null;
+}
+
+// eBay states a shipping cost as the decimal string `shippingCost.value`, so a supplied value is
+// validated before it is converted. Number() coerces almost anything into a figure — "0x10" to
+// 16, "1e3" to 1000 — and a malformed value that survives coercion publishes a cost the provider
+// never stated. The grammar is a plain decimal: digits with an optional fractional part, and no
+// sign, exponent, or padding.
+const DECIMAL_SHIPPING_COST = /^\d+(?:\.\d+)?$/;
+
+function parseShippingCost(value: unknown): number | null {
+  // An absent, null, or empty cost is the no-cost-stated case and stays null; only a supplied
+  // value that states no decimal amount is refused.
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !DECIMAL_SHIPPING_COST.test(value)) throw malformedShippingCost();
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) throw malformedShippingCost();
+  // A decimal string that states a positive amount but converts to zero has underflowed
+  // (e.g., "0.000...0001" with enough zeros); reject it rather than publish a false zero.
+  // Any all-zero decimal is a legitimate literal zero and stays, including padded forms like "00.00".
+  if (amount === 0 && !/^0+(?:\.0+)?$/.test(value)) throw malformedShippingCost();
+  return amount;
+}
+
+function malformedShippingCost(): ProviderError {
+  return new ProviderError('UPSTREAM_ERROR', 'The eBay item carried a malformed shipping cost value.');
+}
+
+// eBay Browse stock evidence (#351): each `estimatedAvailabilities` entry carries an
+// `estimatedAvailabilityStatus` of IN_STOCK, LIMITED_STOCK, or OUT_OF_STOCK. LIMITED_STOCK
+// still states stock exists, so it folds to in_stock. Missing, unrecognized, or conflicting
+// evidence stays unknown — never a guessed stock state — and an expired listing (itemEndDate
+// in the past) never claims in_stock: its snapshot is stale. Search summaries carry no
+// stock evidence and never reach this path.
+const AVAILABILITY_STATUS = new Map<string, ProductOffer['availability']>([
+  ['IN_STOCK', 'in_stock'],
+  ['LIMITED_STOCK', 'in_stock'],
+  ['OUT_OF_STOCK', 'out_of_stock']
+]);
+
+function availabilityFromDetail(item: Record<string, any>, expired: boolean): ProductOffer['availability'] {
+  if (expired) return 'unknown';
+  const collections = item.estimatedAvailabilities;
+  if (!Array.isArray(collections)) return 'unknown';
+  let settled: ProductOffer['availability'] | undefined;
+  for (const entry of collections) {
+    // A Map lookup, not a plain-object index: inherited keys answer undefined (#248).
+    const raw = entry && typeof entry === 'object' ? (entry as Record<string, unknown>).estimatedAvailabilityStatus : undefined;
+    const status = typeof raw === 'string' ? AVAILABILITY_STATUS.get(raw) : undefined;
+    if (status === undefined) continue;
+    if (settled !== undefined && settled !== status) return 'unknown';
+    settled = status;
+  }
+  return settled ?? 'unknown';
 }
 
 // eBay's consumer item hosts: ebay.com (EBAY_US) and ebay.ca (EBAY_CA). Search returns

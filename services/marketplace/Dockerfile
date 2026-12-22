@@ -1,4 +1,4 @@
-FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS base
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS base
 WORKDIR /app
 
 FROM base AS dependencies
@@ -17,12 +17,28 @@ COPY services/marketplace/package.json ./services/marketplace/package.json
 RUN npm ci --omit=dev --ignore-scripts
 
 FROM base AS runtime
+# The image records the revision it was built from and the repository that revision resolves
+# against, so its metadata can name the exact commit archive of its source. Neither has a
+# default: without a repository the image could only offer upstream's source.
+ARG SOURCE_REVISION=""
+ARG SOURCE_REPOSITORY_URL=""
+RUN if [ -z "$SOURCE_REVISION" ] || [ -z "$SOURCE_REPOSITORY_URL" ]; then \
+      echo "the build must set SOURCE_REVISION and SOURCE_REPOSITORY_URL" >&2; \
+      exit 1; \
+    fi
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="https://github.com/misospace/musebridge"
+      org.opencontainers.image.source="${SOURCE_REPOSITORY_URL}/archive/${SOURCE_REVISION}.tar.gz" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.description="AGPL-3.0-only. Repository: ${SOURCE_REPOSITORY_URL}. Complete corresponding source of this exact image: ${SOURCE_REPOSITORY_URL}/archive/${SOURCE_REVISION}.tar.gz"
 COPY LICENSE NOTICE /usr/share/doc/musebridge/
+# The third-party notices and the inventories they are checked against travel with the image.
+COPY services/marketplace/THIRD-PARTY-NOTICES.md /usr/share/doc/musebridge/
+COPY services/marketplace/distribution /usr/share/doc/musebridge/distribution
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
+    SOURCE_REVISION=${SOURCE_REVISION} \
+    SOURCE_REPOSITORY_URL=${SOURCE_REPOSITORY_URL} \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     BROWSER_PROFILE_DIR=/home/node/.marketplace/browser-profile
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
@@ -32,13 +48,15 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify \
     && rm -rf /var/lib/apt/lists/*
 # Follow Playwright's documented build-your-own-image approach; match the browser to the pinned npm package.
+# LGPL-2.1 section 4 requires the corresponding source of the FFmpeg bundle, and Playwright publishes no
+# build recipe for that build, so the image does not ship the binary.
 RUN ./node_modules/.bin/playwright install --with-deps chromium \
+    && rm -rf /ms-playwright/ffmpeg-* \
     && chown -R node:node /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=node:node /app/services/marketplace/dist ./dist
 COPY --chown=node:node services/marketplace/package.json ./package.json
-COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs ./scripts/marketplace-search-smoke.mjs
-COPY --chown=node:node services/marketplace/scripts/shopping-search-smoke.mjs ./scripts/shopping-search-smoke.mjs
+COPY --chown=node:node services/marketplace/scripts/marketplace-search-smoke.mjs services/marketplace/scripts/shopping-search-smoke.mjs services/marketplace/scripts/source-archive.mjs services/marketplace/scripts/verify-image-distribution.mjs services/marketplace/scripts/verify-source-archive.mjs ./scripts/
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

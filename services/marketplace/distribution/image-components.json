@@ -1,0 +1,141 @@
+{
+  "baseImage": {
+    "reference": "node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f",
+    "baseOs": "Debian 12 (bookworm)",
+    "notices": "The Debian base system ships a copyright file for every installed package under /usr/share/doc/<package>/copyright. The Node.js runtime and the npm CLI the base image inherits are not Debian packages; the runtime records below carry their licence, notice file and version evidence. The Musebridge licence, notice and third-party notices travel with the image in /usr/share/doc/musebridge/."
+  },
+  "runtime": [
+    {
+      "id": "node",
+      "title": "Node.js",
+      "version": "26.15.0",
+      "license": "MIT",
+      "installPath": "/usr/local/bin/node",
+      "sourceUrl": "https://github.com/nodejs/node",
+      "noticeFile": "/usr/local/LICENSE",
+      "versionEvidence": {
+        "file": "/usr/local/include/node/node_version.h",
+        "contains": [
+          "#define NODE_MAJOR_VERSION 26",
+          "#define NODE_MINOR_VERSION 15",
+          "#define NODE_PATCH_VERSION 0"
+        ]
+      },
+      "redistributionObligation": "The MIT licence requires the copyright notice and the permission notice to travel with the redistributed work; the base image ships the Node.js licence at /usr/local/LICENSE, and the image verification fails when that file or the recorded version evidence is missing."
+    },
+    {
+      "id": "npm",
+      "title": "npm",
+      "version": "11.21.3",
+      "license": "Artistic-2.0",
+      "installPath": "/usr/local/lib/node_modules/npm",
+      "sourceUrl": "https://github.com/npm/cli",
+      "noticeFile": "/usr/local/lib/node_modules/npm/LICENSE",
+      "versionEvidence": {
+        "file": "/usr/local/lib/node_modules/npm/package.json",
+        "contains": [
+          "\"version\": \"11.21.3\""
+        ]
+      },
+      "redistributionObligation": "The Artistic License 2.0 requires the copyright notice and the licence to travel with the redistributed work; the npm bundle ships its LICENSE file at the recorded path, and the image verification fails when that file or the recorded version evidence is missing."
+    }
+  ],
+  "osPackages": [
+    {
+      "name": "xvfb",
+      "debianVersion": "2:21.1.7-3+deb12u13",
+      "license": "MIT",
+      "copyrightFile": "/usr/share/doc/xvfb/copyright",
+      "copyrightMarkers": [
+        "MIT"
+      ],
+      "redistributionObligation": "The X11 licence requires the copyright notice and the permission notice to travel with the redistributed work; the Debian copyright file carries both."
+    },
+    {
+      "name": "x11vnc",
+      "debianVersion": "0.9.16-9",
+      "license": "GPL-2.0",
+      "copyrightFile": "/usr/share/doc/x11vnc/copyright",
+      "copyrightMarkers": [
+        "License: GPL-2.0"
+      ],
+      "redistributionObligation": "GPL-2.0 requires a redistribution to carry the licence text and to convey or offer the corresponding source of the covered work."
+    },
+    {
+      "name": "novnc",
+      "debianVersion": "1:1.3.0-1",
+      "license": "MPL-2.0, BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0, Zlib",
+      "copyrightFile": "/usr/share/doc/novnc/copyright",
+      "copyrightMarkers": [
+        "License: MPL-2.0"
+      ],
+      "redistributionObligation": "MPL-2.0 requires modified MPL-covered files to stay under the MPL and their source to be made available; the BSD-2-Clause, Expat, OFL-1.1, CC-BY-SA-3.0 and Zlib files carry their own notice and attribution conditions."
+    },
+    {
+      "name": "websockify",
+      "debianVersion": "0.10.0+dfsg1-4+b1",
+      "license": "GPL-2+, LGPL-2, LGPL-3, MPL-2.0, BSD-2-clauses",
+      "copyrightFile": "/usr/share/doc/websockify/copyright",
+      "copyrightMarkers": [
+        "License: LGPL-3"
+      ],
+      "redistributionObligation": "The GPL-2+ files require the source to be conveyed or offered on redistribution, the LGPL files require the licence text to accompany the work and modified copies to stay under the LGPL, and the MPL-2.0 and BSD files carry their own notice conditions."
+    }
+  ],
+  "browsers": [
+    {
+      "id": "chromium",
+      "playwrightRevision": 1260,
+      "browserVersion": "161.0.8219.4",
+      "title": "Chrome for Testing",
+      "license": "BSD-3-Clause",
+      "installPath": "/ms-playwright/chromium-1260",
+      "sourceUrl": "https://github.com/chromium/chromium",
+      "bundledNotices": [
+        "chrome-linux64/WidevineCdm/LICENSE"
+      ],
+      "licenseTextFiles": [
+        "chromium.txt",
+        "widevine-cdm.txt"
+      ],
+      "versionEvidence": {
+        "file": "chrome-linux64/chrome",
+        "contains": [
+          "161.0.8219.4"
+        ]
+      },
+      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution; the WidevineCdm module the bundle ships is separately licensed and is not open source."
+    },
+    {
+      "id": "chromium-headless-shell",
+      "playwrightRevision": 1260,
+      "browserVersion": "161.0.8219.4",
+      "title": "Chrome Headless Shell",
+      "license": "BSD-3-Clause",
+      "installPath": "/ms-playwright/chromium_headless_shell-1260",
+      "sourceUrl": "https://github.com/chromium/chromium",
+      "bundledNotices": [
+        "chrome-headless-shell-linux64/LICENSE.headless_shell"
+      ],
+      "licenseTextFiles": [
+        "chromium.txt"
+      ],
+      "versionEvidence": {
+        "file": "chrome-headless-shell-linux64/chrome-headless-shell",
+        "contains": [
+          "161.0.8219.4"
+        ]
+      },
+      "redistributionObligation": "The BSD-3-Clause requires the copyright notice, the conditions and the disclaimer to be reproduced in the documentation or other materials of the redistribution."
+    }
+  ],
+  "excludedComponents": [
+    {
+      "id": "ffmpeg",
+      "title": "FFmpeg",
+      "license": "LGPL-2.1",
+      "installPathPattern": "/ms-playwright/ffmpeg-*",
+      "reason": "Playwright publishes no build recipe and no libvpx revision for its FFmpeg build, so the corresponding source of the shipped binary cannot be assembled. LGPL-2.1 section 4 requires conveying that source with the object code, so the image does not ship the binary."
+    }
+  ]
+}
