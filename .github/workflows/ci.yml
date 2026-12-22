@@ -150,12 +150,16 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
-          # The metadata action derives these two from the repository, which would name the
-          # upstream project and the licence as AGPL-3.0. The deployment's own repository and
-          # the licence the Dockerfile ships are the ones that are true.
+          # The metadata action derives these from the repository, which would name the upstream
+          # project and the licence as AGPL-3.0. The deployment's own repository, the licence the
+          # Dockerfile ships and the exact commit archive of the built revision are the ones that
+          # are true. The archive is the address the source offer inside the image names, so the
+          # published metadata puts the corresponding source next to the object code.
           labels: |
-            org.opencontainers.image.source=${{ env.SOURCE_REPOSITORY_URL }}
+            org.opencontainers.image.source=${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.description=AGPL-3.0-only. Repository: ${{ env.SOURCE_REPOSITORY_URL }}. Complete corresponding source of this exact image: ${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
       - name: Build and push the candidate under test
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -174,6 +178,20 @@ jobs:
         uses: ./.github/actions/verify-container-image
         with:
           image: ghcr.io/misospace/marketplace-mcp-candidate@${{ steps.build.outputs.digest }}
+      - name: Verify the candidate metadata names the exact source archive
+        env:
+          CANDIDATE: ghcr.io/misospace/marketplace-mcp-candidate:candidate-${{ github.run_id }}
+          ARCHIVE: ${{ env.SOURCE_REPOSITORY_URL }}/archive/${{ github.sha }}.tar.gz
+        run: |
+          # The published metadata must name the archive of the revision this image was built
+          # from, so a recipient of the object code finds the corresponding source in the
+          # package metadata without running the image first.
+          docker pull "$CANDIDATE"
+          label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$CANDIDATE")
+          if [ "$label" != "$ARCHIVE" ]; then
+            echo "the candidate metadata names '$label', not the verified archive '$ARCHIVE'" >&2
+            exit 1
+          fi
       - name: Promote the verified digest to the release tags
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

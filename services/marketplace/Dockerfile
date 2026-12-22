@@ -17,12 +17,19 @@ COPY services/marketplace/package.json ./services/marketplace/package.json
 RUN npm ci --omit=dev --ignore-scripts
 
 FROM base AS runtime
+# The image records the revision it was built from and the repository that revision resolves
+# against, so its metadata can name the exact commit archive of its source. Neither has a
+# default: without a repository the image could only offer upstream's source.
 ARG SOURCE_REVISION=""
-# A fork builds with its own URL so its source offer never advertises upstream, where fork commits cannot resolve.
-ARG SOURCE_REPOSITORY_URL="https://github.com/misospace/musebridge"
+ARG SOURCE_REPOSITORY_URL=""
+RUN if [ -z "$SOURCE_REVISION" ] || [ -z "$SOURCE_REPOSITORY_URL" ]; then \
+      echo "the build must set SOURCE_REVISION and SOURCE_REPOSITORY_URL" >&2; \
+      exit 1; \
+    fi
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.source="${SOURCE_REPOSITORY_URL}" \
-      org.opencontainers.image.revision="${SOURCE_REVISION}"
+      org.opencontainers.image.source="${SOURCE_REPOSITORY_URL}/archive/${SOURCE_REVISION}.tar.gz" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.description="AGPL-3.0-only. Repository: ${SOURCE_REPOSITORY_URL}. Complete corresponding source of this exact image: ${SOURCE_REPOSITORY_URL}/archive/${SOURCE_REVISION}.tar.gz"
 COPY LICENSE NOTICE /usr/share/doc/musebridge/
 # The third-party notices and the inventories they are checked against travel with the image.
 COPY services/marketplace/THIRD-PARTY-NOTICES.md /usr/share/doc/musebridge/
