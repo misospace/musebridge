@@ -1,10 +1,10 @@
 name: Verify the Marketplace container image
 description: >-
   Runs the packaged smoke checks, the Chromium launch, the re-auth console stack and the
-  distribution verifier against a locally built image. The image is never published here.
+  distribution verifier against a built image. The image is never published here.
 inputs:
   image:
-    description: Local tag of the built image to verify.
+    description: Image reference to verify — a local tag or a registry reference such as a digest.
     required: true
 runs:
   using: composite

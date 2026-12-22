@@ -111,12 +111,13 @@ async function* streamChunks(reader, prefix) {
 class TarValidationError extends Error {}
 
 // The decompressed stream has to be a tar archive an extracting reader can walk: ustar headers
-// with matching checksums, block-aligned entry data, and an end-of-archive marker.
+// with matching checksums, block-aligned entry data, and an end-of-archive marker of two zero blocks.
 class TarStructureCheck extends Writable {
   #pending = Buffer.alloc(0);
   #inEntryData = false;
   #entryBytesLeft = 0;
   #entries = 0;
+  #zeroBlocks = 0;
   #ended = false;
   #totalBytes = 0;
 
@@ -154,12 +155,15 @@ class TarStructureCheck extends Writable {
       const block = this.#pending.subarray(0, TAR_BLOCK_BYTES);
       this.#pending = this.#pending.subarray(TAR_BLOCK_BYTES);
       if (isZeroBlock(block)) {
-        if (this.#ended) continue;
-        this.#ended = true;
+        this.#zeroBlocks += 1;
+        if (this.#zeroBlocks >= 2) this.#ended = true;
         continue;
       }
       if (this.#ended) {
         throw new TarValidationError('the tar archive carries content after its end-of-archive marker');
+      }
+      if (this.#zeroBlocks > 0) {
+        throw new TarValidationError('the tar archive carries a zero block that is not part of the end-of-archive marker');
       }
       const entryBytes = readEntrySize(block);
       this.#entries += 1;
@@ -179,7 +183,11 @@ class TarStructureCheck extends Writable {
       throw new TarValidationError('the tar archive holds no entries');
     }
     if (!this.#ended) {
-      throw new TarValidationError('the tar archive carries no end-of-archive marker');
+      throw new TarValidationError(
+        this.#zeroBlocks > 0
+          ? 'the tar archive ends with a single zero block; the end-of-archive marker requires two'
+          : 'the tar archive carries no end-of-archive marker',
+      );
     }
   }
 }

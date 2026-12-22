@@ -762,20 +762,22 @@ function tarHeader(name: string, typeflag: string, size: number): Buffer {
   return header;
 }
 
+function buildSyntheticTar(): Buffer {
+  const padding = Buffer.alloc((512 - (SYNTHETIC_ARCHIVE_FILE.length % 512)) % 512);
+  return Buffer.concat([
+    tarHeader('synthetic-archive/', '5', 0),
+    tarHeader('synthetic-archive/README', '0', SYNTHETIC_ARCHIVE_FILE.length),
+    SYNTHETIC_ARCHIVE_FILE,
+    padding,
+    Buffer.alloc(1024),
+  ]);
+}
+
 // A minimal but real tar archive — one directory entry, one file entry, and the end-of-archive
 // marker — gzipped the way a commit archive arrives, so the check sees a complete extractable
 // tarball and not just a gzip prefix.
 function buildSyntheticTarGz(): Buffer {
-  const padding = Buffer.alloc((512 - (SYNTHETIC_ARCHIVE_FILE.length % 512)) % 512);
-  return gzipSync(
-    Buffer.concat([
-      tarHeader('synthetic-archive/', '5', 0),
-      tarHeader('synthetic-archive/README', '0', SYNTHETIC_ARCHIVE_FILE.length),
-      SYNTHETIC_ARCHIVE_FILE,
-      padding,
-      Buffer.alloc(1024),
-    ]),
-  );
+  return gzipSync(buildSyntheticTar());
 }
 
 describe('source archive availability', () => {
@@ -787,6 +789,43 @@ describe('source archive availability', () => {
     });
     try {
       await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).resolves.toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects an archive whose tar is missing the second zero block of the end-of-archive marker', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const tar = buildSyntheticTar();
+    const truncatedTar = tar.subarray(0, tar.length - 512);
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'application/x-gzip' });
+      response.end(gzipSync(truncatedTar));
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /did not answer with a tar archive/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('rejects an archive whose tar carries a zero block that is not part of the end-of-archive marker', async () => {
+    const { assertRevisionArchiveIsPublic } = await loadSourceArchive();
+    const tar = buildSyntheticTar();
+    const loneZeroMarker = Buffer.concat([
+      tar.subarray(0, tar.length - 512),
+      tarHeader('synthetic-archive/EXTRA', '0', 0),
+    ]);
+    const server = await startArchiveServer((response) => {
+      response.writeHead(200, { 'content-type': 'application/x-gzip' });
+      response.end(gzipSync(loneZeroMarker));
+    });
+    try {
+      await expect(assertRevisionArchiveIsPublic(`${server.url}/archive/revision.tar.gz`)).rejects.toThrow(
+        /did not answer with a tar archive/,
+      );
     } finally {
       await server.close();
     }
