@@ -235,6 +235,25 @@ describe('image inventory sync', () => {
     });
   });
 
+  it('refuses to write when the package inventory generator fails', () => {
+    withSandbox((sandbox) => {
+      const statusPath = join(sandbox.root, 'var/lib/dpkg', 'status');
+      writeFileSync(
+        statusPath,
+        `${readFileSync(statusPath, 'utf8')}Package: no-copyright-pkg\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.0\nDescription: a package with no copyright file\n\n`,
+      );
+
+      const componentsBefore = readFileSync(join(sandbox.dir, 'distribution', 'image-components.json'), 'utf8');
+      const inventoryBefore = readFileSync(join(sandbox.dir, 'distribution', 'os-packages.json'), 'utf8');
+
+      const result = sandbox.run([]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('package inventory generator');
+      expect(readFileSync(join(sandbox.dir, 'distribution', 'image-components.json'), 'utf8')).toBe(componentsBefore);
+      expect(readFileSync(join(sandbox.dir, 'distribution', 'os-packages.json'), 'utf8')).toBe(inventoryBefore);
+    });
+  });
+
   it('refuses a Dockerfile without a single digest-pinned base', () => {
     withSandbox((sandbox) => {
       writeFileSync(join(sandbox.dir, 'Dockerfile'), 'FROM node:26-bookworm-slim AS base\n');

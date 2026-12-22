@@ -192,9 +192,15 @@ function run() {
     process.exit(1);
   }
 
-  scriptExitCode('generate-os-package-inventory.mjs', ['--root', root]);
+  const osStatus = scriptExitCode('generate-os-package-inventory.mjs', ['--root', root]);
+  if (osStatus !== 0) {
+    fail(`the package inventory generator exited with status ${osStatus}; no records were written`);
+  }
   writeFileSync(componentsPath, `${JSON.stringify(components, null, 2)}\n`);
-  scriptExitCode('generate-third-party-notices.mjs', []);
+  const noticesStatus = scriptExitCode('generate-third-party-notices.mjs', []);
+  if (noticesStatus !== 0) {
+    fail(`the notices generator exited with status ${noticesStatus}; image-components.json and os-packages.json were written, but THIRD-PARTY-NOTICES.md was not`);
+  }
   for (const change of changes) console.log(`image-components.json: ${change}`);
   if (changes.length === 0) {
     console.log(`all distribution records match the image (${installed.size} Debian packages)`);
