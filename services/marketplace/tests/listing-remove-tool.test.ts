@@ -668,9 +668,10 @@ describe('marketplace_listing_remove input validation and schema invariants', ()
 describe('marketplace_listing_remove registration', () => {
   it('fails registration without an authorizer, so the write tool is never served unapproved', () => {
     const marketplace = new FixtureBackend();
-    // The publish and mark-sold paths are withheld here so the guard's failure names the remove
+    // The publish, edit, and mark-sold paths are withheld here so the guard's failure names the remove
     // tool itself.
     Object.defineProperty(marketplace, 'publishListing', { value: undefined, configurable: true });
+    Object.defineProperty(marketplace, 'editListing', { value: undefined, configurable: true });
     Object.defineProperty(marketplace, 'markListingSold', { value: undefined, configurable: true });
     const { server } = captureHandlers();
 

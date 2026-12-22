@@ -320,6 +320,8 @@ describe('registered tool action boundaries', () => {
     expect(TOOL_DEFINITIONS.messenger_send.riskClass).toBe('send');
     expect(TOOL_DEFINITIONS.marketplace_listing_publish.riskClass).toBe('send');
     expect(TOOL_DEFINITIONS.marketplace_listing_publish.scope).toEqual({ provider: 'facebook', account: 'default', surface: 'marketplace' });
+    expect(TOOL_DEFINITIONS.marketplace_listing_edit.riskClass).toBe('send');
+    expect(TOOL_DEFINITIONS.marketplace_listing_edit.scope).toEqual({ provider: 'facebook', account: 'default', surface: 'marketplace' });
     expect(TOOL_DEFINITIONS.messenger_prepare.riskClass).toBe('prepare');
     expect(TOOL_DEFINITIONS.messenger_threads_list.riskClass).toBe('read');
     expect(TOOL_DEFINITIONS.messenger_thread_read.riskClass).toBe('read');

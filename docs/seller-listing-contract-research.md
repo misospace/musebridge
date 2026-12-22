@@ -87,4 +87,24 @@ of the Messenger live-validation protocol apply unchanged.
   re-assembly within one Node process, so no local test demonstrates durable token dedupe
   across a process restart or a second replica. That demonstration is a mandatory gate before
   any live write path is enabled.
-- #224 needs gates 2 and 5.
+- #224 needs gates 2 and 5. Its edit child (#343) now ships as a fixture reference: the
+  `marketplace_listing_edit` contract and its fixture implementation sit behind the optional
+  `editListing` AND `listOwnListings` marketplace backend methods, so the tool is registered only
+  where a backend serves both a validated edit path and the own-listings read its expectation and
+  reconcile-before-retry contract point at. The fixture verifies the listing is still owned and its
+  state still matches the approved expectation before applying anything (a stale expectation is a
+  typed pre-submit refusal with nothing applied), applies exactly the changed fields (omitted fields
+  keep their values), and replaces the photo set with the new one whole, carrying both the old and
+  new sets in the grant-bound payload. That expectation check is also the edit path's duplicate
+  boundary, because the edit carries no provider-side idempotency token — a backend must enforce
+  that check at the write boundary (an atomic conditional update or an equivalent proven exclusion
+  covering any outstanding submit), not merely read-then-write. The check does not make an
+  unconfirmed photo edit provably recoverable: the reconcile read carries no image set, and its
+  `updated_at` marker is a staleness signal, not causal proof — an unrelated write may have advanced
+  the marker while this edit never applied, and an unchanged marker cannot prove an outstanding
+  ambiguous submit will never apply. When the actual outcome or the image set stays unverified, the
+  edit stays `unknown`: stop, and reconcile through independently verified state rather than
+  treating the write attempt as a read probe. The live Facebook backend implements neither method and is
+  withheld until gate 2 records the owned-listing detail / edit entry point and gate 5 records the
+  edit confirmation and error classes; no edit route, selector, or confirmation signal may be
+  invented before that evidence exists.

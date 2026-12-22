@@ -2,7 +2,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingPublishReceipt, type ListingMarkSoldReceipt, type ListingRemoveReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
+import { ProviderError, SurfaceDisabledError, renderDeliveredMessage, type ConversationBackend, type EventsBackend, type ListingEditReceipt, type ListingMarkSoldReceipt, type ListingPublishReceipt, type ListingRemoveReceipt, type MautrixMetaBackend, type MarketplaceBackend, type ShoppingBackend, type ThreadsBackend } from './backend.js';
 import type { ProviderSessionAssessment } from './browser.js';
 import {
   authorizeAction,
@@ -47,6 +47,8 @@ import {
   listingPrepareOutputSchema,
   listingPublishInputSchema,
   listingPublishOutputSchema,
+  listingEditInputSchema,
+  listingEditOutputSchema,
   markListingSoldInputSchema,
   markListingSoldOutputSchema,
   removeListingInputSchema,
@@ -301,6 +303,14 @@ export const TOOLS = [
     inputSchema: listingPublishInputSchema,
     outputSchema: listingPublishOutputSchema,
     requires: { marketplaceMethods: ['publishListing', 'listOwnListings'] },
+    definition: { riskClass: 'send', scope: marketplaceScope }
+  },
+  {
+    name: 'marketplace_listing_edit',
+    description: 'Edit one of the operator\'s OWN marketplace listings, authorized by a single-use approval grant bound to the exact edit payload: the listing id, the explicit edit operation marker, the expected current state — status and updated_at read from marketplace_my_listings, plus the old photo set whenever the photo set changes (that read carries no images, so the caller declares the set currently on the listing and the backend re-verifies it) — and the explicitly changed fields only — omitted fields keep their current values, and a new photo set replaces the old set whole, never appending. This is a real external write and a separate action from marketplace_listing_publish: a publish approval can never authorize an edit, and an edit never changes the listing status. The backend verifies the listing is still in the operator\'s own set and its current state still matches the expectation before applying anything, so a stale expectation fails closed with nothing applied. The grant must be signed by the approval authority and is consumed on first use; a deployment with no grant authority refuses it and never self-approves. The outcome distinguishes a provider-confirmed edit (the updated record) from an unconfirmed submit reported as unknown, and an unconfirmed submit is never resent: reconcile via marketplace_my_listings before any retry, which needs a fresh approval. Challenge, checkpoint, or 2FA states are reported for the manual re-auth flow and nothing edits autonomously.',
+    inputSchema: listingEditInputSchema,
+    outputSchema: listingEditOutputSchema,
+    requires: { marketplaceMethods: ['editListing', 'listOwnListings'] },
     definition: { riskClass: 'send', scope: marketplaceScope }
   },
   {
@@ -793,6 +803,30 @@ export function registerMarketplaceTools(
           output = receipt.status === 'published'
             ? { ok: true, backend: backendName, status: 'published', listing_id: receipt.listing_id, url: receipt.url, idempotency_token: publishInput.idempotency_token }
             : { ok: true, backend: backendName, status: 'unknown', listing_id: null, url: null, idempotency_token: publishInput.idempotency_token, reconciliation: 'reconcile_before_retry' };
+        } else if (name === 'marketplace_listing_edit') {
+          const editListing = backend.editListing;
+          if (!editListing) throw new ProviderError('UPSTREAM_ERROR', 'The configured marketplace backend does not provide a listing edit path.');
+          const editInput = parsed.data as z.infer<typeof listingEditInputSchema>;
+          // The grant binds this exact payload and the edit runs exactly ONCE — dispatch never
+          // resubmits: an interrupted submit reports unknown, a pre-submit failure its typed error.
+          let receipt: ListingEditReceipt | null;
+          try {
+            receipt = await runOperation((signal) => editListing.call(backend, editInput, signal));
+          } catch (error) {
+            if (!isReconcilableSubmitFailure(error)) throw error;
+            receipt = { status: 'unknown' };
+          }
+          // A confirmed edit must name the listing the grant authorized and keep its approved status —
+          // an edit never changes status — so a contradictory receipt fails closed, never reported.
+          if (receipt !== null && receipt.status === 'edited'
+            && (receipt.listing.id !== editInput.listing_id || receipt.listing.status !== editInput.expected.status)) {
+            throw new TypeError('The confirmed listing edit does not match the authorized listing.');
+          }
+          output = receipt === null
+            ? runtimeFailure('NOT_FOUND', 'No listing matched the supplied identifier.')
+            : receipt.status === 'edited'
+              ? { ok: true, backend: backendName, status: 'edited', listing: receipt.listing }
+              : { ok: true, backend: backendName, status: 'unknown', listing: null, reconciliation: 'reconcile_before_retry' };
         } else if (name === 'marketplace_listing_mark_sold') {
           // The registration gate withheld this tool when the backend lacks the status-transition path;
           // this check keeps a directly-invoked dispatch path honest about the same boundary.

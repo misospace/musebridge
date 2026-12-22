@@ -4,7 +4,7 @@ import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.26.0';
+export const SCHEMA_VERSION = '1.27.0';
 export { SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
@@ -1505,6 +1505,160 @@ export const listingPublishSuccessSchema = z.object({
 
 export const listingPublishOutputSchema = z.union([listingPublishSuccessSchema, runtimeFailureSchema]);
 
+// Approved listing edit (#343). The seller surface's update write, separate from the publish
+// above: it changes the explicitly listed fields of ONE listing the operator already owns, and a
+// single-use approval grant binds the exact edit payload — the listing id, the explicit operation
+// marker, the expected current state — `status`/`updated_at` from `marketplace_my_listings`, plus the
+// old photo set a replacement declares — and the changed fields only. Omitted fields keep their
+// current values, and an explicit new photo set replaces the old set whole, never appends to it: the
+// own-listings read carries no images, so the old set is the caller's own current one (prepared or
+// previously-edited photos) that the payload carries beside the new set, covering the replacement.
+// The backend re-verifies the listing's ownership and current
+// state before applying anything — and to claim that duplicate/stale protection it MUST enforce
+// the check at the write boundary (an atomic conditional update or an equivalent proven exclusion
+// covering any outstanding submit), not merely read-then-write — so a stale expectation fails
+// closed instead of editing a listing that moved on. Risk class `send` — it needs a single-use
+// approval grant and never self-issues one. Mark-sold and removal are separate actions and are
+// never conflated with edit; an edit never changes the listing's status.
+export const LISTING_EDIT_FIELDS = ['title', 'price', 'currency', 'location', 'description', 'condition', 'images'] as const;
+
+// The canonical seller-text form the edit contract stores: trimmed with internal whitespace runs
+// collapsed to single spaces — the same form `canonicalizeProspectiveListing` produces — so the
+// value the grant authorizes is exactly the value an edit stores and no field is resolved after
+// authorization. The edit input schema enforces this form directly (prepare canonicalizes a
+// prospective listing before it is ever digested; an edit fragment arrives already canonical).
+export function isCanonicalSellerText(value: string): boolean {
+  return value === value.trim().replace(/\s+/g, ' ');
+}
+
+// The explicitly changed fields, each optional: presence means "change to this", absence means
+// "keep the current value". A change set must name at least one field — an edit with no changed
+// fields is refused rather than a write that reports a no-op success. The bounds, the currency
+// rule, and the image rule mirror the prepare input, so an edit can never carry a value the
+// prospective-listing contract refuses; `images` is the complete replacement photo set, not an
+// addition to the current one.
+const listingEditChangesSchema = z.object({
+  title: z.string().trim().min(1).max(256).regex(/\S/).refine(isCanonicalSellerText).optional(),
+  price: z.number().finite().nonnegative().nullable().optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code').optional(),
+  location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH).regex(/\S/).refine(isCanonicalSellerText).optional(),
+  description: z.string().trim().max(280).refine(isCanonicalSellerText).optional(),
+  condition: listingConditionSchema.optional(),
+  images: z.array(sellerImageUrlSchema).max(MAX_SELLER_IMAGE_URLS).optional()
+}).strict().refine((changes) => LISTING_EDIT_FIELDS.some((field) => changes[field] !== undefined), {
+  message: 'an edit must change at least one field',
+  path: ['changes']
+});
+
+export type ListingEditChanges = z.infer<typeof listingEditChangesSchema>;
+
+// The caller's expectation of the listing's current state. `status` and `updated_at` are read from
+// `marketplace_my_listings`, and the backend verifies both before applying anything; a mismatch is a
+// typed stale-state refusal, never an edit applied to a listing that moved on. `images` is the old
+// photo set a replacement declares — required when `changes.images` is present, so the approved
+// payload always states both sides of a photo replacement. It is optional otherwise, and a declared
+// set is verified as the listing's current photo set either way, so a stale declaration still fails
+// closed. The own-listings read carries no image set, so the caller supplies the set currently on
+// the listing (the photos it was prepared/published with, or the record a prior edit returned) and
+// the backend re-verifies it order-independently: the same photos listed in another order are the
+// same set, not stale state.
+// After an unconfirmed photo edit the caller still holds both candidate sets, so this field stays
+// answerable on a retry under fresh approval — but the reconcile read's `updated_at` is a
+// staleness signal, not proof this edit landed, so when the outcome or the image set stays
+// unverified the edit stays `unknown` until independently verified state reconciles it.
+const listingEditExpectedSchema = z.object({
+  status: ownListingStatusSchema,
+  updated_at: isoDateTimeSchema.nullable(),
+  images: z.array(sellerImageUrlSchema).max(MAX_SELLER_IMAGE_URLS).optional()
+}).strict();
+
+export type ListingEditExpected = z.infer<typeof listingEditExpectedSchema>;
+
+// The exact edit payload a single-use grant authorizes: the listing id, the explicit operation
+// marker (the payload names the operation it approves, so it can never be re-presented as another
+// operation's payload), the expected current state, and the changed fields. Dispatch digests this
+// whole input, so the grant binds the listing, the expectation, and the change set together — a
+// change to any of them invalidates the grant.
+export const listingEditInputSchema = z.object({
+  listing_id: listingIdSchema,
+  operation: z.literal('edit'),
+  expected: listingEditExpectedSchema,
+  changes: listingEditChangesSchema
+}).strict().superRefine((input, ctx) => {
+  if (input.changes.images !== undefined && input.expected.images === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'a photo-set replacement must declare the old photo set it replaces', path: ['expected', 'images'] });
+  }
+});
+
+export type ListingEditInput = z.infer<typeof listingEditInputSchema>;
+
+// The updated seller record a confirmed edit returns: the own-listing fields
+// `marketplace_my_listings` serves, plus the content fields the edit contract owns (`description`,
+// `condition`, `images`), which the own-listings read's public schema does not carry. It reuses
+// the own-listing contract's bounds and its draft-cannot-carry-a-url rule, so an edited record
+// never contradicts the read.
+export const editedListingSchema = z.object({
+  id: listingIdSchema,
+  status: ownListingStatusSchema,
+  title: z.string().min(1).max(256),
+  price: z.number().finite().nonnegative().nullable(),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'currency must be an upper-case 3-letter ISO 4217 code').refine(isIso4217Currency, 'currency must be a supported ISO 4217 currency code').nullable(),
+  location: z.string().min(1).max(MAX_LOCATION_LENGTH),
+  url: httpUrlSchema.nullable(),
+  posted_at: isoDateTimeSchema.nullable(),
+  updated_at: isoDateTimeSchema.nullable(),
+  description: z.string().max(280),
+  condition: listingConditionSchema.optional(),
+  images: z.array(sellerImageUrlSchema).max(MAX_SELLER_IMAGE_URLS)
+}).strict().superRefine((listing, ctx) => {
+  if (listing.status === 'draft' && listing.url !== null) {
+    ctx.addIssue({ code: 'custom', message: 'a draft listing cannot carry a public url', path: ['url'] });
+  }
+});
+
+export type EditedListing = z.infer<typeof editedListingSchema>;
+
+// Edit outcome vocabulary, mirroring the publish contract (#223). `edited` is a provider-confirmed
+// edit carrying the updated record; `unknown` means the submit was dispatched but its outcome was
+// never confirmed, so the caller reconciles against own-listing state before any retry and never
+// blind-resubmits. An ambiguous submit is never reported as a guessed success or failure. A
+// photo-changing edit that lands here is not provably recoverable by the reconcile read alone:
+// the read carries no image set, and its `updated_at` marker is a staleness signal, not causal
+// proof — an unrelated write may have advanced the marker while this edit never applied, and an
+// unchanged marker cannot prove an outstanding ambiguous submit will never apply. When the actual
+// outcome or the listing's image set stays unverified, it stays `unknown`: stop and reconcile
+// through independently verified state rather than treating the write attempt as a read probe.
+export const listingEditStatusSchema = z.enum(['edited', 'unknown']);
+export type ListingEditStatus = z.infer<typeof listingEditStatusSchema>;
+
+export const listingEditSuccessSchema = z.object({
+  ok: z.literal(true),
+  backend: backendNameSchema,
+  status: listingEditStatusSchema,
+  // The updated seller record, proven only when `status` is `edited`.
+  listing: editedListingSchema.nullable(),
+  // Only on an unconfirmed submit: the required next step. A confirmed edit has nothing left to
+  // reconcile, so it must not carry the directive.
+  reconciliation: z.literal('reconcile_before_retry').optional()
+}).strict().superRefine((result, ctx) => {
+  if (result.status === 'edited') {
+    if (result.listing === null) {
+      ctx.addIssue({ code: 'custom', message: 'an edited result must carry the updated listing record', path: ['listing'] });
+    }
+    if (result.reconciliation !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'a confirmed edit has nothing to reconcile before retry', path: ['reconciliation'] });
+    }
+  }
+  if (result.status === 'unknown') {
+    if (result.listing !== null) {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result cannot name a listing state it did not confirm', path: ['listing'] });
+    }
+    if (result.reconciliation !== 'reconcile_before_retry') {
+      ctx.addIssue({ code: 'custom', message: 'an unknown result must tell the caller to reconcile before any retry', path: ['reconciliation'] });
+    }
+  }
+});
+
 // Approved marketplace listing mark-sold. The input is `{ idempotency_token, listing_id }`:
 // the grant authorizes `subjectDigest({ idempotency_token, listing_id })`, binding the exact
 // listing and token the caller intends to mark sold. Risk class `send` — it needs a single-use
@@ -1564,6 +1718,7 @@ function listingTargetWriteSuccessSchema<const Confirmed extends 'marked_sold' |
 
 export const markListingSoldSuccessSchema = listingTargetWriteSuccessSchema({ confirmedStatus: 'marked_sold', confirmedNoun: 'mark-sold' });
 
+export const listingEditOutputSchema = z.union([listingEditSuccessSchema, runtimeFailureSchema]);
 export const markListingSoldOutputSchema = z.union([markListingSoldSuccessSchema, runtimeFailureSchema]);
 
 // Approved marketplace listing remove. The input is `{ idempotency_token, listing_id }`:
