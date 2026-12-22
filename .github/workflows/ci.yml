@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -91,6 +92,123 @@ jobs:
         uses: ./.github/actions/verify-container-image
         with:
           image: marketplace:ci
+
+  inventory-sync:
+    # Regenerates the distribution records when the Build container verification fails
+    # (a base-image bump or a Debian point release moved the image), or on demand.
+    # Same-repo pull requests heal on their own branch; main gets a rolling sync PR.
+    # Records needing human curation fail the job instead of being guessed.
+    name: Sync image inventories
+    needs: [docker]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || needs.docker.result == 'failure') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.repository_id)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      SOURCE_REPOSITORY_URL: ${{ vars.SOURCE_REPOSITORY_URL || 'https://github.com/misospace/musebridge' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: services/marketplace/Dockerfile
+          push: false
+          load: true
+          tags: marketplace:sync
+          build-args: |
+            SOURCE_REVISION=${{ github.sha }}
+            SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
+      - name: Export the image filesystem
+        run: |
+          set -euo pipefail
+          container="$(docker create marketplace:sync)"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker export "$container" > image-fs.tar
+          docker rm "$container"
+          # Free the image layers before the extraction adds its own disk use.
+          docker rmi marketplace:sync >/dev/null 2>&1 || true
+          mkdir image-fs
+          tar -xf image-fs.tar -C image-fs
+          rm image-fs.tar
+      - name: Resolve the sync target
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
+            printf 'mode=pr\nbranch=%s\n' "$HEAD_REF" >> "$GITHUB_OUTPUT"
+          else
+            git fetch origin main:refs/remotes/origin/main
+            printf 'mode=main\nbranch=chore/image-inventory-sync\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sync the inventories
+        id: sync
+        env:
+          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify "origin/$TARGET_BRANCH" >/dev/null 2>&1; then
+            git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
+          else
+            git checkout -B "$TARGET_BRANCH" origin/main
+          fi
+          node services/marketplace/scripts/sync-image-inventories.mjs --root "$PWD/image-fs" > sync-output.txt 2>&1
+          cat sync-output.txt
+          if git diff --quiet; then
+            printf 'changed=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate bot token
+        if: steps.sync.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.MISO_APP_ID }}
+          private-key: ${{ secrets.MISO_APP_PRIVATE_KEY }}
+      - name: Commit and push the synced records
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
+          TARGET_MODE: ${{ steps.target.outputs.mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "its-miso[bot]"
+          git config user.email "258898867+its-miso[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git add services/marketplace/distribution services/marketplace/THIRD-PARTY-NOTICES.md
+          {
+            printf 'chore(marketplace): resync image inventories\n\n'
+            printf 'Regenerated from the marketplace image built in %s:\n\n' "$RUN_URL"
+            cat sync-output.txt
+          } > commit-message.txt
+          git commit -F commit-message.txt
+          git push origin "HEAD:$TARGET_BRANCH"
+          if [ "$TARGET_MODE" != "main" ]; then
+            exit 0
+          fi
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            exit 0
+          fi
+          {
+            printf 'The distribution records describe what the built image ships, and they drift when a base-image bump or a Debian point release moves the image. This PR regenerates the mechanical records from the image the sync run built in %s:\n\n' "$RUN_URL"
+            cat sync-output.txt
+            printf '\n\nRecords that need human curation (licence markers, browser version evidence) are never regenerated; the sync job fails instead. This PR CI re-verifies the synced records against a fresh image build.\n'
+          } > pr-body.md
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$TARGET_BRANCH" --title "chore(marketplace): resync image inventories" --body-file pr-body.md
 
   # Publishing lives here so the checks above are not run twice on every push to main, and it is
   # the only job with registry write access. Publication fails closed: the job only runs when the

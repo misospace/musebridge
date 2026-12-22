@@ -34,7 +34,7 @@ function isInstalled(status) {
   return !removedStates.has(state);
 }
 
-function parseDpkgStatus(text) {
+export function parseDpkgStatus(text) {
   const installed = new Map();
   for (const stanza of text.split('\n\n')) {
     let name = null;
