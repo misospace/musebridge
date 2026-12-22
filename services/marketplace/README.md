@@ -19,7 +19,7 @@ npm start
 Build and run the container locally from a clean checkout (`git status --porcelain` prints nothing):
 
 ```sh
-REPOSITORY_URL=https://github.com/<owner>/<repo>
+REPOSITORY_URL="https://github.com/<owner>/<repo>"
 REVISION=$(git rev-parse HEAD)
 docker build -f services/marketplace/Dockerfile --build-arg SOURCE_REVISION="$REVISION" --build-arg SOURCE_REPOSITORY_URL="$REPOSITORY_URL" -t marketplace-mcp .
 docker run --rm -p 8080:8080 marketplace-mcp
