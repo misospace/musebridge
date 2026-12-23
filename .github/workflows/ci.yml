@@ -79,7 +79,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build image
-        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -94,24 +93,44 @@ jobs:
         uses: ./.github/actions/verify-container-image
         with:
           image: marketplace:ci
-      # Regeneration is additive: verification reads the records baked into the image at build time, so
-      # this cannot change its result. It exports the image, regenerates the records, and carries the
-      # diff as an artifact for the sync job. It runs after a failed verify — that failure is the drift
-      # these records follow — but !cancelled() skips a cancelled run.
+
+  regenerate-inventories:
+    name: Regenerate inventories at the PR head
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_REPOSITORY_URL: ${{ vars.SOURCE_REPOSITORY_URL || 'https://github.com/misospace/musebridge' }}
+    steps:
+      # The verification job builds the merge result; records committed to the PR must use only its head.
+      - name: Check out the triggering pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the pull request head image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: services/marketplace/Dockerfile
+          push: false
+          load: true
+          tags: marketplace:inventory-sync
+          build-args: |
+            SOURCE_REVISION=${{ github.event.pull_request.head.sha }}
+            SOURCE_REPOSITORY_URL=${{ env.SOURCE_REPOSITORY_URL }}
       - name: Regenerate the distribution records from the built image
-        id: sync
-        if: >-
-          !cancelled() && github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.id == github.repository_id &&
-          steps.build.outcome == 'success'
         run: |
           set -euo pipefail
-          container="$(docker create marketplace:ci)"
+          container="$(docker create marketplace:inventory-sync)"
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker export "$container" > image-fs.tar
           docker rm "$container"
           # Free the image layers before the extraction adds its own disk use.
-          docker rmi marketplace:ci >/dev/null 2>&1 || true
+          docker rmi marketplace:inventory-sync >/dev/null 2>&1 || true
           mkdir image-fs
           tar -xf image-fs.tar -C image-fs
           rm image-fs.tar
@@ -129,7 +148,6 @@ jobs:
           done < sync-artifact/changed-files.txt
           cp sync-output.txt sync-artifact/sync-output.txt
       - name: Upload the regenerated records
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inventory-sync
@@ -137,19 +155,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The only job with push access, kept apart from the build: records are regenerated without write
-  # credentials and arrive as an artifact, so the credential that can move the PR head never sits beside
-  # the image build. It commits to the exact PR head it was triggered for, only while that head has not
-  # advanced, and pushes with the MISO app token so CI re-runs (a GITHUB_TOKEN push triggers none).
-  # Fork PRs are skipped: their head lives in the fork, where this app cannot push.
+  # Only this job gets the app token that can push to the PR branch and trigger CI again.
   sync-inventories:
     name: Commit synced inventories
-    needs: [docker]
-    # !cancelled() lifts the implicit needs-success gate, so this runs even when the docker job's
-    # verification failed — that failure is the drift these records exist to follow. A cancelled run
-    # skips it, and a build that never reached the sync step leaves no artifact to commit.
+    needs: [regenerate-inventories]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' &&
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.id == github.repository_id
     runs-on: ubuntu-latest
     permissions:
@@ -158,34 +169,17 @@ jobs:
       - name: Check out the pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.head_ref }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Download the regenerated records
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        # A missing artifact means the build never reached the sync step; the next step reports and exits.
-        continue-on-error: true
         with:
           name: inventory-sync
           path: sync-artifact
       - name: Detect record changes
         id: detect
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ ! -f sync-artifact/changed-files.txt ]; then
-            echo "the build job uploaded no records (the build failed or the sync step was skipped); nothing to commit"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The artifact was generated from EXPECTED_HEAD. If the head moved since, committing now would
-          # land records built from a stale image; the next run regenerates from the new head.
-          checked_head="$(git rev-parse HEAD)"
-          if [ "$checked_head" != "$EXPECTED_HEAD" ]; then
-            echo "the pull request head advanced from $EXPECTED_HEAD to $checked_head; the next run will resync"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           mapfile -t changed < sync-artifact/changed-files.txt
           if [ "${#changed[@]}" -eq 0 ]; then
             echo "the regenerated records match what is already committed; nothing to do"
@@ -214,7 +208,8 @@ jobs:
         if: ${{ steps.detect.outputs.changed == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REF: refs/heads/${{ github.head_ref }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -226,9 +221,10 @@ jobs:
             cat sync-artifact/sync-output.txt
           } > commit-message.txt
           git commit -F commit-message.txt
-          # Push via the app token: only an app-authored push re-runs CI; GITHUB_TOKEN pushes trigger none.
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push origin "HEAD:${HEAD_REF}"
+          # Only push a direct child of the expected head, and require the remote to still point to it.
+          test "$(git show -s --format=%P HEAD)" = "$EXPECTED_HEAD"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="${HEAD_REF}:${EXPECTED_HEAD}" origin "HEAD:${HEAD_REF}"
 
   # Publishing lives here so the checks above are not run twice on every push to main, and it is
   # the only job with registry write access. Publication fails closed: the job only runs when the
