@@ -121,6 +121,34 @@ Run the same checks from the repository root.
 - Run `docker run --rm --network none --entrypoint node marketplace-mcp /app/scripts/verify-image-distribution.mjs` to verify the built image.
 - Run `docker run --rm --entrypoint node marketplace-mcp /app/scripts/verify-source-archive.mjs` to check that the source archive of the built revision is publicly available. The command needs network access to GitHub.
 
+## Keeping the inventories in sync
+
+The inventories record what the image ships. The Dockerfile pins the build inputs the records depend on: the base-image digest, the Debian repository snapshot (`DEBIAN_SNAPSHOT`), and the Playwright lockfile. The records drift when one of those inputs moves:
+
+1. A base-image bump changes the digest the Dockerfile pins. The new base image carries new package versions and a new Node.js patch version.
+2. A `DEBIAN_SNAPSHOT` bump changes the package versions the Dockerfile installs at build time, such as `xvfb` or the Chromium dependency packages. The image installs the versions the snapshot carries.
+3. A lockfile bump changes the Playwright version, and the browser bundles in the image change with it.
+
+Refresh `DEBIAN_SNAPSHOT` periodically so the image does not ship stale security fixes.
+
+The `docker` job catches drift. Its verification fails when a record no longer matches the image, as checks 5 through 8 above describe.
+
+`sync-image-inventories.mjs` rewrites the records that the image proves different:
+
+- the package versions in `os-packages.json`,
+- the Node.js and npm runtime records and their version evidence,
+- the base image reference and the four curated package versions in `image-components.json`.
+
+The script regenerates `THIRD-PARTY-NOTICES.md` from the updated records.
+
+Records that need a human decision stay manual. If a curated copyright file loses a recorded licence marker, or a browser bundle no longer carries its version evidence, the script refuses to write. Curate `image-components.json` by hand in that case, then run the sync script to confirm the result.
+
+You can run the sync against an image you built:
+
+- Run `docker create --name marketplace-sync marketplace-mcp` and `docker export marketplace-sync > image-fs.tar` to copy the image filesystem. Then run `docker rm marketplace-sync`.
+- Extract the archive with `tar -xf image-fs.tar -C image-fs`.
+- Run `node services/marketplace/scripts/sync-image-inventories.mjs --root image-fs` to write the records. Add `--check` to report drift without writing.
+
 ## Questions for the maintainer
 
 The questions below need a maintainer decision. They are tracked in [issue #370](https://github.com/misospace/musebridge/issues/370). The service assumes no answer for any of them. The maintainer must answer every question, including the full Debian inventory question below, before setting `PUBLISH_CONTAINER_IMAGES`.

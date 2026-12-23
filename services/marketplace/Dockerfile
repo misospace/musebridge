@@ -43,6 +43,14 @@ ENV NODE_ENV=production \
     BROWSER_PROFILE_DIR=/home/node/.marketplace/browser-profile
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
 RUN rm -f node_modules/marketplace-mcp
+# Pin the Debian repositories to one snapshot import, so package versions move only when
+# DEBIAN_SNAPSHOT moves rather than whenever the archive does.
+ARG DEBIAN_SNAPSHOT=20261222
+RUN printf '%s\n' \
+      "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+      "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm-updates main" \
+      "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+      > /etc/apt/sources.list
 # These packages support the temporary interactive re-auth console.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify \
