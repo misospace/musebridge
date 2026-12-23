@@ -136,6 +136,37 @@ function withSandbox(test: (sandbox: Sandbox) => void): void {
   }
 }
 
+interface CheckSandbox {
+  dir: string;
+  runCheck: (args?: string[]) => { status: number; stdout: string; stderr: string };
+}
+
+// The base-image check reads only the Dockerfile and the record, never the image filesystem, so this
+// sandbox skips the reference-image build the sync tests need and stays well inside the test timeout.
+function createCheckSandbox(): CheckSandbox {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'marketplace-base-image-check-')));
+  cpSync(join(serviceDir, 'scripts'), join(dir, 'scripts'), { recursive: true });
+  mkdirSync(join(dir, 'distribution'), { recursive: true });
+  cpSync(join(distributionDir, 'image-components.json'), join(dir, 'distribution', 'image-components.json'));
+  cpSync(join(serviceDir, 'Dockerfile'), join(dir, 'Dockerfile'));
+  const runCheck = (args: string[] = []) => {
+    const result = spawnSync(process.execPath, [join(dir, 'scripts', 'check-base-image-reference.mjs'), ...args], {
+      encoding: 'utf8',
+    });
+    return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+  };
+  return { dir, runCheck };
+}
+
+function withCheckSandbox(test: (sandbox: CheckSandbox) => void): void {
+  const sandbox = createCheckSandbox();
+  try {
+    test(sandbox);
+  } finally {
+    rmSync(sandbox.dir, { recursive: true, force: true });
+  }
+}
+
 describe('image inventory sync', () => {
   it('reports no drift for an image that matches the committed inventories', () => {
     withSandbox((sandbox) => {
@@ -286,6 +317,29 @@ describe('image inventory sync', () => {
       const result = sandbox.run(['--check']);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('digest-pinned');
+    });
+  });
+});
+
+describe('base image reference check', () => {
+  it('passes when the record names the Dockerfile base', () => {
+    withCheckSandbox((sandbox) => {
+      const result = sandbox.runCheck();
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('matches the Dockerfile');
+    });
+  });
+
+  it('fails when the Dockerfile base moves and the record does not follow', () => {
+    withCheckSandbox((sandbox) => {
+      const dockerfile = readFileSync(join(sandbox.dir, 'Dockerfile'), 'utf8');
+      writeFileSync(
+        join(sandbox.dir, 'Dockerfile'),
+        dockerfile.replace(/sha256:[0-9a-f]{64}/, `sha256:${'a'.repeat(64)}`),
+      );
+      const result = sandbox.runCheck();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('records the base image');
     });
   });
 });

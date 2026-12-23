@@ -129,9 +129,13 @@ The inventories record what the image ships. The Dockerfile pins the build input
 2. A `DEBIAN_SNAPSHOT` bump changes the package versions the Dockerfile installs at build time, such as `xvfb` or the Chromium dependency packages. The image installs the versions the snapshot carries.
 3. A lockfile bump changes the Playwright version, and the browser bundles in the image change with it.
 
-Refresh `DEBIAN_SNAPSHOT` periodically so the image does not ship stale security fixes.
+Refresh `DEBIAN_SNAPSHOT` periodically so the image does not ship stale security fixes. Renovate does this for you: a repository-scoped custom datasource tracks the latest Debian snapshot import and opens a weekly pull request that bumps the pin, which a maintainer merges. Bumping the pin by hand works the same way.
 
-The `docker` job catches drift. Its verification fails when a record no longer matches the image, as checks 5 through 8 above describe.
+The `docker` job catches drift. On a pull request, it tests the image built from the proposed merge. Verification fails when a record packaged in that image does not match it, as checks 5 through 8 above describe.
+
+For a pull request from the same repository, `regenerate-inventories` builds a separate image from the commit at the tip of the pull request branch. It generates records from that image without pushing it to a registry. The `sync-inventories` job receives those records and pushes a commit only if the branch still points to the same commit. Only this job receives the token that can push to the branch.
+
+The `checks` job also makes sure that the recorded base-image reference matches the digest in the Dockerfile.
 
 `sync-image-inventories.mjs` rewrites the records that the image proves different:
 
