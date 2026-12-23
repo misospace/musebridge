@@ -44,6 +44,8 @@ jobs:
         run: |
           node services/marketplace/scripts/generate-npm-closure.mjs --check
           node services/marketplace/scripts/generate-third-party-notices.mjs --check
+      - name: Check the recorded base image against the Dockerfile
+        run: node services/marketplace/scripts/check-base-image-reference.mjs
       - name: Install Chromium
         # No --with-deps: GitHub-hosted ubuntu runners already ship the shared libraries Chromium
         # needs, and the dependency pass costs ~5 minutes downloading font packages from a slow
@@ -77,6 +79,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -91,6 +94,140 @@ jobs:
         uses: ./.github/actions/verify-container-image
         with:
           image: marketplace:ci
+      # Regeneration is additive: verification reads the records baked into the image at build time, so
+      # this cannot change its result. It exports the image, regenerates the records, and carries the
+      # diff as an artifact for the sync job. It runs after a failed verify — that failure is the drift
+      # these records follow — but !cancelled() skips a cancelled run.
+      - name: Regenerate the distribution records from the built image
+        id: sync
+        if: >-
+          !cancelled() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.id == github.repository_id &&
+          steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          container="$(docker create marketplace:ci)"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker export "$container" > image-fs.tar
+          docker rm "$container"
+          # Free the image layers before the extraction adds its own disk use.
+          docker rmi marketplace:ci >/dev/null 2>&1 || true
+          mkdir image-fs
+          tar -xf image-fs.tar -C image-fs
+          rm image-fs.tar
+          {
+            node services/marketplace/scripts/sync-image-inventories.mjs --root "$PWD/image-fs"
+            node services/marketplace/scripts/generate-npm-closure.mjs
+          } | tee sync-output.txt
+          mkdir -p sync-artifact
+          git diff --name-only -- services/marketplace/distribution services/marketplace/THIRD-PARTY-NOTICES.md > sync-artifact/changed-files.txt
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            mkdir -p "sync-artifact/$(dirname "$file")"
+            cp "$file" "sync-artifact/$file"
+          done < sync-artifact/changed-files.txt
+          cp sync-output.txt sync-artifact/sync-output.txt
+      - name: Upload the regenerated records
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inventory-sync
+          path: sync-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job with push access, kept apart from the build: records are regenerated without write
+  # credentials and arrive as an artifact, so the credential that can move the PR head never sits beside
+  # the image build. It commits to the exact PR head it was triggered for, only while that head has not
+  # advanced, and pushes with the MISO app token so CI re-runs (a GITHUB_TOKEN push triggers none).
+  # Fork PRs are skipped: their head lives in the fork, where this app cannot push.
+  sync-inventories:
+    name: Commit synced inventories
+    needs: [docker]
+    # !cancelled() lifts the implicit needs-success gate, so this runs even when the docker job's
+    # verification failed — that failure is the drift these records exist to follow. A cancelled run
+    # skips it, and a build that never reached the sync step leaves no artifact to commit.
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.head_ref }}
+          persist-credentials: false
+      - name: Download the regenerated records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # A missing artifact means the build never reached the sync step; the next step reports and exits.
+        continue-on-error: true
+        with:
+          name: inventory-sync
+          path: sync-artifact
+      - name: Detect record changes
+        id: detect
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f sync-artifact/changed-files.txt ]; then
+            echo "the build job uploaded no records (the build failed or the sync step was skipped); nothing to commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The artifact was generated from EXPECTED_HEAD. If the head moved since, committing now would
+          # land records built from a stale image; the next run regenerates from the new head.
+          checked_head="$(git rev-parse HEAD)"
+          if [ "$checked_head" != "$EXPECTED_HEAD" ]; then
+            echo "the pull request head advanced from $EXPECTED_HEAD to $checked_head; the next run will resync"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t changed < sync-artifact/changed-files.txt
+          if [ "${#changed[@]}" -eq 0 ]; then
+            echo "the regenerated records match what is already committed; nothing to do"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for file in "${changed[@]}"; do
+            [ -n "$file" ] || continue
+            cp "sync-artifact/$file" "$file"
+          done
+          git add -- "${changed[@]}"
+          if git diff --cached --quiet; then
+            echo "the regenerated records match what is already committed; nothing to do"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Generate bot token
+        if: ${{ steps.detect.outputs.changed == 'true' }}
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.MISO_APP_ID }}
+          private-key: ${{ secrets.MISO_APP_PRIVATE_KEY }}
+      - name: Commit and push the synced records
+        if: ${{ steps.detect.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "its-miso[bot]"
+          git config user.email "258898867+its-miso[bot]@users.noreply.github.com"
+          {
+            printf 'chore(marketplace): resync image inventories\n\n'
+            printf 'Regenerated from the marketplace image built in %s:\n\n' "$RUN_URL"
+            cat sync-artifact/sync-output.txt
+          } > commit-message.txt
+          git commit -F commit-message.txt
+          # Push via the app token: only an app-authored push re-runs CI; GITHUB_TOKEN pushes trigger none.
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push origin "HEAD:${HEAD_REF}"
 
   # Publishing lives here so the checks above are not run twice on every push to main, and it is
   # the only job with registry write access. Publication fails closed: the job only runs when the

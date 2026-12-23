@@ -37,7 +37,7 @@ function readText(path) {
 
 // The base record must name the one digest-pinned image every stage builds on, so a
 // Dockerfile whose base moved or lost its pin fails here instead of recording a guess.
-function baseImageReference() {
+export function baseImageReference() {
   const matches = [...readText(dockerfilePath).matchAll(/^FROM\s+(\S+@sha256:[0-9a-f]{64})\s+AS\s+base\s*$/gm)];
   if (matches.length !== 1) {
     fail(`the Dockerfile must record exactly one digest-pinned "AS base" image, found ${matches.length}`);

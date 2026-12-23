@@ -2,5 +2,43 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>misospace/renovate-config"
+  ],
+  "customDatasources": {
+    "debian-snapshot": {
+      "defaultRegistryUrlTemplate": "https://snapshot.debian.org/mr/timestamp/",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": [ { \"version\": $substring($sort($.result.debian)[$count($.result.debian)-1], 0, 8) } ] }"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "services/marketplace/Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG DEBIAN_SNAPSHOT=(?<currentValue>[0-9]{8})"
+      ],
+      "datasourceTemplate": "custom.debian-snapshot",
+      "depNameTemplate": "debian-snapshot"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Refresh the pinned Debian snapshot weekly; the maintainer merges the bump",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "debian-snapshot"
+      ],
+      "schedule": [
+        "before 5am on monday"
+      ],
+      "branchName": "renovate/debian-snapshot",
+      "automerge": false
+    }
   ]
 }
