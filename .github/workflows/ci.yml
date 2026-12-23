@@ -116,8 +116,9 @@ jobs:
           tar -xf image-fs.tar -C image-fs
           rm image-fs.tar
           {
-            node services/marketplace/scripts/sync-image-inventories.mjs --root "$PWD/image-fs"
+            # The sync script regenerates notices using the npm closure.
             node services/marketplace/scripts/generate-npm-closure.mjs
+            node services/marketplace/scripts/sync-image-inventories.mjs --root "$PWD/image-fs"
           } | tee sync-output.txt
           mkdir -p sync-artifact
           git diff --name-only -- services/marketplace/distribution services/marketplace/THIRD-PARTY-NOTICES.md > sync-artifact/changed-files.txt
