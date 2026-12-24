@@ -8,6 +8,7 @@
 !services/marketplace/src/
 !services/marketplace/src/**/*.ts
 !services/marketplace/scripts/
+!services/marketplace/scripts/generate-os-package-inventory.mjs
 !services/marketplace/scripts/marketplace-search-smoke.mjs
 !services/marketplace/scripts/shopping-search-smoke.mjs
 !services/marketplace/scripts/source-archive.mjs
