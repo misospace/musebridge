@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDpkgStatus } from './generate-os-package-inventory.mjs';
 import { SOURCE_REPOSITORY_URL_PATTERN, SOURCE_REVISION_PATTERN } from './source-archive.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -140,37 +141,6 @@ function hasLicenseOrNoticeFile(packageDirectory) {
   });
 }
 
-// dpkg keeps removed packages in the status file, and a removed package ships no code.
-const removedPackageStates = new Set(['not-installed', 'config-files', 'half-installed']);
-
-function isInstalledPackage(status) {
-  if (status === null) return true;
-  const state = status.trim().split(/\s+/).pop();
-  return !removedPackageStates.has(state);
-}
-
-function parseInstalledPackages(text) {
-  const installed = new Map();
-  for (const stanza of text.split('\n\n')) {
-    let name = null;
-    let version = null;
-    let status = null;
-    for (const line of stanza.split('\n')) {
-      if (line.startsWith('Package: ')) name = line.slice('Package: '.length).trim();
-      else if (line.startsWith('Version: ')) version = line.slice('Version: '.length).trim();
-      else if (line.startsWith('Status: ')) status = line.slice('Status: '.length).trim();
-    }
-    if (!name || !isInstalledPackage(status)) continue;
-    if (version === null) fail(`${name} is installed without a version`);
-    const known = installed.get(name);
-    if (known !== undefined && known !== version) {
-      fail(`${name} is installed at two versions: ${known} and ${version}`);
-    }
-    installed.set(name, version);
-  }
-  return installed;
-}
-
 function licenseTextFor(root, fileName) {
   const shipped = join(root, docsDir, 'distribution', 'license-texts', fileName);
   if (existsSync(shipped)) return readFileSync(shipped, 'utf8');
@@ -299,7 +269,7 @@ function main() {
     if (!components) fail('the image component inventory could not be read');
     const statusPath = join(root, 'var/lib/dpkg/status');
     if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
-    const installed = parseInstalledPackages(readFileSync(statusPath, 'utf8'));
+    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
     for (const osPackage of components.osPackages ?? []) {
       const installedVersion = installed.get(osPackage.name);
       if (installedVersion === undefined) fail(`${osPackage.name} is not installed`);
@@ -336,7 +306,7 @@ function main() {
     }
     const statusPath = join(root, 'var/lib/dpkg/status');
     if (!existsSync(statusPath)) fail(`${statusPath} is missing`);
-    const installed = parseInstalledPackages(readFileSync(statusPath, 'utf8'));
+    const installed = parseDpkgStatus(readFileSync(statusPath, 'utf8'));
     const missing = [];
     const mismatched = [];
     const missingNotices = [];
