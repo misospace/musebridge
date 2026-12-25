@@ -139,8 +139,18 @@ describe('tool registry declaration', () => {
     }
   });
 
+  // 30s headroom: v8 coverage pushed this ~4.6s test past vitest's default 5s budget (#382).
   it('registers a gated tool only when the wired backend provides the declared capability', async () => {
     const declaredNames = TOOLS.map(({ name }) => name).sort();
+    // One fully-wired registration suffices; per-iteration copies re-asserted the same result (#382).
+    const withCapability = await listToolNames({
+      conversations: new FixtureBackend(),
+      metaConversations: fakeMautrixMetaBackend(),
+      threads: new FixtureThreadsBackend(),
+      authorizer: new DenyAllAuthorizer()
+    });
+    expect(withCapability.sort()).toEqual(declaredNames);
+
     for (const tool of gatedTools) {
       // The wired backend serving everything except a declared method withholds that tool and only
       // tools: the gate neither over-filters nor advertises the gated one. The dropped method is the
@@ -164,16 +174,8 @@ describe('tool registry declaration', () => {
         gate.surface === 'marketplace' ? fixtureBackendWithout(gate.methods[0]) : new FixtureBackend()
       );
       expect(withoutCapability.sort()).toEqual(declaredNames.filter((name) => name !== tool.name && !alsoDropped.includes(name)));
-
-      const withCapability = await listToolNames({
-        conversations: new FixtureBackend(),
-        metaConversations: fakeMautrixMetaBackend(),
-        threads: new FixtureThreadsBackend(),
-        authorizer: new DenyAllAuthorizer()
-      });
-      expect(withCapability.sort()).toEqual(declaredNames);
     }
-  });
+  }, 30_000);
 
   it('registers the mautrix-meta tools only while a meta backend is wired at all (#195)', async () => {
     const metaNames = ['messenger_meta_threads_list', 'messenger_meta_thread_read', 'messenger_meta_thread_backfill'];
