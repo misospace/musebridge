@@ -242,3 +242,61 @@ describe('marketplace_search filter contract', () => {
     expect(output.filters).toEqual({ scope: 'observed_window', applied: ['conditions'], unapplied: ['sort'] });
   });
 });
+
+describe('marketplace_search price bounds (#340)', () => {
+  it('reports the bounds applied over a single-currency window and drops the rows outside it', async () => {
+    const backend = syntheticPageBackend([
+      makeListing('f-bound-keep', { price: 20 }),
+      makeListing('f-bound-drop', { price: 5 })
+    ]);
+    const output = await callSearch({ ...baseArgs, min_price: 10, max_price: 100 }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-bound-keep']);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['min_price', 'max_price'], unapplied: [] });
+    expect(output.coverage).toMatchObject({ observed_cards: 2, truncated: true, completeness: 'unknown' });
+  });
+
+  it('declines the bounds over a mixed-currency window and leaves every row untouched', async () => {
+    const backend = syntheticPageBackend([
+      makeListing('f-bound-eur', { price: 5, currency: 'EUR' }),
+      makeListing('f-bound-usd', { price: 300 })
+    ]);
+    const output = await callSearch({ ...baseArgs, min_price: 10, max_price: 100 }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-bound-eur', 'f-bound-usd']);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: [], unapplied: ['min_price', 'max_price'] });
+    expect(output.coverage).toMatchObject({ truncated: false, completeness: 'unknown' });
+  });
+
+  it('declines the bounds over a mixed-currency window even when a filters object is requested', async () => {
+    const backend = syntheticPageBackend([
+      makeListing('f-bound-mix-eur', { price: 5, currency: 'EUR' }),
+      makeListing('f-bound-mix-usd', { price: 300 })
+    ], { support: ['sort'] });
+    const output = await callSearch({ ...baseArgs, min_price: 10, filters: { sort: 'relevance' } }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-bound-mix-eur', 'f-bound-mix-usd']);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: ['sort'], unapplied: ['min_price'] });
+  });
+
+  it('does not re-apply a declined bound over a narrowed mixed-currency slice (#340)', async () => {
+    const backend = new FixtureBackend([
+      makeListing('f-bound-limit-eur', { price: 5, currency: 'EUR' }),
+      makeListing('f-bound-limit-usd', { price: 300 })
+    ]);
+    const output = await callSearch({
+      query: 'Contract item',
+      location: 'Portland, OR',
+      limit: 1,
+      min_price: 10
+    }, backend);
+    expect((output.listings as Listing[]).map(({ id }) => id)).toEqual(['f-bound-limit-eur']);
+    expect(output.filters).toEqual({ scope: 'observed_window', applied: [], unapplied: ['min_price'] });
+    expect(output.coverage).toMatchObject({ observed_cards: 2, truncated: true });
+  });
+
+  it('reports a bound request even without a filters object, and stays silent without either', async () => {
+    const backend = syntheticPageBackend([makeListing('f-bound-report', { price: 20 })]);
+    const bounded = await callSearch({ ...baseArgs, min_price: 5 }, backend);
+    expect(bounded.filters).toEqual({ scope: 'observed_window', applied: ['min_price'], unapplied: [] });
+    const plain = await callSearch(baseArgs, backend);
+    expect('filters' in plain).toBe(false);
+  });
+});
