@@ -265,6 +265,32 @@ describe('Marketplace result parsing', () => {
     expect(parseMarketplacePage(input(cards, { limit: 1 })).listings).toHaveLength(1);
   });
 
+  it('declines a bound over a window that mixes currencies and keeps every card (#340)', () => {
+    const cards = [
+      card({ itemHref: '/marketplace/item/1234567891/', text: 'Bike one\n€50', headingText: 'Bike one' }),
+      card({ itemHref: '/marketplace/item/1234567892/', text: 'Bike two\n$30', headingText: 'Bike two' })
+    ];
+    const result = parseMarketplacePage(input(cards, { minPrice: 40 }));
+    expect(result.listings.map((listing) => listing.price)).toEqual([50, 30]);
+    expect(result.priceBounds).toBe('unapplied');
+    expect(result.stats.skipReasons.price_filter).toBeUndefined();
+    expect(result.stats.structurallyValid).toBe(2);
+    const limited = parseMarketplacePage(input(cards, { minPrice: 40, limit: 1 }));
+    expect(limited.listings.map((listing) => listing.price)).toEqual([50]);
+    expect(limited.priceBounds).toBe('unapplied');
+  });
+
+  it('counts every card a bound drops over a single-currency window', () => {
+    const cards = [
+      card({ itemHref: '/marketplace/item/1234567891/', text: 'Bike one\n$10', headingText: 'Bike one' }),
+      card({ itemHref: '/marketplace/item/1234567892/', text: 'Bike two\n$20', headingText: 'Bike two' })
+    ];
+    const result = parseMarketplacePage(input(cards, { minPrice: 15 }));
+    expect(result.listings.map((listing) => listing.price)).toEqual([20]);
+    expect(result.priceBounds).toBe('applied');
+    expect(result.stats.skipReasons.price_filter).toBe(1);
+  });
+
   it('truncates title to the schema maximum', () => {
     const result = parseMarketplacePage(input([card({ headingText: 'x'.repeat(257), text: 'Bike\n$450' })]));
     expect(result.listings[0]?.title).toHaveLength(256);

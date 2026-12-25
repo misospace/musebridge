@@ -377,6 +377,32 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     expect(assess).not.toHaveBeenCalled();
   });
 
+  it('keeps the pre-limit window when bounds meet mixed currencies (#340)', async () => {
+    const { backend } = createBackend();
+    const card = (id: string, priceLine: string) => ({
+      itemHref: `/marketplace/item/${id}/`,
+      hrefs: [],
+      text: `Bike ${id}\n${priceLine}\nBrooklyn, NY`,
+      ariaLabels: [],
+      imageUrls: [],
+      headingText: `Bike ${id}`,
+      timeDateTime: null,
+      timeText: null,
+      profileHref: null
+    });
+    const extraction = {
+      url: `${synthetic.origin}/marketplace/nyc/search/`,
+      signals: signals({}),
+      cards: [card('1234567891', '€50'), card('1234567892', '$30')]
+    };
+    const page = { goto: async () => null, evaluate: async () => extraction };
+    vi.spyOn(backend['browser'], 'runExclusive').mockImplementation(async (signal, task) => task(page as never, signal));
+    vi.spyOn(backend['probe'], 'probeSession').mockResolvedValue({ status: 'session_usable', outcome: 'marketplace_authenticated' });
+    const result = await backend.search(searchInput({ min_price: 40, limit: 1 }), new AbortController().signal);
+    expect(result.listings.map(({ price, currency }) => ({ price, currency }))).toEqual([{ price: 50, currency: 'EUR' }]);
+    expect(result.priceBounds).toBe('unapplied');
+  });
+
   it('aborts on a main-navigation 429 before extraction and carries a normalized Retry-After (#285)', async () => {
     const { backend } = createBackend();
     const evaluate = vi.fn(async () => { throw new Error('extraction must not run after a 429'); });
@@ -416,8 +442,8 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     expect(evaluate).toHaveBeenCalled();
   });
 
-  // #280 Phase 1: filters are enforced over the observed window only, so the provider request stays
-  // byte-identical to the unfiltered one. A speculative filter parameter would be an unverified claim.
+  // Filters and price bounds are enforced over the observed window only, so the provider request
+  // stays byte-identical to the unfiltered one (#280, #340).
   it('navigates the same search URL with and without requested filters', async () => {
     const navigated: string[] = [];
     const extraction = { url: `${synthetic.origin}/marketplace/nyc/search/`, signals: signals({ hasNoResultsNotice: true }), cards: [] };
@@ -434,7 +460,7 @@ describe('Facebook Marketplace result-page session downgrade', () => {
     expect(navigated).toHaveLength(3);
     expect(navigated[1]).toBe(navigated[0]);
     const priced = new URL(navigated[2]!);
-    expect([...priced.searchParams.keys()].sort()).toEqual(['maxPrice', 'minPrice', 'query']);
-    expect(navigated.join('&').toLowerCase()).not.toMatch(/condition|age|delivery|sort|shipping/);
+    expect([...priced.searchParams.keys()].sort()).toEqual(['query']);
+    expect(navigated.join('&').toLowerCase()).not.toMatch(/condition|age|delivery|sort|shipping|minprice|maxprice/);
   });
 });
