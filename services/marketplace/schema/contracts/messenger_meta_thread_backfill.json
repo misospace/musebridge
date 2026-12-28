@@ -204,5 +204,31 @@
   },
   "requires": {
     "metaMethod": "backfillThread"
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "before",
+        "kind": "refine",
+        "message": "before must be a whole-millisecond ISO 8601 instant",
+        "predicate": "function isMillisecondInstant(value) { const fraction = /\\.(\\d+)/.exec(value)?.[1] ?? \"\"; return fraction.length <= 3; }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

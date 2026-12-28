@@ -16,7 +16,14 @@ value and the branch checks run again on the new head.
   and the entry repeats that id in its `change` field.
 - `contracts/<tool>.json` holds one committed snapshot file per tool. The snapshots are generated
   from the tool registry, so a contract change shows up in the files of the tools it changes
-  instead of one shared file.
+  instead of one shared file. Each snapshot carries the tool's JSON schema shape plus a
+  `constraints` inventory of the runtime contract constraints `z.toJSONSchema` cannot represent:
+  every refinement check the JSON schema drops (kind, message, issue path, and the predicate
+  source for a `.refine`), and for a `.superRefine` site a behavioral probe — one value the
+  contract accepts and one it must refuse — because a superRefine predicate is a closure zod
+  cannot serialize. A change to any of these constraints shows up as snapshot drift, so the base
+  comparison still forces a ledger entry. A superRefine site without a probe, or a probe without
+  a site, fails the public contract test.
 - `../src/schema-version.ts` holds the generated version constant. The script below writes it, so
   nobody edits it by hand.
 

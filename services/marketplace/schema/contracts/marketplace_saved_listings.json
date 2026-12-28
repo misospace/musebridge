@@ -310,5 +310,56 @@
     "marketplaceMethods": [
       "listSavedListings"
     ]
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "cursor",
+        "kind": "refine",
+        "message": "cursor must be an opaque continuation token from a previous marketplace_saved_listings result",
+        "predicate": "function isSavedListingsCursor(value) { if (!SAVED_LISTINGS_CURSOR_PATTERN.test(value)) return false; const decoded = Buffer.from(value, \"base64url\").toString(\"utf8\"); if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false; return Buffer.from(decoded, \"utf8\").toString(\"base64url\") === value; }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "complete page without a cursor",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "complete page carrying a cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "next_cursor",
+                  "code": "custom",
+                  "message": "a complete page cannot carry a continuation cursor"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listings[]",
+        "kind": "refine",
+        "message": "A description with \"preview\" coverage must be at most 280 characters",
+        "issuePath": [
+          "description"
+        ],
+        "predicate": "(listing) => listing.description_coverage !== \"preview\" || listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH"
+      },
+      {
+        "path": "anyOf[0].listings[].url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

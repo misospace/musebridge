@@ -397,5 +397,85 @@
       "provider": "ticketmaster",
       "surface": "events"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "start_date must be on or before end_date",
+        "issuePath": [
+          "end_date"
+        ],
+        "predicate": "(input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date"
+      },
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000",
+        "issuePath": [
+          "page"
+        ],
+        "predicate": "(input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH"
+      },
+      {
+        "path": "query",
+        "kind": "trim"
+      },
+      {
+        "path": "city",
+        "kind": "trim"
+      },
+      {
+        "path": "country_code",
+        "kind": "trim"
+      },
+      {
+        "path": "state_code",
+        "kind": "trim"
+      },
+      {
+        "path": "classification",
+        "kind": "trim"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].events[]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "instant event",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "instant event without a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision instant requires starts_at"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].events[].url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[0].events[].local_date",
+        "kind": "refine",
+        "message": "Must be a valid calendar date",
+        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }"
+      }
+    ]
   }
 }

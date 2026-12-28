@@ -269,5 +269,38 @@
       "provider": "facebook",
       "surface": "marketplace"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Provide exactly one of id or url",
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1"
+      },
+      {
+        "path": "url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].listing",
+        "kind": "refine",
+        "message": "A description with \"preview\" coverage must be at most 280 characters",
+        "issuePath": [
+          "description"
+        ],
+        "predicate": "(listing) => listing.description_coverage !== \"preview\" || listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH"
+      },
+      {
+        "path": "anyOf[0].listing.url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

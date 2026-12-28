@@ -180,5 +180,25 @@
   },
   "requires": {
     "metaMethod": "readThread"
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "thread_id",
+        "kind": "trim"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

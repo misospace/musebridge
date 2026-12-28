@@ -151,5 +151,45 @@
       "markListingSold",
       "listOwnListings"
     ]
+  },
+  "constraints": {
+    "input": [],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "confirmed transition",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown transition naming an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "an unknown result cannot name a listing identity it did not confirm"
+                },
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "an unknown result must tell the caller to reconcile before any retry"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

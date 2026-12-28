@@ -313,5 +313,59 @@
       "provider": "ticketmaster",
       "surface": "events"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Provide exactly one of id or url",
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1"
+      },
+      {
+        "path": "url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].event",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "instant event",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "instant event without a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision instant requires starts_at"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].event.url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[0].event.local_date",
+        "kind": "refine",
+        "message": "Must be a valid calendar date",
+        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }"
+      }
+    ]
   }
 }

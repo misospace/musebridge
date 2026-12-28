@@ -230,5 +230,58 @@
       "publishListing",
       "listOwnListings"
     ]
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "listing.currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+      },
+      {
+        "path": "listing.images[]",
+        "kind": "refine",
+        "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "confirmed publish",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown publish naming an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "an unknown result cannot name a listing identity it did not confirm"
+                },
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "an unknown result must tell the caller to reconcile before any retry"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

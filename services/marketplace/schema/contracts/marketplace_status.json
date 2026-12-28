@@ -173,5 +173,9 @@
       "provider": "facebook",
       "surface": "marketplace"
     }
+  },
+  "constraints": {
+    "input": [],
+    "output": []
   }
 }

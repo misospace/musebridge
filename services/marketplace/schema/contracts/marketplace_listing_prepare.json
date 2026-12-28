@@ -257,5 +257,57 @@
       "provider": "facebook",
       "surface": "marketplace"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "title",
+        "kind": "trim"
+      },
+      {
+        "path": "currency",
+        "kind": "trim"
+      },
+      {
+        "path": "currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "(value) => isIso4217Currency(value.toUpperCase())"
+      },
+      {
+        "path": "location",
+        "kind": "trim"
+      },
+      {
+        "path": "description",
+        "kind": "trim"
+      },
+      {
+        "path": "images[]",
+        "kind": "refine",
+        "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].canonical_listing.currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+      },
+      {
+        "path": "anyOf[0].canonical_listing.images[]",
+        "kind": "refine",
+        "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

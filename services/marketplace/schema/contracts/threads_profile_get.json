@@ -177,5 +177,22 @@
   },
   "requires": {
     "threadsMethod": "getOwnProfile"
+  },
+  "constraints": {
+    "input": [],
+    "output": [
+      {
+        "path": "anyOf[0].profile.profile_picture_url",
+        "kind": "refine",
+        "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host",
+        "predicate": "function isOfficialThreadsMediaUrl(value) { if (typeof value !== \"string\" || value.length > MAX_THREADS_MEDIA_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; return isOfficialMediaHost(url.hostname.toLowerCase()); } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

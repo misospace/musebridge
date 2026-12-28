@@ -353,5 +353,30 @@
       "provider": "ebay",
       "surface": "shopping"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "min_price must be less than or equal to max_price",
+        "issuePath": [
+          "max_price"
+        ],
+        "predicate": "(input) => { return input.min_price === undefined || input.max_price === undefined || input.min_price <= input.max_price; }"
+      },
+      {
+        "path": "query",
+        "kind": "trim"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].offers[].url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

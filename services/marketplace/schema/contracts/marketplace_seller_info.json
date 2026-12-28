@@ -205,5 +205,58 @@
     "marketplaceMethods": [
       "getSellerReputation"
     ]
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Provide exactly one of id or url",
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1"
+      },
+      {
+        "path": "url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].reputation",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "rated reputation",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "rating beside a verified-empty count",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "feedback",
+                  "code": "custom",
+                  "message": "a verified-empty rating count contradicts non-empty feedback"
+                },
+                {
+                  "path": "rating",
+                  "code": "custom",
+                  "message": "a rating requires a verified positive rating_count"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

@@ -238,5 +238,41 @@
       "provider": "threads",
       "surface": "social"
     }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "since",
+        "kind": "refine",
+        "message": "Must be a valid calendar date",
+        "predicate": "(value) => { // A date-shaped string is not necessarily a calendar date: `2025-99-99` or `2025-02-30` // must be rejected rather than forwarded to the provider. Round-trip through UTC and // require every component to survive, so rollover dates fail closed. const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }"
+      },
+      {
+        "path": "since",
+        "kind": "refine",
+        "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date",
+        "predicate": "(value) => { try { (0,mentionsSinceUnixSeconds)(value); return true; } catch { return false; } }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].mentions[].permalink",
+        "kind": "refine",
+        "message": "Must be an https URL on threads.net or threads.com",
+        "predicate": "(value) => { try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return isThreadsHost(host); } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[0].mentions[].media_urls[]",
+        "kind": "refine",
+        "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host",
+        "predicate": "function isOfficialThreadsMediaUrl(value) { if (typeof value !== \"string\" || value.length > MAX_THREADS_MEDIA_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; return isOfficialMediaHost(url.hostname.toLowerCase()); } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

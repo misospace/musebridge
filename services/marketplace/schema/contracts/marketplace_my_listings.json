@@ -306,5 +306,77 @@
     "marketplaceMethods": [
       "listOwnListings"
     ]
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "cursor",
+        "kind": "refine",
+        "message": "cursor must be an opaque continuation token from a previous marketplace_my_listings result",
+        "predicate": "function isOwnListingsCursor(value) { if (!OWN_LISTINGS_CURSOR_PATTERN.test(value)) return false; const decoded = Buffer.from(value, \"base64url\").toString(\"utf8\"); if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false; return Buffer.from(decoded, \"utf8\").toString(\"base64url\") === value; }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "empty observed page",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "window larger than the observed set",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "observed_count",
+                  "code": "custom",
+                  "message": "a page cannot serve more listings than its observed set contains"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listings[]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "published listing",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "draft listing carrying a url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "url",
+                  "code": "custom",
+                  "message": "a draft listing cannot carry a public url"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listings[].currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+      },
+      {
+        "path": "anyOf[0].listings[].url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      }
+    ]
   }
 }

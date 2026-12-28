@@ -371,5 +371,154 @@
       "editListing",
       "listOwnListings"
     ]
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "title-only edit",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "photo replacement without the old set",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "expected.images",
+                  "code": "custom",
+                  "message": "a photo-set replacement must declare the old photo set it replaces"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "expected.images[]",
+        "kind": "refine",
+        "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+      },
+      {
+        "path": "changes",
+        "kind": "refine",
+        "message": "an edit must change at least one field",
+        "issuePath": [
+          "changes"
+        ],
+        "predicate": "(changes) => LISTING_EDIT_FIELDS.some((field) => changes[field] !== undefined)"
+      },
+      {
+        "path": "changes.title",
+        "kind": "trim"
+      },
+      {
+        "path": "changes.title",
+        "kind": "refine",
+        "predicate": "function isCanonicalSellerText(value) { return value === value.trim().replace(/\\s+/g, \" \"); }"
+      },
+      {
+        "path": "changes.currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+      },
+      {
+        "path": "changes.location",
+        "kind": "trim"
+      },
+      {
+        "path": "changes.location",
+        "kind": "refine",
+        "predicate": "function isCanonicalSellerText(value) { return value === value.trim().replace(/\\s+/g, \" \"); }"
+      },
+      {
+        "path": "changes.description",
+        "kind": "trim"
+      },
+      {
+        "path": "changes.description",
+        "kind": "refine",
+        "predicate": "function isCanonicalSellerText(value) { return value === value.trim().replace(/\\s+/g, \" \"); }"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "confirmed edit",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown edit naming a listing state",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing",
+                  "code": "custom",
+                  "message": "an unknown result cannot name a listing state it did not confirm"
+                },
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "an unknown result must tell the caller to reconcile before any retry"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listing",
+        "kind": "superRefine",
+        "probes": [
+          {
+            "label": "published edited listing",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "draft edited listing carrying a url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "url",
+                  "code": "custom",
+                  "message": "a draft listing cannot carry a public url"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listing.currency",
+        "kind": "refine",
+        "message": "currency must be a supported ISO 4217 currency code",
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+      },
+      {
+        "path": "anyOf[0].listing.url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+      },
+      {
+        "path": "anyOf[0].listing.images[]",
+        "kind": "refine",
+        "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+      }
+    ]
   }
 }
