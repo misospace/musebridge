@@ -684,16 +684,23 @@ export function parseMessengerEnabled(value: string | undefined): boolean {
   return value === '1';
 }
 
-export function parseMessengerProbeOnly(value: string | undefined): boolean {
+/**
+ * The 0/1 flag grammar the boolean environment gates share: unset and `0` are false,
+ * `1` is true, and anything else fails startup naming the variable. Stated once here
+ * so the gates cannot drift on what counts as an acknowledgement or a refusal.
+ */
+function parseFlagEnv(value: string | undefined, name: string): boolean {
   if (value === undefined || value === '0') return false;
   if (value === '1') return true;
-  throw new RangeError('FACEBOOK_MESSENGER_PROBE_ONLY must be "0" or "1"');
+  throw new RangeError(`${name} must be "0" or "1"`);
+}
+
+export function parseMessengerProbeOnly(value: string | undefined): boolean {
+  return parseFlagEnv(value, 'FACEBOOK_MESSENGER_PROBE_ONLY');
 }
 
 export function parseShoppingBackendKind(value: string | undefined): 'fixture' | 'ebay' {
-  if (value === undefined || value === 'fixture') return 'fixture';
-  if (value === 'ebay') return 'ebay';
-  throw new RangeError('SHOPPING_BACKEND must be either "fixture" or "ebay"');
+  return parseBackendKindEnv(value, 'SHOPPING_BACKEND', 'ebay');
 }
 
 // Resolve the optional eBay buyer destination (#287) from seams or environment; a blank seam
@@ -721,21 +728,15 @@ export function resolveEbayDestination(
 }
 
 export function parseEventsBackendKind(value: string | undefined): 'fixture' | 'ticketmaster' {
-  if (value === undefined || value === 'fixture') return 'fixture';
-  if (value === 'ticketmaster') return 'ticketmaster';
-  throw new RangeError('EVENTS_BACKEND must be either "fixture" or "ticketmaster"');
+  return parseBackendKindEnv(value, 'EVENTS_BACKEND', 'ticketmaster');
 }
 
 export function parseThreadsBackendKind(value: string | undefined): 'fixture' | 'threads' {
-  if (value === undefined || value === 'fixture') return 'fixture';
-  if (value === 'threads') return 'threads';
-  throw new RangeError('THREADS_BACKEND must be either "fixture" or "threads"');
+  return parseBackendKindEnv(value, 'THREADS_BACKEND', 'threads');
 }
 
 export function parseThreadsLiveValidated(value: string | undefined): boolean {
-  if (value === undefined || value === '0') return false;
-  if (value === '1') return true;
-  throw new RangeError('THREADS_LIVE_VALIDATED must be "0" or "1"');
+  return parseFlagEnv(value, 'THREADS_LIVE_VALIDATED');
 }
 
 /**
@@ -757,9 +758,7 @@ export function parseMessengerTransport(value: string | undefined): 'browser' | 
  * account risk, per docs/mautrix-meta-transport-evaluation.md §6.
  */
 export function parseMautrixMetaRiskAck(value: string | undefined): boolean {
-  if (value === undefined || value === '0') return false;
-  if (value === '1') return true;
-  throw new RangeError('MAUTRIX_META_RISK_ACK must be "0" or "1"');
+  return parseFlagEnv(value, 'MAUTRIX_META_RISK_ACK');
 }
 
 /**
@@ -797,10 +796,20 @@ function requiredEnv(name: 'EBAY_CLIENT_ID' | 'EBAY_CLIENT_SECRET' | 'TICKETMAST
   return value;
 }
 
-export function parseBackendKind(value: string | undefined): 'fixture' | 'facebook' {
+/**
+ * The fixture-or-kind backend selection grammar: unset or `fixture` selects the fixture
+ * backend, the named kind selects it, and anything else fails startup naming the variable
+ * and both accepted values. Stated once here so the four selections cannot drift on what
+ * the default or the accepted values are.
+ */
+function parseBackendKindEnv<const Kind extends string>(value: string | undefined, name: string, kind: Kind): 'fixture' | Kind {
   if (value === undefined || value === 'fixture') return 'fixture';
-  if (value === 'facebook') return 'facebook';
-  throw new RangeError('MARKETPLACE_BACKEND must be either "fixture" or "facebook"');
+  if (value === kind) return kind;
+  throw new RangeError(`${name} must be either "fixture" or "${kind}"`);
+}
+
+export function parseBackendKind(value: string | undefined): 'fixture' | 'facebook' {
+  return parseBackendKindEnv(value, 'MARKETPLACE_BACKEND', 'facebook');
 }
 
 export function parseBackendTimeout(value: string | undefined): number {
