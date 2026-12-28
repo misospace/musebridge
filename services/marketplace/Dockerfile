@@ -45,7 +45,7 @@ COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_m
 RUN rm -f node_modules/marketplace-mcp
 # Pin the Debian repositories to one snapshot import, so package versions move only when
 # DEBIAN_SNAPSHOT moves rather than whenever the archive does.
-ARG DEBIAN_SNAPSHOT=20261222
+ARG DEBIAN_SNAPSHOT=20261228
 RUN printf '%s\n' \
       "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
       "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm-updates main" \
