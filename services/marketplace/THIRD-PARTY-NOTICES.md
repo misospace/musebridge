@@ -36,10 +36,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 
 ## npm packages
 
-### npm:@hono/node-server@2.1.13
+### npm:@hono/node-server@2.2.0
 
 - Package: `@hono/node-server`
-- Version: `2.1.13`
+- Version: `2.2.0`
 - License: `MIT`
 - Installed at: `node_modules/@hono/node-server`
 
@@ -57,10 +57,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 - License: `MIT`
 - Installed at: `node_modules/accepts`
 
-### npm:ajv@8.20.0
+### npm:ajv@8.21.0
 
 - Package: `ajv`
-- Version: `8.20.0`
+- Version: `8.21.0`
 - License: `MIT`
 - Installed at: `node_modules/ajv`
 
@@ -225,10 +225,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 - License: `MIT`
 - Installed at: `node_modules/eventsource`
 
-### npm:eventsource-parser@3.1.1
+### npm:eventsource-parser@3.1.2
 
 - Package: `eventsource-parser`
-- Version: `3.1.1`
+- Version: `3.1.2`
 - License: `MIT`
 - Installed at: `node_modules/eventsource-parser`
 
@@ -246,10 +246,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 - License: `MIT`
 - Installed at: `node_modules/express-rate-limit`
 
-### npm:fast-deep-equal@3.1.3
+### npm:fast-deep-equal@3.1.5
 
 - Package: `fast-deep-equal`
-- Version: `3.1.3`
+- Version: `3.1.5`
 - License: `MIT`
 - Installed at: `node_modules/fast-deep-equal`
 
@@ -323,10 +323,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 - License: `MIT`
 - Installed at: `node_modules/hasown`
 
-### npm:hono@4.13.27
+### npm:hono@4.13.28
 
 - Package: `hono`
-- Version: `4.13.27`
+- Version: `4.13.28`
 - License: `MIT`
 - Installed at: `node_modules/hono`
 
@@ -351,10 +351,10 @@ The base image installs the Node.js runtime and the npm CLI from the official No
 - License: `ISC`
 - Installed at: `node_modules/inherits`
 
-### npm:ip-address@10.7.7
+### npm:ip-address@10.7.8
 
 - Package: `ip-address`
-- Version: `10.7.7`
+- Version: `10.7.8`
 - License: `MIT`
 - Installed at: `node_modules/ip-address`
 
