@@ -1,0 +1,6 @@
+{
+  "change": "release-1.6.0",
+  "kind": "additive",
+  "version": "1.6.0",
+  "summary": "The `messenger_thread_read` output gains the `coverage` field. A `coverage.window` of `tail` is issued only when the read proved the newest end of the thread from the message rows own explicit timestamps and proved that the rendered rows are the whole message set the page declared. The page must declare one set size (`aria-setsize` on the rows or the message log, `aria-rowcount` on a grid, table or treegrid), every rendered row must attest that it belongs to that set, and the declared positions, when present, must be distinct and reach the end of the set. A virtualized log can render a window of the thread that omits the newest messages, so a rendered subset fails closed with a typed `UPSTREAM_ERROR` instead of being reported as the tail."
+}

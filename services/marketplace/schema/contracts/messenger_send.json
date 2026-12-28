@@ -1,0 +1,145 @@
+{
+  "name": "messenger_send",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "idempotency_token": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+        "type": "string"
+      },
+      "message": {
+        "maxLength": 2000,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+        "type": "string"
+      },
+      "thread_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "thread_id",
+      "message",
+      "idempotency_token"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "sent",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "thread_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "thread_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "send",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "messenger"
+    }
+  },
+  "requires": {
+    "method": "sendThread"
+  }
+}

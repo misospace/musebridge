@@ -1,0 +1,6 @@
+{
+  "change": "release-1.24.0",
+  "kind": "additive",
+  "version": "1.24.0",
+  "summary": "The `marketplace_listing_mark_sold` tool and its mark-sold outcome receipt contract are added (#344). A provider-confirmed status transition returns `marked_sold` with the canonical listing id, a submit interrupted after it went out returns `unknown` with `reconciliation: 'reconcile_before_retry'` instead of a guessed outcome, and a failure strictly before submit keeps its typed provider error."
+}

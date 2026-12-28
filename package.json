@@ -15,6 +15,10 @@
     "test": "npm run test --workspace=services/marketplace --",
     "test:coverage": "npm run test:coverage --workspace=services/marketplace --",
     "lint": "npm run lint --workspace=services/marketplace",
+    "schema:check": "npm run schema:check --workspace=services/marketplace --",
+    "schema:assign": "npm run schema:assign --workspace=services/marketplace --",
+    "schema:contract": "npm run schema:contract --workspace=services/marketplace --",
+    "schema:history": "npm run schema:history --workspace=services/marketplace --",
     "start": "npm run start --workspace=services/marketplace"
   }
 }

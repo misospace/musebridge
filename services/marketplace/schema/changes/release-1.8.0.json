@@ -1,0 +1,6 @@
+{
+  "change": "release-1.8.0",
+  "kind": "additive",
+  "version": "1.8.0",
+  "summary": "The `messenger_threads_list` output gains the optional `truncated` completeness indicator. `truncated: true` marks a bounded recent listing, such as verified ids left behind by the collector cap or the caller limit on the GraphQL path, rows beyond the caller limit or the extractor collection cap, or candidate anchors the DOM scan never reached on the DOM-fallback path. `truncated: false` marks an exhausted listing. The field is absent when a legacy host-injected conversation backend returns a bare thread array, which means unknown coverage and never a claim of completeness."
+}

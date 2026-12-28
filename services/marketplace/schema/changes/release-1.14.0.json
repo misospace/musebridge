@@ -1,0 +1,6 @@
+{
+  "change": "release-1.14.0",
+  "kind": "additive",
+  "version": "1.14.0",
+  "summary": "The `marketplace_search` output gains the optional `coverage` field. It describes one bounded observed window with `scope`, `observed_cards`, `truncated`, and `completeness` as `unknown` or `provider_confirmed`."
+}

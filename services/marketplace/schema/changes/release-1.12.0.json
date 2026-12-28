@@ -1,0 +1,6 @@
+{
+  "change": "release-1.12.0",
+  "kind": "additive",
+  "version": "1.12.0",
+  "summary": "The `marketplace_saved_listings` tool and its bounded-page output contract are added, and the `listing` contract gains the optional `condition` field (#276). The field is absent when no condition was structurally observed and is never `new`, it is `unknown` when a condition row was observed but its value could not be recognized, and it carries a normalized value only from a structurally attributable condition-row label. That field is the one place where the `listing` and `productOffer` vocabularies no longer match: `productOffer.condition` keeps the four values `new`, `used`, `refurbished`, and `unknown`, while `listing.condition` adds `used_like_new`, `used_good`, and `used_fair`, so the later comparison layer folds those three values into `used` instead of unioning the field without remapping. `listing` and `productOffer` stay siblings and not replacements, so `productOffer` preserves the `listing` field names where they overlap while `listing` stays exactly as deployed for the Facebook tools."
+}

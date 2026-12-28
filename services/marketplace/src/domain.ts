@@ -2,10 +2,10 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { SERVICE_VERSION } from './version.js';
 import { PROVIDER_SESSION_ASSESSMENTS } from './browser.js';
+import { SCHEMA_VERSION } from './schema-version.js';
 import { THREADS_MENTIONS_MIN_SINCE_UNIX, mentionsSinceUnixSeconds } from './threads.js';
 
-export const SCHEMA_VERSION = '1.27.0';
-export { SERVICE_VERSION };
+export { SCHEMA_VERSION, SERVICE_VERSION };
 export const MAX_QUERY_LENGTH = 256;
 export const MAX_LOCATION_LENGTH = 256;
 export const MAX_LISTING_ID_LENGTH = 128;

@@ -1,0 +1,6 @@
+{
+  "change": "release-1.18.0",
+  "kind": "additive",
+  "version": "1.18.0",
+  "summary": "The `productOffer` contract gains the optional `shipping_evidence` object, which classifies each eBay shipping figure destination grounding (#287). `destination` is `none` when no buyer destination is configured, `requested_unverified` when a destination context was requested but the response does not prove the figure was recomputed for it, and `provider_confirmed` only when the selected option `shippingCostType` is `CALCULATED`, the reported figure is a usable estimate, and that option own `shipToLocationUsedForEstimate` echo matches the configured destination (country and, when configured, the normalized postal code). `CALCULATED` alone is not confirmation. `service` is `none`, `single`, or `ambiguous` by the count of shipping options the response carried, so a reported figure is never silently claimed to be the cheapest or guaranteed option. The field is absent when a backend predates it, and it never carries the configured or the echoed country or postal code."
+}

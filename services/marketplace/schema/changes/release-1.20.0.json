@@ -1,0 +1,6 @@
+{
+  "change": "release-1.20.0",
+  "kind": "additive",
+  "version": "1.20.0",
+  "summary": "The `listing` contract gains the `description_coverage` field, and the fetched-listing `description` bound is raised (#284). A fetched listing carries the observed detail description up to 2000 characters with meaningful newlines preserved and states whether the description is complete, clipped, or unobserved, while every `marketplace_search` result stays bounded to a 280-character preview regardless of the coverage label the backend declares or omits."
+}

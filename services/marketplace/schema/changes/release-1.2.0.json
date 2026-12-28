@@ -1,0 +1,6 @@
+{
+  "change": "release-1.2.0",
+  "kind": "additive",
+  "version": "1.2.0",
+  "summary": "The `marketplace_status` output gains the `capabilities` field. It is a non-empty array of `{ surface, provider, backend }` capability surface entries for the `marketplace`, `shopping`, `messenger`, `events`, and `social` surfaces, where `backend` is the configured backend name or `null` when the surface is not configured."
+}

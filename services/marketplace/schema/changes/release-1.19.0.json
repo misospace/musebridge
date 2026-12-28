@@ -1,0 +1,6 @@
+{
+  "change": "release-1.19.0",
+  "kind": "additive",
+  "version": "1.19.0",
+  "summary": "The `marketplace_search` tool gains the optional `filters` input and its additive `filters` report (#280). The filtering is evidence-backed and window-local: the requested dimensions (`conditions`, `max_age_days`, `delivery`, `sort`) are enforced over the returned window only, never over the whole-market search and never over the provider own ranking, and the report names the dimensions the configured backend observes with `scope: 'observed_window'`. Dispatch validates the backend returned window against the search success schema before any local filtering, so a filter can never hide a malformed row or an over-bound page."
+}

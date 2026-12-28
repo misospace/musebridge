@@ -1,0 +1,6 @@
+{
+  "change": "release-1.5.0",
+  "kind": "additive",
+  "version": "1.5.0",
+  "summary": "The `messenger_prepare` output contract is added. The tool prepares a message draft without sending it: it mints the idempotency token, builds and validates the complete future `messenger_send` payload from it, and only then digests that validated payload, so the published `subject_digest` is exactly what `messenger_send` authorization is checked against."
+}

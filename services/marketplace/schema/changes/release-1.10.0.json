@@ -1,0 +1,6 @@
+{
+  "change": "release-1.10.0",
+  "kind": "additive",
+  "version": "1.10.0",
+  "summary": "The `threads_mentions_list` tool and its output contract are added."
+}

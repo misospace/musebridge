@@ -1,0 +1,7 @@
+{
+  "change": "release-1.26.0",
+  "kind": "breaking",
+  "version": "1.26.0",
+  "summary": "The consumer `listing` contract pins `currency` to the upper-case 3-letter currency-code shape (#315). The prepared-listing and own-listings contracts already carried that shape and add an ISO 4217 registry refine on top, and a backend that serves any other shape fails closed instead of being served. Every writer either produces exactly that shape or fails closed, so a served `currency` always carries the shape the contract pins. No tool name or field was added or removed. This change shipped as 1.26.0 under the pre-ledger minor-numbering rule. From this ledger onward a breaking change advances the major version.",
+  "migration": "Migration note for hosts with injected backends: update the backend to serve exactly three upper-case letters as `currency`. The accepted values narrowed from one to three characters in any case to that shape, so a backend serving a shorter or lower-case code now fails the call closed as `INTERNAL_ERROR`."
+}

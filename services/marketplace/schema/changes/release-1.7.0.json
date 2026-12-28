@@ -1,0 +1,6 @@
+{
+  "change": "release-1.7.0",
+  "kind": "additive",
+  "version": "1.7.0",
+  "summary": "The optional per-surface `marketplace_session` and `messenger_session` status fields are added to `marketplace_status`. Each reports `session_unknown`, `session_usable`, `session_needs_reauth`, or `disabled`, where `disabled` means no Facebook browser scope drives that surface at all and is distinct from an unassessed `session_unknown`. A surface cached `session_usable` is downgraded to `session_needs_reauth` the moment an auth-class failure (`LOGIN_REQUIRED`, `CAPTCHA_REQUIRED`, `SESSION_INVALID`) is observed on a result, inbox, or thread page, so status never claims `session_usable` from a probe the page has already disproved. The legacy `facebook_session` field is kept unchanged as the deprecated alias of the marketplace-scope assessment, and when `marketplace_session` reports `disabled` it keeps the legacy browser-derived value."
+}

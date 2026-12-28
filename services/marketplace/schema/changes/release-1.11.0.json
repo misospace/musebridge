@@ -1,0 +1,6 @@
+{
+  "change": "release-1.11.0",
+  "kind": "additive",
+  "version": "1.11.0",
+  "summary": "The `messenger_meta` capability surface is added to `marketplace_status` together with the optional `messenger_transport` status field. `messenger_transport` names the selected Messenger conversation transport (`browser` by default, `mautrix-meta` only behind the explicit opt-in gate), and the `messenger_meta` capability row reports `backend: null` whenever the experimental transport is not wired, so the disabled-by-default state is observable. The `messenger_meta_threads_list`, `messenger_meta_thread_read`, and `messenger_meta_thread_backfill` tools are added."
+}

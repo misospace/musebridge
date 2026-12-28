@@ -1,0 +1,236 @@
+{
+  "name": "messenger_prepare",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "message": {
+        "maxLength": 2000,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+        "type": "string"
+      },
+      "thread_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "thread_id",
+      "message"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "counterparty_marker": {
+            "additionalProperties": false,
+            "properties": {
+              "disclosure": {
+                "maxLength": 320,
+                "minLength": 1,
+                "type": "string"
+              },
+              "included": {
+                "const": true,
+                "type": "boolean"
+              },
+              "occurrences": {
+                "const": 1,
+                "type": "number"
+              },
+              "token": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "included",
+              "token",
+              "occurrences",
+              "disclosure"
+            ],
+            "type": "object"
+          },
+          "draft_message": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+            "type": "string"
+          },
+          "idempotency_token": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "participant": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rendered_message": {
+            "maxLength": 2131,
+            "minLength": 1,
+            "type": "string"
+          },
+          "send_input": {
+            "additionalProperties": false,
+            "properties": {
+              "idempotency_token": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+                "type": "string"
+              },
+              "thread_id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "thread_id",
+              "message",
+              "idempotency_token"
+            ],
+            "type": "object"
+          },
+          "sent": {
+            "const": false,
+            "type": "boolean"
+          },
+          "status": {
+            "const": "draft",
+            "type": "string"
+          },
+          "subject_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "thread_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "thread_id",
+          "status",
+          "sent",
+          "participant",
+          "draft_message",
+          "rendered_message",
+          "counterparty_marker",
+          "idempotency_token",
+          "send_input",
+          "subject_digest"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "prepare",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "messenger"
+    }
+  },
+  "requires": {
+    "method": "prepareDraft"
+  }
+}

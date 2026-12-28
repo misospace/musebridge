@@ -1,0 +1,6 @@
+{
+  "change": "release-1.27.0",
+  "kind": "additive",
+  "version": "1.27.0",
+  "summary": "The `marketplace_listing_edit` tool and its edit-outcome receipt contract are added (#343). The grant-bound payload carries the listing id, the explicit `edit` operation marker, the expected current state (`status` and `updated_at` from `marketplace_my_listings`, plus the old photo set the caller declares, which that read does not carry), and the changed fields only. Omitted fields keep their values, a new photo set replaces the old set whole with both the old and the new set in the payload, and text and currency arrive in the canonical form prepare produces, so no field is resolved after authorization. A provider-confirmed edit returns `edited` with the updated record, a submit interrupted after it went out returns `unknown` with `reconciliation: 'reconcile_before_retry'`, and a failure strictly before submit, including a stale-expectation refusal that applies nothing, keeps its typed provider error."
+}

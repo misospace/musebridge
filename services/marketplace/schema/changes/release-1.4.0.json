@@ -1,0 +1,6 @@
+{
+  "change": "release-1.4.0",
+  "kind": "additive",
+  "version": "1.4.0",
+  "summary": "The `social` capability surface is added to the `marketplace_status` capability rows, and the optional `threads_backend` status field is added to name the configured Threads backend surface."
+}

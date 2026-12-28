@@ -1,0 +1,6 @@
+{
+  "change": "release-1.22.0",
+  "kind": "additive",
+  "version": "1.22.0",
+  "summary": "The event availability records gain the optional `local_date` calendar date and the optional `time_precision` timing field (#282). The `local_date` is a validated `YYYY-MM-DD` calendar date and the `time_precision` is `instant`, `date`, or `unknown`."
+}

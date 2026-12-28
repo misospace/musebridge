@@ -1,0 +1,261 @@
+{
+  "name": "marketplace_listing_prepare",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "condition": {
+        "enum": [
+          "new",
+          "used_like_new",
+          "used_good",
+          "used_fair",
+          "used",
+          "refurbished",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Za-z]{3}$",
+        "type": "string"
+      },
+      "description": {
+        "maxLength": 280,
+        "type": "string"
+      },
+      "images": {
+        "items": {
+          "format": "uri",
+          "maxLength": 2048,
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+          "type": "string"
+        },
+        "maxItems": 6,
+        "type": "array"
+      },
+      "location": {
+        "maxLength": 256,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "price": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": {
+        "maxLength": 256,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      }
+    },
+    "required": [
+      "title",
+      "price",
+      "currency",
+      "location"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "canonical_listing": {
+            "additionalProperties": false,
+            "properties": {
+              "condition": {
+                "enum": [
+                  "new",
+                  "used_like_new",
+                  "used_good",
+                  "used_fair",
+                  "used",
+                  "refurbished",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "currency": {
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 280,
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              },
+              "location": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "price": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "const": "draft",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "title",
+              "price",
+              "currency",
+              "location",
+              "description",
+              "images"
+            ],
+            "type": "object"
+          },
+          "idempotency_token": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "published": {
+            "const": false,
+            "type": "boolean"
+          },
+          "scheduled": {
+            "const": false,
+            "type": "boolean"
+          },
+          "status": {
+            "const": "draft",
+            "type": "string"
+          },
+          "subject_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "status",
+          "published",
+          "scheduled",
+          "canonical_listing",
+          "idempotency_token",
+          "subject_digest"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "prepare",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "marketplace"
+    }
+  }
+}

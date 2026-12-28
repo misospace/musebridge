@@ -1,0 +1,6 @@
+{
+  "change": "release-1.15.0",
+  "kind": "additive",
+  "version": "1.15.0",
+  "summary": "The `marketplace_seller_info` tool and its reputation output contract are added."
+}
