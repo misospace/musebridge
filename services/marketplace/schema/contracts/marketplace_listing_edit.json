@@ -459,6 +459,30 @@
             }
           },
           {
+            "label": "edited without a listing record",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing",
+                  "code": "custom",
+                  "message": "an edited result must carry the updated listing record"
+                }
+              ]
+            }
+          },
+          {
+            "label": "confirmed edit with a reconcile directive",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "a confirmed edit has nothing to reconcile before retry"
+                }
+              ]
+            }
+          },
+          {
             "label": "unknown edit naming a listing state",
             "outcome": {
               "issues": [
@@ -466,7 +490,14 @@
                   "path": "listing",
                   "code": "custom",
                   "message": "an unknown result cannot name a listing state it did not confirm"
-                },
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown edit without a reconcile directive",
+            "outcome": {
+              "issues": [
                 {
                   "path": "reconciliation",
                   "code": "custom",

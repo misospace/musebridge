@@ -220,12 +220,28 @@ function runProbe(schema: z.ZodType, value: unknown): ProbeResult {
 }
 
 // A superRefine predicate is a closure zod cannot serialize, so the inventory records its
-// existence and location structurally and pins its behavior with probes instead: one value the
-// contract accepts and one it must refuse, so a removed, widened, or narrowed rule flips the
-// recorded outcome. The bijection test refuses a superRefine site without a probe and a probe
-// without a site, so the coverage stays complete as schemas grow.
+// existence and location structurally and pins its behavior with probes instead. Every rule in
+// the closure gets its own refusal probe, so a change to any single rule flips that probe's
+// recorded outcome, and the accept probe anchors the accepted side. The bijection test refuses a
+// superRefine site without a probe and a probe without a site, so the coverage stays complete as
+// schemas grow.
 const PROBE_TOKEN = 'a'.repeat(16);
 const PROBE_DIGEST = 'a'.repeat(64);
+
+const PROBE_LISTING = {
+  id: 'listing-1',
+  url: 'https://example.com/marketplace/listing/listing-1',
+  title: 'Bike',
+  price: null,
+  currency: 'USD',
+  location: 'Berlin',
+  posted_at: null,
+  updated_at: null,
+  description: '',
+  images: [],
+  seller: null,
+  state: 'active'
+};
 
 const PROBE_OWN_LISTING = {
   id: 'listing-1',
@@ -267,17 +283,39 @@ const PROBE_EVENT = {
   time_precision: 'instant'
 };
 
+const EVENT_PROBES: ReadonlyArray<Probe> = [
+  { label: 'instant event with a start time', value: PROBE_EVENT },
+  { label: 'instant event without a start time', value: { ...PROBE_EVENT, time_precision: 'instant', starts_at: null } },
+  { label: 'date event with a start time', value: { ...PROBE_EVENT, time_precision: 'date', local_date: '2026-06-01' } },
+  { label: 'unknown event with a start time', value: { ...PROBE_EVENT, time_precision: 'unknown', local_date: '2026-06-01' } }
+];
+
+function targetWriteProbes(confirmedStatus: string): ReadonlyArray<Probe> {
+  return [
+    { label: 'confirmed transition', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } },
+    { label: 'confirmed without an identity', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: null, idempotency_token: PROBE_TOKEN } },
+    { label: 'confirmed with a reconcile directive', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: 'listing-1', idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown without a reconcile directive', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, idempotency_token: PROBE_TOKEN } }
+  ];
+}
+
 const superRefineProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
   'marketplace_saved_listings:output:anyOf[0]': [
     { label: 'complete page without a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: null, coverage: 'complete' } },
+    { label: 'combined window over the bound', value: { ok: true, backend: 'fixture', listings: [PROBE_LISTING], unavailable_ids: Array.from({ length: 20 }, (_unused, index) => `unavailable-${index}`), next_cursor: null, coverage: 'bounded' } },
+    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'not-a-cursor', coverage: 'bounded' } },
     { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'MA', coverage: 'complete' } }
   ],
   'marketplace_seller_info:output:anyOf[0].reputation': [
     { label: 'rated reputation', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 10, feedback: [] } },
-    { label: 'rating beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 0, feedback: [{ label: 'fast', count: 1 }] } }
+    { label: 'rating beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 0, feedback: [] } },
+    { label: 'feedback beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: null, rating_count: 0, feedback: [{ label: 'fast', count: 1 }] } }
   ],
   'marketplace_my_listings:output:anyOf[0]': [
     { label: 'empty observed page', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } },
+    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'not-a-cursor', coverage: 'bounded', digest: PROBE_DIGEST } },
+    { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'MA', coverage: 'complete', digest: PROBE_DIGEST } },
     { label: 'window larger than the observed set', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [PROBE_OWN_LISTING], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } }
   ],
   'marketplace_my_listings:output:anyOf[0].listings[]': [
@@ -286,7 +324,10 @@ const superRefineProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
   ],
   'marketplace_listing_publish:output:anyOf[0]': [
     { label: 'confirmed publish', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN } },
-    { label: 'unknown publish naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN } }
+    { label: 'published without an identity', value: { ok: true, backend: 'fixture', status: 'published', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } },
+    { label: 'confirmed publish with a reconcile directive', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown publish naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown publish without a reconcile directive', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } }
   ],
   'marketplace_listing_edit:input:': [
     { label: 'title-only edit', value: { listing_id: 'listing-1', operation: 'edit', expected: { status: 'active', updated_at: null }, changes: { title: 'Bike' } } },
@@ -294,28 +335,19 @@ const superRefineProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
   ],
   'marketplace_listing_edit:output:anyOf[0]': [
     { label: 'confirmed edit', value: { ok: true, backend: 'fixture', status: 'edited', listing: PROBE_EDITED_LISTING } },
-    { label: 'unknown edit naming a listing state', value: { ok: true, backend: 'fixture', status: 'unknown', listing: PROBE_EDITED_LISTING } }
+    { label: 'edited without a listing record', value: { ok: true, backend: 'fixture', status: 'edited', listing: null } },
+    { label: 'confirmed edit with a reconcile directive', value: { ok: true, backend: 'fixture', status: 'edited', listing: PROBE_EDITED_LISTING, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown edit naming a listing state', value: { ok: true, backend: 'fixture', status: 'unknown', listing: PROBE_EDITED_LISTING, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown edit without a reconcile directive', value: { ok: true, backend: 'fixture', status: 'unknown', listing: null } }
   ],
   'marketplace_listing_edit:output:anyOf[0].listing': [
     { label: 'published edited listing', value: PROBE_EDITED_LISTING },
     { label: 'draft edited listing carrying a url', value: { ...PROBE_EDITED_LISTING, status: 'draft' } }
   ],
-  'marketplace_listing_mark_sold:output:anyOf[0]': [
-    { label: 'confirmed transition', value: { ok: true, backend: 'fixture', status: 'marked_sold', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } },
-    { label: 'unknown transition naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } }
-  ],
-  'marketplace_listing_remove:output:anyOf[0]': [
-    { label: 'confirmed removal', value: { ok: true, backend: 'fixture', status: 'removed', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } },
-    { label: 'unknown removal naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } }
-  ],
-  'events_fetch:output:anyOf[0].event': [
-    { label: 'instant event', value: PROBE_EVENT },
-    { label: 'instant event without a start time', value: { ...PROBE_EVENT, time_precision: 'instant', starts_at: null } }
-  ],
-  'events_search:output:anyOf[0].events[]': [
-    { label: 'instant event', value: PROBE_EVENT },
-    { label: 'instant event without a start time', value: { ...PROBE_EVENT, time_precision: 'instant', starts_at: null } }
-  ]
+  'marketplace_listing_mark_sold:output:anyOf[0]': targetWriteProbes('marked_sold'),
+  'marketplace_listing_remove:output:anyOf[0]': targetWriteProbes('removed'),
+  'events_fetch:output:anyOf[0].event': EVENT_PROBES,
+  'events_search:output:anyOf[0].events[]': EVENT_PROBES
 };
 
 function buildSideConstraints(schema: z.ZodType, toolName: string, side: 'input' | 'output'): ConstraintEntry[] {

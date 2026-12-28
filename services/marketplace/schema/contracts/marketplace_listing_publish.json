@@ -258,6 +258,30 @@
             }
           },
           {
+            "label": "published without an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "a published result must carry a canonical provider listing id"
+                }
+              ]
+            }
+          },
+          {
+            "label": "confirmed publish with a reconcile directive",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "a confirmed publish has nothing to reconcile before retry"
+                }
+              ]
+            }
+          },
+          {
             "label": "unknown publish naming an identity",
             "outcome": {
               "issues": [
@@ -265,7 +289,14 @@
                   "path": "listing_id",
                   "code": "custom",
                   "message": "an unknown result cannot name a listing identity it did not confirm"
-                },
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown publish without a reconcile directive",
+            "outcome": {
+              "issues": [
                 {
                   "path": "reconciliation",
                   "code": "custom",

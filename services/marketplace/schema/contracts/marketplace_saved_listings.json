@@ -332,6 +332,30 @@
             }
           },
           {
+            "label": "combined window over the bound",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listings",
+                  "code": "custom",
+                  "message": "a page may examine at most 20 saved entries across listings and unavailable_ids combined"
+                }
+              ]
+            }
+          },
+          {
+            "label": "non-canonical cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "next_cursor",
+                  "code": "custom",
+                  "message": "next_cursor must be a canonical opaque continuation token"
+                }
+              ]
+            }
+          },
+          {
             "label": "complete page carrying a cursor",
             "outcome": {
               "issues": [

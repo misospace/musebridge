@@ -166,14 +166,45 @@
             }
           },
           {
-            "label": "unknown transition naming an identity",
+            "label": "confirmed without an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "a marked_sold result must carry a canonical provider listing id"
+                }
+              ]
+            }
+          },
+          {
+            "label": "confirmed with a reconcile directive",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "a confirmed mark-sold has nothing to reconcile before retry"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown naming an identity",
             "outcome": {
               "issues": [
                 {
                   "path": "listing_id",
                   "code": "custom",
                   "message": "an unknown result cannot name a listing identity it did not confirm"
-                },
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown without a reconcile directive",
+            "outcome": {
+              "issues": [
                 {
                   "path": "reconciliation",
                   "code": "custom",

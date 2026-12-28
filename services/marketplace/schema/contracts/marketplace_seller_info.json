@@ -237,14 +237,21 @@
             "outcome": {
               "issues": [
                 {
-                  "path": "feedback",
-                  "code": "custom",
-                  "message": "a verified-empty rating count contradicts non-empty feedback"
-                },
-                {
                   "path": "rating",
                   "code": "custom",
                   "message": "a rating requires a verified positive rating_count"
+                }
+              ]
+            }
+          },
+          {
+            "label": "feedback beside a verified-empty count",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "feedback",
+                  "code": "custom",
+                  "message": "a verified-empty rating count contradicts non-empty feedback"
                 }
               ]
             }

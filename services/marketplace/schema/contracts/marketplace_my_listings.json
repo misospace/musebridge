@@ -328,6 +328,30 @@
             }
           },
           {
+            "label": "non-canonical cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "next_cursor",
+                  "code": "custom",
+                  "message": "next_cursor must be a canonical opaque continuation token"
+                }
+              ]
+            }
+          },
+          {
+            "label": "complete page carrying a cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "next_cursor",
+                  "code": "custom",
+                  "message": "a complete page cannot carry a continuation cursor"
+                }
+              ]
+            }
+          },
+          {
             "label": "window larger than the observed set",
             "outcome": {
               "issues": [

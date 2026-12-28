@@ -445,7 +445,7 @@
         "kind": "superRefine",
         "probes": [
           {
-            "label": "instant event",
+            "label": "instant event with a start time",
             "outcome": {
               "ok": true
             }
@@ -458,6 +458,30 @@
                   "path": "time_precision",
                   "code": "custom",
                   "message": "time_precision instant requires starts_at"
+                }
+              ]
+            }
+          },
+          {
+            "label": "date event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision date requires starts_at null and local_date present"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision unknown requires starts_at null and no confirmed local_date"
                 }
               ]
             }
