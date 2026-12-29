@@ -407,7 +407,69 @@
         "issuePath": [
           "end_date"
         ],
-        "predicate": "(input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date"
+        "predicate": "(input) => input.start_date === undefined || input.end_date === undefined || input.start_date <= input.end_date",
+        "probes": [
+          {
+            "label": "ordered date range",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "equal date range",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page at the largest depth below the bound",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page one below the bound at unit limit",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page at the bound",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "page",
+                  "code": "custom",
+                  "message": "Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000"
+                }
+              ]
+            }
+          },
+          {
+            "label": "page at the bound at unit limit",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "page",
+                  "code": "custom",
+                  "message": "Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000"
+                }
+              ]
+            }
+          },
+          {
+            "label": "reversed date range",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "end_date",
+                  "code": "custom",
+                  "message": "start_date must be on or before end_date"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "",
@@ -416,7 +478,69 @@
         "issuePath": [
           "page"
         ],
-        "predicate": "(input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH"
+        "predicate": "(input) => input.page === undefined || input.page * input.limit < MAX_EVENTS_SEARCH_DEPTH",
+        "probes": [
+          {
+            "label": "ordered date range",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "equal date range",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page at the largest depth below the bound",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page one below the bound at unit limit",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "page at the bound",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "page",
+                  "code": "custom",
+                  "message": "Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000"
+                }
+              ]
+            }
+          },
+          {
+            "label": "page at the bound at unit limit",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "page",
+                  "code": "custom",
+                  "message": "Requested page is beyond the provider deep-paging limit: page x limit must stay below 1000"
+                }
+              ]
+            }
+          },
+          {
+            "label": "reversed date range",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "end_date",
+                  "code": "custom",
+                  "message": "start_date must be on or before end_date"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "query",
@@ -451,6 +575,24 @@
             }
           },
           {
+            "label": "date event with a local date and no start time",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown event with neither start time nor local date",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "event without a time precision",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
             "label": "instant event without a start time",
             "outcome": {
               "issues": [
@@ -475,7 +617,31 @@
             }
           },
           {
+            "label": "date event without a local date",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision date requires starts_at null and local_date present"
+                }
+              ]
+            }
+          },
+          {
             "label": "unknown event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision unknown requires starts_at null and no confirmed local_date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown event with a local date",
             "outcome": {
               "issues": [
                 {
@@ -492,13 +658,98 @@
         "path": "anyOf[0].events[].url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "anyOf[0].events[].local_date",
         "kind": "refine",
         "message": "Must be a valid calendar date",
-        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }"
+        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }",
+        "probes": [
+          {
+            "label": "leap day in a leap year",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "leap day in a common year",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "impossible month and day",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          }
+        ]
       }
     ]
   }

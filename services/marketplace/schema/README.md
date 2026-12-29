@@ -19,11 +19,14 @@ value and the branch checks run again on the new head.
   instead of one shared file. Each snapshot carries the tool's JSON schema shape plus a
   `constraints` inventory of the runtime contract constraints `z.toJSONSchema` cannot represent:
   every refinement check the JSON schema drops (kind, message, issue path, and the predicate
-  source for a `.refine`), and for a `.superRefine` site a behavioral probe — one value the
-  contract accepts and one it must refuse — because a superRefine predicate is a closure zod
-  cannot serialize. A change to any of these constraints shows up as snapshot drift, so the base
-  comparison still forces a ledger entry. A superRefine site without a probe, or a probe without
-  a site, fails the public contract test.
+  source for a `.refine`), plus behavioral probes for every `.refine` and `.superRefine` site.
+  The probes sit on both sides of each rule's boundary — the largest accepted value and the
+  first refused one for a threshold, every host root and lookalike for an allowlist, and
+  registry members beside excluded codes for a currency — because a predicate source only names
+  the constants and helpers it closes over. A change to any of these constraints, or to a
+  dependency those probes exercise, shows up as snapshot drift, so the base comparison still
+  forces a ledger entry. A probed-kind site without probes, or a probe without a site, fails
+  the public contract test.
 - `../src/schema-version.ts` holds the generated version constant. The script below writes it, so
   nobody edits it by hand.
 

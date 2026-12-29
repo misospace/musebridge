@@ -313,7 +313,57 @@
         "path": "cursor",
         "kind": "refine",
         "message": "cursor must be an opaque continuation token from a previous marketplace_my_listings result",
-        "predicate": "function isOwnListingsCursor(value) { if (!OWN_LISTINGS_CURSOR_PATTERN.test(value)) return false; const decoded = Buffer.from(value, \"base64url\").toString(\"utf8\"); if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false; return Buffer.from(decoded, \"utf8\").toString(\"base64url\") === value; }"
+        "predicate": "function isOwnListingsCursor(value) { if (!OWN_LISTINGS_CURSOR_PATTERN.test(value)) return false; const decoded = Buffer.from(value, \"base64url\").toString(\"utf8\"); if (!/^(?:0|[1-9][0-9]*)$/.test(decoded) || !Number.isSafeInteger(Number(decoded))) return false; return Buffer.from(decoded, \"utf8\").toString(\"base64url\") === value; }",
+        "probes": [
+          {
+            "label": "canonical cursor for offset zero",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "canonical cursor for offset ten",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cursor with a leading-zero offset",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "cursor must be an opaque continuation token from a previous marketplace_my_listings result"
+                }
+              ]
+            }
+          },
+          {
+            "label": "padded cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "cursor must be an opaque continuation token from a previous marketplace_my_listings result"
+                }
+              ]
+            }
+          },
+          {
+            "label": "non-canonical cursor",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "cursor must be an opaque continuation token from a previous marketplace_my_listings result"
+                }
+              ]
+            }
+          }
+        ]
       }
     ],
     "output": [
@@ -323,6 +373,18 @@
         "probes": [
           {
             "label": "empty observed page",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "window equal to the observed set",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "bounded page with a canonical cursor",
             "outcome": {
               "ok": true
             }
@@ -376,6 +438,12 @@
             }
           },
           {
+            "label": "draft listing without a url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
             "label": "draft listing carrying a url",
             "outcome": {
               "issues": [
@@ -393,13 +461,139 @@
         "path": "anyOf[0].listings[].currency",
         "kind": "refine",
         "message": "currency must be a supported ISO 4217 currency code",
-        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }",
+        "probes": [
+          {
+            "label": "supported currency USD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency EUR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency at the registry end",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "well-formed but unsupported currency",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "pseudo currency code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "metal unit-of-account code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "lower-case currency",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "currency must be an upper-case 3-letter ISO 4217 code"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "anyOf[0].listings[].url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       }
     ]
   }

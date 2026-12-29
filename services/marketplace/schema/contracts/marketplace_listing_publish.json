@@ -237,13 +237,177 @@
         "path": "listing.currency",
         "kind": "refine",
         "message": "currency must be a supported ISO 4217 currency code",
-        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }"
+        "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }",
+        "probes": [
+          {
+            "label": "supported currency USD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency EUR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency at the registry end",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "well-formed but unsupported currency",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "pseudo currency code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "metal unit-of-account code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "lower-case currency",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "currency must be an upper-case 3-letter ISO 4217 code"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "listing.images[]",
         "kind": "refine",
         "message": "images must be https URLs on fbcdn.net or cdninstagram.com",
-        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }"
+        "predicate": "function isSellerImageUrl(value) { if (typeof value !== \"string\" || value.length > MAX_SELLER_IMAGE_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return SELLER_IMAGE_HOST_ROOTS.some((root) => host === root || host.endsWith(`.${root}`)); } catch { return false; } }",
+        "probes": [
+          {
+            "label": "fbcdn root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "fbcdn dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "host root as a suffix of another host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "images must be https URLs on fbcdn.net or cdninstagram.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "host ending in a root without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "images must be https URLs on fbcdn.net or cdninstagram.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "cdn host ending in a root without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "images must be https URLs on fbcdn.net or cdninstagram.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "http seller image",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "images must be https URLs on fbcdn.net or cdninstagram.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unrelated host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "images must be https URLs on fbcdn.net or cdninstagram.com"
+                }
+              ]
+            }
+          }
+        ]
       }
     ],
     "output": [
@@ -253,6 +417,12 @@
         "probes": [
           {
             "label": "confirmed publish",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown publish with a reconcile directive and no identity",
             "outcome": {
               "ok": true
             }
@@ -294,6 +464,18 @@
             }
           },
           {
+            "label": "unknown publish naming only a url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "an unknown result cannot name a listing identity it did not confirm"
+                }
+              ]
+            }
+          },
+          {
             "label": "unknown publish without a reconcile directive",
             "outcome": {
               "issues": [
@@ -311,7 +493,60 @@
         "path": "anyOf[0].url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       }
     ]
   }

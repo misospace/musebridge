@@ -219,12 +219,15 @@ function runProbe(schema: z.ZodType, value: unknown): ProbeResult {
   return { issues };
 }
 
-// A superRefine predicate is a closure zod cannot serialize, so the inventory records its
-// existence and location structurally and pins its behavior with probes instead. Every rule in
-// the closure gets its own refusal probe, so a change to any single rule flips that probe's
-// recorded outcome, and the accept probe anchors the accepted side. The bijection test refuses a
-// superRefine site without a probe and a probe without a site, so the coverage stays complete as
-// schemas grow.
+// A refine or superRefine predicate is a closure zod cannot serialize, so the inventory records
+// its existence and location structurally (predicate source for a `.refine`, which still only
+// names the constants and helpers it closes over) and pins its behavior with probes instead.
+// Every rule gets probes on both sides of its boundary — the largest accepted value and the
+// first refused one for a threshold, every host root and lookalike for an allowlist, the
+// registry member and the excluded code for a currency — so changing a constant, helper, or
+// registry that the predicate merely references flips a recorded probe outcome instead of
+// passing under the existing version. The bijection test refuses a probed-kind site without
+// probes and a probe without a site, so the coverage stays complete as schemas grow.
 const PROBE_TOKEN = 'a'.repeat(16);
 const PROBE_DIGEST = 'a'.repeat(64);
 
@@ -285,14 +288,161 @@ const PROBE_EVENT = {
 
 const EVENT_PROBES: ReadonlyArray<Probe> = [
   { label: 'instant event with a start time', value: PROBE_EVENT },
+  { label: 'date event with a local date and no start time', value: { ...PROBE_EVENT, time_precision: 'date', starts_at: null, local_date: '2026-06-01' } },
+  { label: 'unknown event with neither start time nor local date', value: { ...PROBE_EVENT, time_precision: 'unknown', starts_at: null, local_date: null } },
+  { label: 'event without a time precision', value: { ...PROBE_EVENT, starts_at: null, local_date: null, time_precision: undefined } },
   { label: 'instant event without a start time', value: { ...PROBE_EVENT, time_precision: 'instant', starts_at: null } },
   { label: 'date event with a start time', value: { ...PROBE_EVENT, time_precision: 'date', local_date: '2026-06-01' } },
-  { label: 'unknown event with a start time', value: { ...PROBE_EVENT, time_precision: 'unknown', local_date: '2026-06-01' } }
+  { label: 'date event without a local date', value: { ...PROBE_EVENT, time_precision: 'date', starts_at: null, local_date: null } },
+  { label: 'unknown event with a start time', value: { ...PROBE_EVENT, time_precision: 'unknown', local_date: null } },
+  { label: 'unknown event with a local date', value: { ...PROBE_EVENT, time_precision: 'unknown', starts_at: null, local_date: '2026-06-01' } }
+];
+
+const HTTP_URL_PROBES: ReadonlyArray<Probe> = [
+  { label: 'https url', value: 'https://example.com/listing/1' },
+  { label: 'http url', value: 'http://example.com/listing/1' },
+  { label: 'url with userinfo', value: 'https://user@example.com/listing/1' },
+  { label: 'unparseable url', value: 'not-a-url' }
+];
+
+const CURRENCY_PROBES: ReadonlyArray<Probe> = [
+  { label: 'supported currency USD', value: 'USD' },
+  { label: 'supported currency EUR', value: 'EUR' },
+  { label: 'supported currency at the registry end', value: 'ZWG' },
+  { label: 'well-formed but unsupported currency', value: 'ABC' },
+  { label: 'pseudo currency code', value: 'XXX' },
+  { label: 'metal unit-of-account code', value: 'XAU' },
+  { label: 'lower-case currency', value: 'usd' }
+];
+
+const CURRENCY_PREPARE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'supported currency', value: 'USD' },
+  { label: 'lower-case supported currency', value: 'usd' },
+  { label: 'lower-case supported currency at the registry end', value: 'zwg' },
+  { label: 'well-formed but unsupported currency', value: 'ABC' },
+  { label: 'pseudo currency code', value: 'XXX' }
+];
+
+const SELLER_IMAGE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'fbcdn root host', value: 'https://fbcdn.net/photo.jpg' },
+  { label: 'fbcdn dotted subdomain', value: 'https://scontent.fbcdn.net/photo.jpg' },
+  { label: 'cdninstagram root host', value: 'https://cdninstagram.com/photo.jpg' },
+  { label: 'cdninstagram dotted subdomain', value: 'https://scontent.cdninstagram.com/photo.jpg' },
+  { label: 'host root as a suffix of another host', value: 'https://fbcdn.net.evil.example/photo.jpg' },
+  { label: 'host ending in a root without a dot boundary', value: 'https://notfbcdn.net/photo.jpg' },
+  { label: 'cdn host ending in a root without a dot boundary', value: 'https://notcdninstagram.com/photo.jpg' },
+  { label: 'http seller image', value: 'http://fbcdn.net/photo.jpg' },
+  { label: 'unrelated host', value: 'https://example.com/photo.jpg' }
+];
+
+const THREADS_MEDIA_PROBES: ReadonlyArray<Probe> = [
+  { label: 'threads.net host', value: 'https://threads.net/media.jpg' },
+  { label: 'www.threads.net host', value: 'https://www.threads.net/media.jpg' },
+  { label: 'threads.com host', value: 'https://threads.com/media.jpg' },
+  { label: 'www.threads.com host', value: 'https://www.threads.com/media.jpg' },
+  { label: 'cdninstagram root host', value: 'https://cdninstagram.com/media.jpg' },
+  { label: 'cdninstagram dotted subdomain', value: 'https://scontent.cdninstagram.com/media.jpg' },
+  { label: 'fbcdn root host', value: 'https://fbcdn.net/media.jpg' },
+  { label: 'fbcdn dotted subdomain', value: 'https://scontent.fbcdn.net/media.jpg' },
+  { label: 'threads host as a suffix of another host', value: 'https://threads.com.evil.example/media.jpg' },
+  { label: 'threads host without a dot boundary', value: 'https://notthreads.com/media.jpg' },
+  { label: 'cdn host without a dot boundary', value: 'https://notcdninstagram.com/media.jpg' },
+  { label: 'fbcdn host without a dot boundary', value: 'https://notfbcdn.net/media.jpg' },
+  { label: 'http media url', value: 'http://threads.net/media.jpg' },
+  { label: 'unrelated host', value: 'https://example.com/media.jpg' }
+];
+
+const THREADS_PERMALINK_PROBES: ReadonlyArray<Probe> = [
+  { label: 'threads.net host', value: 'https://threads.net/@user/post/1' },
+  { label: 'www.threads.net host', value: 'https://www.threads.net/@user/post/1' },
+  { label: 'threads.com host', value: 'https://threads.com/@user/post/1' },
+  { label: 'www.threads.com host', value: 'https://www.threads.com/@user/post/1' },
+  { label: 'threads host as a suffix of another host', value: 'https://threads.com.evil.example/@user/post/1' },
+  { label: 'threads host without a dot boundary', value: 'https://notthreads.com/@user/post/1' },
+  { label: 'media cdn host', value: 'https://cdninstagram.com/@user/post/1' },
+  { label: 'http permalink', value: 'http://threads.net/@user/post/1' },
+  { label: 'unrelated host', value: 'https://example.com/@user/post/1' }
+];
+
+const CALENDAR_DATE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'leap day in a leap year', value: '2024-02-29' },
+  { label: 'leap day in a common year', value: '2023-02-29' },
+  { label: 'impossible month and day', value: '2025-99-99' }
+];
+
+const CURSOR_PROBES: ReadonlyArray<Probe> = [
+  { label: 'canonical cursor for offset zero', value: 'MA' },
+  { label: 'canonical cursor for offset ten', value: 'MTA' },
+  { label: 'cursor with a leading-zero offset', value: 'MDE' },
+  { label: 'padded cursor', value: 'MA==' },
+  { label: 'non-canonical cursor', value: 'not-a-cursor' }
+];
+
+const FETCH_BY_REFERENCE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'id only', value: { id: 'listing-1' } },
+  { label: 'url only', value: { url: 'https://example.com/listing/1' } },
+  { label: 'id and url together', value: { id: 'listing-1', url: 'https://example.com/listing/1' } },
+  { label: 'neither id nor url', value: {} }
+];
+
+const MARKETPLACE_PRICE_RANGE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'equal price bounds', value: { query: 'bike', location: 'Berlin', min_price: 10, max_price: 10 } },
+  { label: 'min below max', value: { query: 'bike', location: 'Berlin', min_price: 5, max_price: 10 } },
+  { label: 'min only', value: { query: 'bike', location: 'Berlin', min_price: 5 } },
+  { label: 'min above max', value: { query: 'bike', location: 'Berlin', min_price: 11, max_price: 10 } }
+];
+
+const SHOPPING_PRICE_RANGE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'equal price bounds', value: { query: 'bike', min_price: 10, max_price: 10 } },
+  { label: 'min below max', value: { query: 'bike', min_price: 5, max_price: 10 } },
+  { label: 'min only', value: { query: 'bike', min_price: 5 } },
+  { label: 'min above max', value: { query: 'bike', min_price: 11, max_price: 10 } }
+];
+
+const EVENTS_SEARCH_PROBES: ReadonlyArray<Probe> = [
+  { label: 'ordered date range', value: { query: 'concert', start_date: '2026-06-01', end_date: '2026-06-30', limit: 10, page: 0 } },
+  { label: 'equal date range', value: { query: 'concert', start_date: '2026-06-01', end_date: '2026-06-01', limit: 10, page: 0 } },
+  { label: 'page at the largest depth below the bound', value: { query: 'concert', limit: 20, page: 49 } },
+  { label: 'page one below the bound at unit limit', value: { query: 'concert', limit: 1, page: 999 } },
+  { label: 'page at the bound', value: { query: 'concert', limit: 20, page: 50 } },
+  { label: 'page at the bound at unit limit', value: { query: 'concert', limit: 1, page: 1000 } },
+  { label: 'reversed date range', value: { query: 'concert', start_date: '2026-06-30', end_date: '2026-06-01', limit: 10, page: 0 } }
+];
+
+const MENTIONS_SINCE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'leap day in a leap year', value: '2024-02-29' },
+  { label: 'first date at the endpoint minimum', value: '2023-07-06' },
+  { label: 'leap day in a common year', value: '2023-02-29' },
+  { label: 'day before the endpoint minimum', value: '2023-07-05' }
+];
+
+const BEFORE_PROBES: ReadonlyArray<Probe> = [
+  { label: 'whole-second instant', value: '2026-01-01T00:00:00Z' },
+  { label: 'whole-millisecond instant', value: '2026-01-01T00:00:00.123Z' },
+  { label: 'sub-millisecond instant', value: '2026-01-01T00:00:00.1234Z' }
+];
+
+const CANONICAL_TEXT_PROBES: ReadonlyArray<Probe> = [
+  { label: 'single-spaced text', value: 'a b' },
+  { label: 'double-spaced text', value: 'a  b' },
+  { label: 'tab-separated text', value: 'a\tb' }
+];
+
+const CHANGES_PROBES: ReadonlyArray<Probe> = [
+  { label: 'one changed field', value: { title: 'Bike' } },
+  { label: 'empty change set', value: {} }
+];
+
+const LISTING_PREVIEW_PROBES: ReadonlyArray<Probe> = [
+  { label: 'preview at the preview bound', value: { ...PROBE_LISTING, description_coverage: 'preview', description: 'a'.repeat(280) } },
+  { label: 'non-preview past the preview bound', value: { ...PROBE_LISTING, description_coverage: 'observed_full', description: 'a'.repeat(281) } },
+  { label: 'preview past the preview bound', value: { ...PROBE_LISTING, description_coverage: 'preview', description: 'a'.repeat(281) } }
 ];
 
 function targetWriteProbes(confirmedStatus: string): ReadonlyArray<Probe> {
   return [
     { label: 'confirmed transition', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: 'listing-1', idempotency_token: PROBE_TOKEN } },
+    { label: 'unknown with a reconcile directive and no identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
     { label: 'confirmed without an identity', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: null, idempotency_token: PROBE_TOKEN } },
     { label: 'confirmed with a reconcile directive', value: { ok: true, backend: 'fixture', status: confirmedStatus, listing_id: 'listing-1', idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
     { label: 'unknown naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
@@ -300,41 +450,37 @@ function targetWriteProbes(confirmedStatus: string): ReadonlyArray<Probe> {
   ];
 }
 
-const superRefineProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
-  'marketplace_saved_listings:output:anyOf[0]': [
-    { label: 'complete page without a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: null, coverage: 'complete' } },
-    { label: 'combined window over the bound', value: { ok: true, backend: 'fixture', listings: [PROBE_LISTING], unavailable_ids: Array.from({ length: 20 }, (_unused, index) => `unavailable-${index}`), next_cursor: null, coverage: 'bounded' } },
-    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'not-a-cursor', coverage: 'bounded' } },
-    { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'MA', coverage: 'complete' } }
-  ],
-  'marketplace_seller_info:output:anyOf[0].reputation': [
-    { label: 'rated reputation', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 10, feedback: [] } },
-    { label: 'rating beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 0, feedback: [] } },
-    { label: 'feedback beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: null, rating_count: 0, feedback: [{ label: 'fast', count: 1 }] } }
-  ],
-  'marketplace_my_listings:output:anyOf[0]': [
-    { label: 'empty observed page', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } },
-    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'not-a-cursor', coverage: 'bounded', digest: PROBE_DIGEST } },
-    { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'MA', coverage: 'complete', digest: PROBE_DIGEST } },
-    { label: 'window larger than the observed set', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [PROBE_OWN_LISTING], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } }
-  ],
-  'marketplace_my_listings:output:anyOf[0].listings[]': [
-    { label: 'published listing', value: PROBE_OWN_LISTING },
-    { label: 'draft listing carrying a url', value: { ...PROBE_OWN_LISTING, status: 'draft' } }
-  ],
-  'marketplace_listing_publish:output:anyOf[0]': [
-    { label: 'confirmed publish', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN } },
-    { label: 'published without an identity', value: { ok: true, backend: 'fixture', status: 'published', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } },
-    { label: 'confirmed publish with a reconcile directive', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
-    { label: 'unknown publish naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
-    { label: 'unknown publish without a reconcile directive', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } }
-  ],
+const constraintProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
+  'consumer_threads_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'consumer_threads_search:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'events_fetch:input:': FETCH_BY_REFERENCE_PROBES,
+  'events_fetch:input:url': HTTP_URL_PROBES,
+  'events_fetch:output:anyOf[0].event': EVENT_PROBES,
+  'events_fetch:output:anyOf[0].event.local_date': CALENDAR_DATE_PROBES,
+  'events_fetch:output:anyOf[0].event.url': HTTP_URL_PROBES,
+  'events_search:input:': EVENTS_SEARCH_PROBES,
+  'events_search:output:anyOf[0].events[]': EVENT_PROBES,
+  'events_search:output:anyOf[0].events[].local_date': CALENDAR_DATE_PROBES,
+  'events_search:output:anyOf[0].events[].url': HTTP_URL_PROBES,
+  'marketplace_fetch:input:': FETCH_BY_REFERENCE_PROBES,
+  'marketplace_fetch:input:url': HTTP_URL_PROBES,
+  'marketplace_fetch:output:anyOf[0].listing': LISTING_PREVIEW_PROBES,
+  'marketplace_fetch:output:anyOf[0].listing.url': HTTP_URL_PROBES,
   'marketplace_listing_edit:input:': [
     { label: 'title-only edit', value: { listing_id: 'listing-1', operation: 'edit', expected: { status: 'active', updated_at: null }, changes: { title: 'Bike' } } },
+    { label: 'photo replacement with the old set declared', value: { listing_id: 'listing-1', operation: 'edit', expected: { status: 'active', updated_at: null, images: ['https://fbcdn.net/photo.jpg'] }, changes: { images: ['https://fbcdn.net/other.jpg'] } } },
+    { label: 'expected old set without a photo change', value: { listing_id: 'listing-1', operation: 'edit', expected: { status: 'active', updated_at: null, images: ['https://fbcdn.net/photo.jpg'] }, changes: { title: 'Bike' } } },
     { label: 'photo replacement without the old set', value: { listing_id: 'listing-1', operation: 'edit', expected: { status: 'active', updated_at: null }, changes: { images: ['https://fbcdn.net/photo.jpg'] } } }
   ],
+  'marketplace_listing_edit:input:changes': CHANGES_PROBES,
+  'marketplace_listing_edit:input:changes.currency': CURRENCY_PROBES,
+  'marketplace_listing_edit:input:changes.description': CANONICAL_TEXT_PROBES,
+  'marketplace_listing_edit:input:changes.location': CANONICAL_TEXT_PROBES,
+  'marketplace_listing_edit:input:changes.title': CANONICAL_TEXT_PROBES,
+  'marketplace_listing_edit:input:expected.images[]': SELLER_IMAGE_PROBES,
   'marketplace_listing_edit:output:anyOf[0]': [
     { label: 'confirmed edit', value: { ok: true, backend: 'fixture', status: 'edited', listing: PROBE_EDITED_LISTING } },
+    { label: 'unknown edit with a reconcile directive and no listing', value: { ok: true, backend: 'fixture', status: 'unknown', listing: null, reconciliation: 'reconcile_before_retry' } },
     { label: 'edited without a listing record', value: { ok: true, backend: 'fixture', status: 'edited', listing: null } },
     { label: 'confirmed edit with a reconcile directive', value: { ok: true, backend: 'fixture', status: 'edited', listing: PROBE_EDITED_LISTING, reconciliation: 'reconcile_before_retry' } },
     { label: 'unknown edit naming a listing state', value: { ok: true, backend: 'fixture', status: 'unknown', listing: PROBE_EDITED_LISTING, reconciliation: 'reconcile_before_retry' } },
@@ -342,20 +488,107 @@ const superRefineProbes: Readonly<Record<string, ReadonlyArray<Probe>>> = {
   ],
   'marketplace_listing_edit:output:anyOf[0].listing': [
     { label: 'published edited listing', value: PROBE_EDITED_LISTING },
+    { label: 'draft edited listing without a url', value: { ...PROBE_EDITED_LISTING, status: 'draft', url: null } },
     { label: 'draft edited listing carrying a url', value: { ...PROBE_EDITED_LISTING, status: 'draft' } }
   ],
+  'marketplace_listing_edit:output:anyOf[0].listing.currency': CURRENCY_PROBES,
+  'marketplace_listing_edit:output:anyOf[0].listing.images[]': SELLER_IMAGE_PROBES,
+  'marketplace_listing_edit:output:anyOf[0].listing.url': HTTP_URL_PROBES,
   'marketplace_listing_mark_sold:output:anyOf[0]': targetWriteProbes('marked_sold'),
+  'marketplace_listing_mark_sold:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'marketplace_listing_prepare:input:currency': CURRENCY_PREPARE_PROBES,
+  'marketplace_listing_prepare:input:images[]': SELLER_IMAGE_PROBES,
+  'marketplace_listing_prepare:output:anyOf[0].canonical_listing.currency': CURRENCY_PROBES,
+  'marketplace_listing_prepare:output:anyOf[0].canonical_listing.images[]': SELLER_IMAGE_PROBES,
+  'marketplace_listing_prepare:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'marketplace_listing_publish:input:listing.currency': CURRENCY_PROBES,
+  'marketplace_listing_publish:input:listing.images[]': SELLER_IMAGE_PROBES,
+  'marketplace_listing_publish:output:anyOf[0]': [
+    { label: 'confirmed publish', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN } },
+    { label: 'unknown publish with a reconcile directive and no identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'published without an identity', value: { ok: true, backend: 'fixture', status: 'published', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } },
+    { label: 'confirmed publish with a reconcile directive', value: { ok: true, backend: 'fixture', status: 'published', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown publish naming an identity', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: 'listing-1', url: null, idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown publish naming only a url', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, url: 'https://example.com/listing/1', idempotency_token: PROBE_TOKEN, reconciliation: 'reconcile_before_retry' } },
+    { label: 'unknown publish without a reconcile directive', value: { ok: true, backend: 'fixture', status: 'unknown', listing_id: null, url: null, idempotency_token: PROBE_TOKEN } }
+  ],
+  'marketplace_listing_publish:output:anyOf[0].url': HTTP_URL_PROBES,
   'marketplace_listing_remove:output:anyOf[0]': targetWriteProbes('removed'),
-  'events_fetch:output:anyOf[0].event': EVENT_PROBES,
-  'events_search:output:anyOf[0].events[]': EVENT_PROBES
+  'marketplace_listing_remove:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'marketplace_my_listings:input:cursor': CURSOR_PROBES,
+  'marketplace_my_listings:output:anyOf[0]': [
+    { label: 'empty observed page', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } },
+    { label: 'window equal to the observed set', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [PROBE_OWN_LISTING], observed_count: 1, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } },
+    { label: 'bounded page with a canonical cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'MA', coverage: 'bounded', digest: PROBE_DIGEST } },
+    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'not-a-cursor', coverage: 'bounded', digest: PROBE_DIGEST } },
+    { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [], observed_count: 0, next_cursor: 'MA', coverage: 'complete', digest: PROBE_DIGEST } },
+    { label: 'window larger than the observed set', value: { ok: true, backend: 'fixture', source: 'own_account', account: { id: null, name: null }, listings: [PROBE_OWN_LISTING], observed_count: 0, next_cursor: null, coverage: 'complete', digest: PROBE_DIGEST } }
+  ],
+  'marketplace_my_listings:output:anyOf[0].listings[]': [
+    { label: 'published listing', value: PROBE_OWN_LISTING },
+    { label: 'draft listing without a url', value: { ...PROBE_OWN_LISTING, status: 'draft', url: null } },
+    { label: 'draft listing carrying a url', value: { ...PROBE_OWN_LISTING, status: 'draft' } }
+  ],
+  'marketplace_my_listings:output:anyOf[0].listings[].currency': CURRENCY_PROBES,
+  'marketplace_my_listings:output:anyOf[0].listings[].url': HTTP_URL_PROBES,
+  'marketplace_saved_listings:input:cursor': CURSOR_PROBES,
+  'marketplace_saved_listings:output:anyOf[0]': [
+    { label: 'complete page without a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: null, coverage: 'complete' } },
+    { label: 'combined window at the bound', value: { ok: true, backend: 'fixture', listings: [PROBE_LISTING], unavailable_ids: Array.from({ length: 19 }, (_unused, index) => `unavailable-${index}`), next_cursor: null, coverage: 'bounded' } },
+    { label: 'bounded page with a canonical cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'MA', coverage: 'bounded' } },
+    { label: 'combined window over the bound', value: { ok: true, backend: 'fixture', listings: [PROBE_LISTING], unavailable_ids: Array.from({ length: 20 }, (_unused, index) => `unavailable-${index}`), next_cursor: null, coverage: 'bounded' } },
+    { label: 'non-canonical cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'not-a-cursor', coverage: 'bounded' } },
+    { label: 'complete page carrying a cursor', value: { ok: true, backend: 'fixture', listings: [], unavailable_ids: [], next_cursor: 'MA', coverage: 'complete' } }
+  ],
+  'marketplace_saved_listings:output:anyOf[0].listings[]': LISTING_PREVIEW_PROBES,
+  'marketplace_saved_listings:output:anyOf[0].listings[].url': HTTP_URL_PROBES,
+  'marketplace_search:input:': MARKETPLACE_PRICE_RANGE_PROBES,
+  'marketplace_search:output:anyOf[0].listings[].url': HTTP_URL_PROBES,
+  'marketplace_seller_info:input:': FETCH_BY_REFERENCE_PROBES,
+  'marketplace_seller_info:input:url': HTTP_URL_PROBES,
+  'marketplace_seller_info:output:anyOf[0].reputation': [
+    { label: 'rated reputation', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 10, feedback: [] } },
+    { label: 'rated reputation with feedback', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 10, feedback: [{ label: 'fast', count: 1 }] } },
+    { label: 'verified-empty reputation', value: { listing_id: 'listing-1', seller_name: null, rating: null, rating_count: 0, feedback: [] } },
+    { label: 'rating beside a missing count', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: null, feedback: [] } },
+    { label: 'rating beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: 4.5, rating_count: 0, feedback: [] } },
+    { label: 'feedback beside a verified-empty count', value: { listing_id: 'listing-1', seller_name: null, rating: null, rating_count: 0, feedback: [{ label: 'fast', count: 1 }] } }
+  ],
+  'marketplace_seller_info:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_meta_thread_backfill:input:before': BEFORE_PROBES,
+  'messenger_meta_thread_backfill:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_meta_thread_read:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_meta_threads_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_prepare:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_send:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_thread_read:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'messenger_threads_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'shopping_fetch:input:': FETCH_BY_REFERENCE_PROBES,
+  'shopping_fetch:input:url': HTTP_URL_PROBES,
+  'shopping_fetch:output:anyOf[0].offer.url': HTTP_URL_PROBES,
+  'shopping_search:input:': SHOPPING_PRICE_RANGE_PROBES,
+  'shopping_search:output:anyOf[0].offers[].url': HTTP_URL_PROBES,
+  'threads_mentions_list:input:since': MENTIONS_SINCE_PROBES,
+  'threads_mentions_list:output:anyOf[0].mentions[].media_urls[]': THREADS_MEDIA_PROBES,
+  'threads_mentions_list:output:anyOf[0].mentions[].permalink': THREADS_PERMALINK_PROBES,
+  'threads_mentions_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'threads_posts_list:input:since': CALENDAR_DATE_PROBES,
+  'threads_posts_list:output:anyOf[0].posts[].media_urls[]': THREADS_MEDIA_PROBES,
+  'threads_posts_list:output:anyOf[0].posts[].permalink': THREADS_PERMALINK_PROBES,
+  'threads_posts_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'threads_profile_get:output:anyOf[0].profile.profile_picture_url': THREADS_MEDIA_PROBES,
+  'threads_profile_get:output:anyOf[1].error.login_url': HTTP_URL_PROBES,
+  'threads_replies_list:output:anyOf[0].replies[].media_urls[]': THREADS_MEDIA_PROBES,
+  'threads_replies_list:output:anyOf[0].replies[].permalink': THREADS_PERMALINK_PROBES,
+  'threads_replies_list:output:anyOf[1].error.login_url': HTTP_URL_PROBES
 };
 
 function buildSideConstraints(schema: z.ZodType, toolName: string, side: 'input' | 'output'): ConstraintEntry[] {
   const sites: ConstraintSite[] = [];
   collectConstraints(schema, '', new Set(), sites);
   return sites.map(({ entry, owner }) => {
-    if (entry.kind !== 'superRefine') return entry;
-    const probes = superRefineProbes[`${toolName}:${side}:${entry.path}`];
+    if (entry.kind !== 'refine' && entry.kind !== 'superRefine') return entry;
+    const probes = constraintProbes[`${toolName}:${side}:${entry.path}`];
     if (probes === undefined) return entry;
     return { ...entry, probes: probes.map((probe) => ({ label: probe.label, outcome: runProbe(owner, probe.value) })) };
   });
@@ -485,12 +718,12 @@ describe('runtime constraint inventory', () => {
     expect(sites.map((site) => site.entry)).not.toEqual(invertedSites.map((site) => site.entry));
   });
 
-  it('pins every superRefine constraint with a behavioral probe', () => {
+  it('pins every refine and superRefine constraint with a behavioral probe', () => {
     const pinned = new Set<string>();
     for (const tool of buildContract()) {
       for (const side of ['input', 'output'] as const) {
         for (const entry of tool.constraints[side]) {
-          if (entry.kind !== 'superRefine') continue;
+          if (entry.kind !== 'refine' && entry.kind !== 'superRefine') continue;
           pinned.add(`${tool.name}:${side}:${entry.path}`);
           const probes = entry.probes ?? [];
           expect(probes.length).toBeGreaterThan(0);
@@ -499,7 +732,7 @@ describe('runtime constraint inventory', () => {
         }
       }
     }
-    expect(Object.keys(superRefineProbes).sort()).toEqual([...pinned].sort());
+    expect(Object.keys(constraintProbes).sort()).toEqual([...pinned].sort());
   });
 });
 

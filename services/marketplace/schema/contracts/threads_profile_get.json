@@ -185,13 +185,188 @@
         "path": "anyOf[0].profile.profile_picture_url",
         "kind": "refine",
         "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host",
-        "predicate": "function isOfficialThreadsMediaUrl(value) { if (typeof value !== \"string\" || value.length > MAX_THREADS_MEDIA_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; return isOfficialMediaHost(url.hostname.toLowerCase()); } catch { return false; } }"
+        "predicate": "function isOfficialThreadsMediaUrl(value) { if (typeof value !== \"string\" || value.length > MAX_THREADS_MEDIA_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; return isOfficialMediaHost(url.hostname.toLowerCase()); } catch { return false; } }",
+        "probes": [
+          {
+            "label": "threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "fbcdn root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "fbcdn dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads host as a suffix of another host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "threads host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "cdn host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "fbcdn host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "http media url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unrelated host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "anyOf[1].error.login_url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       }
     ]
   }

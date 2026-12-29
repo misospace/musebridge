@@ -320,13 +320,104 @@
         "path": "",
         "kind": "refine",
         "message": "Provide exactly one of id or url",
-        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1"
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1",
+        "probes": [
+          {
+            "label": "id only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "id and url together",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          },
+          {
+            "label": "neither id nor url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       }
     ],
     "output": [
@@ -336,6 +427,24 @@
         "probes": [
           {
             "label": "instant event with a start time",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "date event with a local date and no start time",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown event with neither start time nor local date",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "event without a time precision",
             "outcome": {
               "ok": true
             }
@@ -365,7 +474,31 @@
             }
           },
           {
+            "label": "date event without a local date",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision date requires starts_at null and local_date present"
+                }
+              ]
+            }
+          },
+          {
             "label": "unknown event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision unknown requires starts_at null and no confirmed local_date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown event with a local date",
             "outcome": {
               "issues": [
                 {
@@ -382,13 +515,98 @@
         "path": "anyOf[0].event.url",
         "kind": "refine",
         "message": "Must be an HTTP(S) URL",
-        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }"
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
       },
       {
         "path": "anyOf[0].event.local_date",
         "kind": "refine",
         "message": "Must be a valid calendar date",
-        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }"
+        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }",
+        "probes": [
+          {
+            "label": "leap day in a leap year",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "leap day in a common year",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "impossible month and day",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          }
+        ]
       }
     ]
   }
