@@ -6,6 +6,7 @@ import {
   type ConversationMessage
 } from './domain.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
+import { readBoundedJson } from './bounded-body.js';
 
 /**
  * HTTP client for the isolated `mautrix-meta` transport service (#195).
@@ -66,6 +67,15 @@ const metaErrorBodySchema = z.object({
   }).strict()
 }).strict();
 
+// Wire-only timestamp bound: the date-time shape allows unbounded fractional digits, which
+// would defeat the byte caps sized on the wire schemas. This stays at the mautrix-meta
+// boundary; the public domain schema admits any valid ISO instant.
+const WIRE_ISO_DATE_TIME_MAX_LENGTH = 64;
+const wireIsoDateTimeSchema = z.string().datetime({ offset: true }).max(WIRE_ISO_DATE_TIME_MAX_LENGTH);
+const metaConversationMessageSchema = conversationMessageSchema.extend({
+  sent_at: wireIsoDateTimeSchema.optional()
+}).strict();
+
 // Wire responses. The tail read carries the same `tail` coverage contract the browser read
 // established (#146). The backfill wire coverage carries only the provider's own signals —
 // `has_more_before` plus a scanned-row count; `before` is echoed from the request and
@@ -82,12 +92,12 @@ export const metaThreadListResponseSchema = z.object({
 }).strict();
 
 export const metaThreadTailResponseSchema = z.object({
-  messages: z.array(conversationMessageSchema).max(200),
+  messages: z.array(metaConversationMessageSchema).max(200),
   coverage: conversationReadCoverageSchema
 }).strict();
 
 export const metaThreadBackfillResponseSchema = z.object({
-  messages: z.array(conversationMessageSchema).max(200),
+  messages: z.array(metaConversationMessageSchema).max(200),
   coverage: z.object({
     window: z.literal('backfill'),
     scanned_rows: z.number().int().nonnegative(),
@@ -275,6 +285,25 @@ export interface MautrixMetaClientOptions {
   serviceToken?: string;
 }
 
+export class MautrixMetaResponseTooLargeError extends Error {
+  constructor() {
+    super('mautrix-meta response exceeded the maximum size');
+    this.name = 'MautrixMetaResponseTooLargeError';
+  }
+}
+
+// Caps are sized per response type from the wire schemas above, counting free text and
+// `item_id` at six encoded bytes per character (a control character JSON-escapes to \uXXXX),
+// `thread_id` and timestamps at their ASCII length (wire timestamps are length-bounded
+// above), and counts at their safe-integer digit count. A 100-thread page is at most
+// ~880 KiB, so 1 MiB fits it; a 200-message page is at most ~2.5 MiB (2000-char text plus
+// a 128-char sender name per row), so 3 MiB fits it. One shared cap cannot fit both: 1 MiB
+// rejects valid message pages whose text is three UTF-8 bytes per character.
+const MAX_THREAD_LIST_RESPONSE_BYTES = 1024 * 1024;
+const MAX_MESSAGES_RESPONSE_BYTES = 3 * 1024 * 1024;
+// The typed error body carries a code and a message of at most 256 chars.
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+
 export class MautrixMetaHttpError extends Error {
   constructor(
     readonly status: number,
@@ -305,12 +334,12 @@ export class MautrixMetaClient {
   /** GET /v1/threads?limit=N — the bounded recent inbox window. */
   async listThreads(limit: number, signal?: AbortSignal): Promise<MetaThreadListResponse> {
     const params = new URLSearchParams({ limit: String(limit) });
-    return metaThreadListResponseSchema.parse(await this.apiRequest(`/v1/threads?${params}`, signal));
+    return metaThreadListResponseSchema.parse(await this.apiRequest(`/v1/threads?${params}`, MAX_THREAD_LIST_RESPONSE_BYTES, signal));
   }
 
   /** GET /v1/threads/{threadId}/messages — the newest-end (tail) window of one thread. */
   async readThreadTail(threadId: string, signal?: AbortSignal): Promise<MetaThreadTailResponse> {
-    const parsed = metaThreadTailResponseSchema.parse(await this.apiRequest(`/v1/threads/${encodeURIComponent(threadId)}/messages`, signal));
+    const parsed = metaThreadTailResponseSchema.parse(await this.apiRequest(`/v1/threads/${encodeURIComponent(threadId)}/messages`, MAX_MESSAGES_RESPONSE_BYTES, signal));
     // The tail window's newest end is proven by the rows' own timestamps, and a window with
     // no rows has no newest end at all. Both are contract violations, not windows.
     assertDatedChronologicalRows(parsed.messages);
@@ -327,14 +356,14 @@ export class MautrixMetaClient {
    */
   async backfillThread(threadId: string, beforeUnixMs: number, limit: number, signal?: AbortSignal): Promise<MetaThreadBackfillResponse> {
     const params = new URLSearchParams({ before: String(beforeUnixMs), limit: String(limit) });
-    const parsed = metaThreadBackfillResponseSchema.parse(await this.apiRequest(`/v1/threads/${encodeURIComponent(threadId)}/messages?${params}`, signal));
+    const parsed = metaThreadBackfillResponseSchema.parse(await this.apiRequest(`/v1/threads/${encodeURIComponent(threadId)}/messages?${params}`, MAX_MESSAGES_RESPONSE_BYTES, signal));
     // The bound is exclusive, so every row of the window has to be strictly older than it.
     assertDatedChronologicalRows(parsed.messages);
     assertStrictlyOlderThan(parsed.messages, beforeUnixMs);
     return parsed;
   }
 
-  private async apiRequest(path: string, signal?: AbortSignal): Promise<unknown> {
+  private async apiRequest(path: string, maxBytes: number, signal?: AbortSignal): Promise<unknown> {
     // The resolver keeps a path-prefixed pathname as parsed (#210), so a base like
     // `http://h/base/` legitimately ends with a slash. Every path here starts with one,
     // so the join drops a single trailing slash from the base to never double it.
@@ -356,7 +385,7 @@ export class MautrixMetaClient {
       signal
     });
     if (!response.ok) throw await responseError(response);
-    return response.json();
+    return readBoundedJson(response, maxBytes, () => new MautrixMetaResponseTooLargeError());
   }
 }
 
@@ -370,7 +399,7 @@ async function responseError(response: Response): Promise<MautrixMetaHttpError> 
   let code: MautrixMetaErrorCode | 'unknown' = 'unknown';
   let retryAfter: number | undefined;
   try {
-    const parsed = metaErrorBodySchema.safeParse(await response.json());
+    const parsed = metaErrorBodySchema.safeParse(await readBoundedJson(response, MAX_ERROR_RESPONSE_BYTES, () => new MautrixMetaResponseTooLargeError()));
     if (parsed.success) {
       code = parsed.data.error.code;
       retryAfter = parsed.data.error.retry_after;

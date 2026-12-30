@@ -17,6 +17,7 @@ import {
   MautrixMetaClient,
   MautrixMetaContractError,
   MautrixMetaHttpError,
+  MautrixMetaResponseTooLargeError,
   type MautrixMetaErrorCode
 } from './mautrix-meta.js';
 
@@ -196,6 +197,9 @@ function isThreadNotFound(error: unknown): boolean {
  */
 function toProviderFailure(error: unknown): unknown {
   if (error instanceof ProviderError) return error;
+  if (error instanceof MautrixMetaResponseTooLargeError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The mautrix-meta response exceeded the maximum allowed size.');
+  }
   if (error instanceof MautrixMetaContractError) {
     // The transport answered, but its answer cannot support the coverage claim: an undated
     // row, rows out of order, a row at or after the requested bound, or a tail window with

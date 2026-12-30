@@ -70,6 +70,16 @@ describe('MautrixMetaApiBackend', () => {
     }
   });
 
+  it('maps an oversized success body to UPSTREAM_ERROR', async () => {
+    const backend = backendWith(async () => new Response('x'.repeat(1024 * 1024 + 1), { status: 200 }));
+    const failure = await backend.listThreads({ limit: 5 }, signal).catch((reason: unknown) => reason);
+    expect(failure).toBeInstanceOf(ProviderError);
+    if (failure instanceof ProviderError) {
+      expect(failure.code).toBe('UPSTREAM_ERROR');
+      expect(failure.message).toBe('The mautrix-meta response exceeded the maximum allowed size.');
+    }
+  });
+
   it('refuses to read an absence label on a 5xx as a definitive NOT_FOUND', async () => {
     const backend = backendWith(async () => ok({ error: { code: 'thread_not_found', message: 'Synthetic failure wearing an absence label.' } }, 500));
     const failure = await backend.readThread({ thread_id: 'synth-meta-thread-001' }, signal).catch((reason: unknown) => reason);

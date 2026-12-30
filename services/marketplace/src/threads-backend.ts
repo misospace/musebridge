@@ -1,6 +1,6 @@
 import { ProviderError, type ThreadsBackend, type ThreadsMentionPage, type ThreadsPostPage, type ThreadsReplyPage } from './backend.js';
 import { MAX_THREADS_BIOGRAPHY_LENGTH, MAX_THREADS_MEDIA_URLS, MAX_THREADS_PROFILE_NAME_LENGTH, MAX_THREADS_REPLY_COUNT, isOfficialThreadsMediaUrl, threadsPostSchema, threadsProfileSchema, threadsReplySchema, type ThreadsPost, type ThreadsProfile, type ThreadsReply } from './domain.js';
-import { ThreadsClient, ThreadsHttpError, type ThreadsClientOptions } from './threads.js';
+import { ThreadsClient, ThreadsHttpError, ThreadsResponseTooLargeError, type ThreadsClientOptions } from './threads.js';
 import { isoWithOffset } from './provider-parse.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -153,6 +153,9 @@ async function collectCursorPages<T extends { readonly id: string }>(input: {
 
 function mapError(error: unknown): ProviderError {
   if (error instanceof ProviderError) return error;
+  if (error instanceof ThreadsResponseTooLargeError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The Threads response exceeded the maximum allowed size.');
+  }
   if (error instanceof ThreadsHttpError) {
     if (error.status === 401 || error.status === 403) return new ProviderError('AUTH_EXPIRED', 'Threads authentication has expired.');
     if (error.status === 429) return new ProviderError('RATE_LIMITED', 'Threads rate limit was reached.', error.retryAfter === undefined ? {} : { retry_after: error.retryAfter });

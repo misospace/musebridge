@@ -1,4 +1,5 @@
 import { drainErrorBody } from './error-body.js';
+import { readBoundedJson } from './bounded-body.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
 import { resolveCredentialBaseUrl } from './credential-url.js';
 import { EBAY_MARKETPLACES, ebayMarketplace, DEFAULT_EBAY_MARKETPLACE_ID, type EbayMarketplace } from './ebay-market.js';
@@ -89,6 +90,18 @@ export class EbayHttpError extends Error {
     this.name = 'EbayHttpError';
   }
 }
+
+export class EbayResponseTooLargeError extends Error {
+  constructor() {
+    super('eBay response exceeded the maximum size');
+    this.name = 'EbayResponseTooLargeError';
+  }
+}
+
+// Browse search/item pages are bounded listings, so a legitimate page stays well under this cap.
+const MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024;
+// The OAuth token response is a small JSON object (access_token + expires_in).
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 
 interface TokenResponse {
   access_token?: unknown;
@@ -208,13 +221,13 @@ export class EbayClient {
         // The discarded 401 also gets its body consumed before the retry, or the dropped
         // response would pin its connection exactly like an undrained thrown one (#258).
         // The read has no client-internal timer of its own, exactly like the success-path
-        // json() below: it is bounded by the caller's signal and the backend deadline.
+        // readBoundedJson below: it is bounded by the caller's signal and the backend deadline.
         await drainErrorBody(response);
         token = await this.getToken(signal, true);
         continue;
       }
       if (!response.ok) throw await responseError(response);
-      return response.json();
+      return readBoundedJson(response, MAX_API_RESPONSE_BYTES, () => new EbayResponseTooLargeError());
     }
     throw new EbayHttpError(401);
   }
@@ -261,9 +274,9 @@ export class EbayClient {
           }), deadline]);
           // responseError now consumes the error body, so the same deadline races it here:
           // a stalled error body must not poison the shared refresh any more than a stalled
-          // success body can — that is what the json() await below already covers (#115).
+          // success body can — that is what the readBoundedJson await below already covers (#115).
           if (!response.ok) throw await Promise.race([responseError(response), deadline]);
-          const payload = await Promise.race([response.json() as Promise<TokenResponse>, deadline]);
+          const payload = await Promise.race([readBoundedJson(response, MAX_TOKEN_RESPONSE_BYTES, () => new EbayResponseTooLargeError()) as Promise<TokenResponse>, deadline]);
           if (typeof payload.access_token !== 'string' || !payload.access_token || typeof payload.expires_in !== 'number' || !Number.isFinite(payload.expires_in)) {
             throw new Error('Invalid eBay OAuth token response');
           }

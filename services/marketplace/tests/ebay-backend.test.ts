@@ -128,6 +128,15 @@ describe('EbayShoppingBackend', () => {
     await backend().search(searchInput, signal());
     expect(lastMarketplaceId).toBe('EBAY_US');
   });
+  it('maps an oversized Browse response to UPSTREAM_ERROR', async () => {
+    const stub = new EbayShoppingBackend({ clientId: 'synthetic', clientSecret: 'synthetic', baseUrl: 'http://localhost', fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? Response.json({ access_token: 'synthetic', expires_in: 3600 })
+      : new Response('x'.repeat(2 * 1024 * 1024 + 1), { status: 200 }) });
+    await expect(stub.search(searchInput, signal())).rejects.toMatchObject({
+      code: 'UPSTREAM_ERROR', message: 'The eBay response exceeded the maximum allowed size.'
+    });
+  });
+
   it('rejects a mixed valid/invalid search page and fails closed on a fetch without URL', async () => {
     mode = 'unmappable';
     await expect(backend().search(searchInput, signal())).rejects.toMatchObject({

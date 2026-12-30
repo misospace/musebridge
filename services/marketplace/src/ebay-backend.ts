@@ -1,6 +1,6 @@
 import { ProviderError, type ShoppingBackend } from './backend.js';
 import { productOfferSchema, shippingEvidenceSchema, type ProductOffer } from './domain.js';
-import { EbayClient, EbayHttpError, type EbayClientOptions } from './ebay.js';
+import { EbayClient, EbayHttpError, EbayResponseTooLargeError, type EbayClientOptions } from './ebay.js';
 import type { EbayMarketplace } from './ebay-market.js';
 import { runWithDeadline, validateTimeout } from './timeout.js';
 
@@ -74,6 +74,9 @@ export class EbayShoppingBackend implements ShoppingBackend {
 
 function mapError(error: unknown): ProviderError {
   if (error instanceof ProviderError) return error;
+  if (error instanceof EbayResponseTooLargeError) {
+    return new ProviderError('UPSTREAM_ERROR', 'The eBay response exceeded the maximum allowed size.');
+  }
   if (error instanceof EbayHttpError) {
     if (error.status === 401) return new ProviderError('AUTH_EXPIRED', 'eBay authentication has expired.');
     if (error.status === 404) return new ProviderError('UPSTREAM_ERROR', 'The eBay item was not found.');
