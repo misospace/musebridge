@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { ThreadsClient, ThreadsHttpError } from '../src/threads.js';
+import { ThreadsClient, ThreadsHttpError, ThreadsResponseTooLargeError } from '../src/threads.js';
 
 const options = { accessToken: 'synthetic-token', threadsUserId: 'synthetic-user-id', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // keeps step with MAX_RESPONSE_BYTES in src/threads.ts
+const padToJson = (total: number) => {
+  const shell = '{"id":"synthetic","filler":""}';
+  return `{"id":"synthetic","filler":"${'x'.repeat(total - shell.length)}"}`;
+};
 
 describe('ThreadsClient', () => {
   it('sends the Bearer header, the documented fields list, and threads_user_id in the path', async () => {
@@ -235,6 +241,55 @@ describe('ThreadsClient', () => {
   it('treats a whitespace-only retry-after as no hint, not zero', async () => {
     const client = new ThreadsClient({ ...options, fetchImpl: async () => new Response('', { status: 429, headers: { 'retry-after': '   ' } }) });
     await expect(client.listOwnPosts({ limit: 1 })).rejects.toMatchObject({ status: 429, retryAfter: undefined });
+  });
+
+  it('decodes a valid response at the byte cap', async () => {
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_RESPONSE_BYTES), { status: 200 }) });
+    await expect(client.listOwnPosts({ limit: 1 })).resolves.toMatchObject({ id: 'synthetic' });
+  });
+
+  it('refuses a response one byte over the cap', async () => {
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => new Response(padToJson(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    await expect(client.listOwnPosts({ limit: 1 })).rejects.toBeInstanceOf(ThreadsResponseTooLargeError);
+  });
+
+  it('cancels a chunked stream that crosses the cap when the declared length lies', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x78)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.listOwnPosts({ limit: 1 })).rejects.toBeInstanceOf(ThreadsResponseTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancels an over-length declared body without streaming it', async () => {
+    let cancelled = false;
+    let produced = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_RESPONSE_BYTES + 1) } }) });
+    await expect(client.listOwnPosts({ limit: 1 })).rejects.toBeInstanceOf(ThreadsResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(produced).toBeLessThan(64);
+  });
+
+  it('refuses an over-length declared body when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({ cancel() { return Promise.reject(new Error('synthetic cancel failure')); } });
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_RESPONSE_BYTES + 1) } }) });
+    await expect(client.listOwnPosts({ limit: 1 })).rejects.toBeInstanceOf(ThreadsResponseTooLargeError);
+  });
+
+  it('refuses a chunked stream that crossed the cap when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x78)); },
+      cancel() { return Promise.reject(new Error('synthetic cancel failure')); }
+    });
+    const client = new ThreadsClient({ ...options, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.listOwnPosts({ limit: 1 })).rejects.toBeInstanceOf(ThreadsResponseTooLargeError);
   });
 
   it('validates constructor credentials and restricts the credential destination', () => {

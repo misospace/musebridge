@@ -293,6 +293,13 @@ describe('ThreadsApiBackend', () => {
     await expect(backend().listOwnPosts(postsInput, signal())).resolves.toEqual({ posts: [], truncated: false });
   });
 
+  it('maps an oversized posts response to UPSTREAM_ERROR', async () => {
+    const stub = new ThreadsApiBackend({ accessToken: 'synthetic', threadsUserId: 'synthetic-user-id', baseUrl: 'http://localhost', fetchImpl: async () => new Response('x'.repeat(2 * 1024 * 1024 + 1), { status: 200 }) });
+    await expect(stub.listOwnPosts(postsInput, signal())).rejects.toMatchObject({
+      code: 'UPSTREAM_ERROR', message: 'The Threads response exceeded the maximum allowed size.'
+    });
+  });
+
   it('rejects a posts response without an array data field as schema drift', async () => {
     mode = 'malformed';
     await expect(backend().listOwnPosts(postsInput, signal())).rejects.toMatchObject({

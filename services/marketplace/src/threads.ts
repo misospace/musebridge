@@ -1,6 +1,7 @@
 import { drainErrorBody } from './error-body.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
 import { resolveCredentialBaseUrl } from './credential-url.js';
+import { readBoundedJson } from './bounded-body.js';
 
 export interface ThreadsClientOptions {
   accessToken: string;
@@ -32,6 +33,16 @@ export class ThreadsHttpError extends Error {
     this.name = 'ThreadsHttpError';
   }
 }
+
+export class ThreadsResponseTooLargeError extends Error {
+  constructor() {
+    super('Threads response exceeded the maximum size');
+    this.name = 'ThreadsResponseTooLargeError';
+  }
+}
+
+// Bounded cursor pages hold at most a limit's worth of posts, so a legitimate page stays well under this cap.
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export class ThreadsClient {
   private readonly baseUrl: string;
@@ -128,7 +139,7 @@ export class ThreadsClient {
       signal
     });
     if (!response.ok) throw await responseError(response);
-    return response.json();
+    return readBoundedJson(response, MAX_RESPONSE_BYTES, () => new ThreadsResponseTooLargeError());
   }
 }
 

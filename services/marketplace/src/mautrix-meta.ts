@@ -6,6 +6,7 @@ import {
   type ConversationMessage
 } from './domain.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
+import { readBoundedJson } from './bounded-body.js';
 
 /**
  * HTTP client for the isolated `mautrix-meta` transport service (#195).
@@ -275,6 +276,18 @@ export interface MautrixMetaClientOptions {
   serviceToken?: string;
 }
 
+export class MautrixMetaResponseTooLargeError extends Error {
+  constructor() {
+    super('mautrix-meta response exceeded the maximum size');
+    this.name = 'MautrixMetaResponseTooLargeError';
+  }
+}
+
+// Wire schemas cap at 100 threads / 200 messages x 2000-char text, so the worst legitimate page is well under this cap.
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+// The typed error body carries a code and a message of at most 256 chars.
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+
 export class MautrixMetaHttpError extends Error {
   constructor(
     readonly status: number,
@@ -356,7 +369,7 @@ export class MautrixMetaClient {
       signal
     });
     if (!response.ok) throw await responseError(response);
-    return response.json();
+    return readBoundedJson(response, MAX_RESPONSE_BYTES, () => new MautrixMetaResponseTooLargeError());
   }
 }
 
@@ -370,7 +383,7 @@ async function responseError(response: Response): Promise<MautrixMetaHttpError> 
   let code: MautrixMetaErrorCode | 'unknown' = 'unknown';
   let retryAfter: number | undefined;
   try {
-    const parsed = metaErrorBodySchema.safeParse(await response.json());
+    const parsed = metaErrorBodySchema.safeParse(await readBoundedJson(response, MAX_ERROR_RESPONSE_BYTES, () => new MautrixMetaResponseTooLargeError()));
     if (parsed.success) {
       code = parsed.data.error.code;
       retryAfter = parsed.data.error.retry_after;

@@ -4,6 +4,7 @@ import {
   MautrixMetaClient,
   MautrixMetaContractError,
   MautrixMetaHttpError,
+  MautrixMetaResponseTooLargeError,
   isLoopbackTransportHost,
   isValidMautrixMetaServiceToken,
   resolveMetaTransportBaseUrl
@@ -12,6 +13,9 @@ import {
 const baseUrl = 'http://127.0.0.1:9000';
 const serviceToken = 'synth-service-token';
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+const MAX_RESPONSE_BYTES = 1024 * 1024; // keeps step with MAX_RESPONSE_BYTES in src/mautrix-meta.ts
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024; // keeps step with MAX_ERROR_RESPONSE_BYTES in src/mautrix-meta.ts
 
 const threadRow = { thread_id: 'synth-meta-thread-001', preview: 'Synthetic list preview.' };
 const messageRow = { sender: 'other', text: 'Synthetic tail message.', sent_at: '2025-03-01T10:00:00.000Z' };
@@ -283,6 +287,70 @@ describe('MautrixMetaClient', () => {
   it('drops a garbage retry-after header instead of fabricating a hint', async () => {
     const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ok({ error: { code: 'rate_limited', message: 'Synthetic rate limit.' } }, 429, { 'retry-after': 'later' }) });
     await expect(client.listThreads(5)).rejects.toMatchObject({ status: 429, code: 'rate_limited', retryAfter: undefined });
+  });
+
+  it('refuses a success body over the cap on listThreads', async () => {
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    await expect(client.listThreads(5)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+  });
+
+  it('refuses a success body over the cap on readThreadTail', async () => {
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    await expect(client.readThreadTail('synth-meta-thread-001')).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+  });
+
+  it('cancels a chunked stream that crosses the cap when the declared length lies', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x78)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.listThreads(5)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancels an over-length declared body without streaming it', async () => {
+    let cancelled = false;
+    let produced = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_RESPONSE_BYTES + 1) } }) });
+    await expect(client.listThreads(5)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(produced).toBeLessThan(64);
+  });
+
+  it('refuses a success body over the cap on backfillThread', async () => {
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    await expect(client.backfillThread('synth-meta-thread-001', 1_700_000_000_000, 10)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+  });
+
+  it('keeps the status as an unknown typed failure when a chunked error body exceeds the error cap', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(64 * 1024).fill(0x78)); }
+    });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ({ ok: false, status: 400, headers: new Headers(), body: stream } as unknown as Response) });
+    const error = await client.listThreads(5).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(MautrixMetaHttpError);
+    expect(error).not.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+    if (error instanceof MautrixMetaHttpError) {
+      expect(error.status).toBe(400);
+      expect(error.code).toBe('unknown');
+    }
+  });
+
+  it('keeps the status as an unknown typed failure when the error body exceeds the error cap', async () => {
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_ERROR_RESPONSE_BYTES + 1), { status: 400 }) });
+    const error = await client.listThreads(5).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(MautrixMetaHttpError);
+    expect(error).not.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+    if (error instanceof MautrixMetaHttpError) {
+      expect(error.status).toBe(400);
+      expect(error.code).toBe('unknown');
+    }
   });
 
   it('sends the service credential as a Bearer authorization header on every route', async () => {

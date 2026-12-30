@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { EbayClient, EbayHttpError, buildEndUserContextHeader, validateEbayDeliveryDestination, type EbayDeliveryDestination } from '../src/ebay.js';
+import { EbayClient, EbayHttpError, EbayResponseTooLargeError, buildEndUserContextHeader, validateEbayDeliveryDestination, type EbayDeliveryDestination } from '../src/ebay.js';
 
 const options = { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', baseUrl: 'http://localhost' };
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+const MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024; // keeps step with MAX_API_RESPONSE_BYTES in src/ebay.ts
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024; // keeps step with MAX_TOKEN_RESPONSE_BYTES in src/ebay.ts
+const padToJson = (total: number) => {
+  const shell = '{"id":"synthetic","filler":""}';
+  return `{"id":"synthetic","filler":"${'x'.repeat(total - shell.length)}"}`;
+};
 
 describe('EbayClient', () => {
   it('caches an application token across calls', async () => {
@@ -261,11 +268,9 @@ describe('EbayClient', () => {
     const client = new EbayClient({ ...options, tokenRequestTimeoutMs: 100, fetchImpl: async (input) => {
       if (String(input).includes('/oauth2/token')) {
         tokenCalls++;
-        // Headers arrive, the body never finishes: json() would hang forever on its own.
+        // Headers arrive, the body never finishes: the bounded body read would hang forever on its own.
         if (tokenCalls === 1) {
-          const response = new Response(new ReadableStream({ start() {} }), { status: 200 });
-          const readJson = response.json.bind(response);
-          response.json = () => { bodyRead = true; return readJson(); };
+          const response = new Response(new ReadableStream({ pull() { bodyRead = true; } }), { status: 200 });
           stalledResponse = response;
           return response;
         }
@@ -332,6 +337,93 @@ describe('EbayClient', () => {
     // performs a fresh OAuth fetch instead of joining the rejected one forever.
     await expect(client.searchItems('synthetic', { limit: 1 })).resolves.toBeDefined();
     expect(tokenCalls).toBe(2);
+  });
+
+  it('decodes a valid API response at the byte cap', async () => {
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : new Response(padToJson(MAX_API_RESPONSE_BYTES), { status: 200 }) });
+    await expect(client.getItemByLegacyId('123')).resolves.toMatchObject({ id: 'synthetic' });
+  });
+
+  it('refuses an API response one byte over the cap', async () => {
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : new Response(padToJson(MAX_API_RESPONSE_BYTES + 1), { status: 200 }) });
+    await expect(client.getItemByLegacyId('123')).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+  });
+
+  it('cancels a chunked API stream that crosses the cap when the declared length lies', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x78)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getItemByLegacyId('123')).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancels an over-length declared API body without streaming it', async () => {
+    let cancelled = false;
+    let produced = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
+      cancel() { cancelled = true; }
+    });
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : new Response(stream, { status: 200, headers: { 'content-length': String(MAX_API_RESPONSE_BYTES + 1) } }) });
+    await expect(client.getItemByLegacyId('123')).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+    expect(cancelled).toBe(true);
+    expect(produced).toBeLessThan(64);
+  });
+
+  it('refuses a token response over the token byte cap', async () => {
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? new Response(JSON.stringify({ access_token: 'x'.repeat(MAX_TOKEN_RESPONSE_BYTES), expires_in: 3600 }), { status: 200 })
+      : ok({ itemSummaries: [] }) });
+    await expect(client.searchItems('synthetic', { limit: 1 })).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+  });
+
+  it('decodes a token response at the token byte cap', async () => {
+    const tokenBody = JSON.stringify({ access_token: 'synthetic', expires_in: 3600, filler: '' });
+    const padded = `{"access_token":"synthetic","expires_in":3600,"filler":"${'x'.repeat(MAX_TOKEN_RESPONSE_BYTES - tokenBody.length)}"}`;
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? new Response(padded, { status: 200 })
+      : ok({ itemSummaries: [] }) });
+    await expect(client.searchItems('synthetic', { limit: 1 })).resolves.toEqual({ itemSummaries: [] });
+  });
+
+  it('refuses a chunked token response that crosses the token byte cap', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(64 * 1024).fill(0x78)); }
+    });
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response)
+      : ok({ itemSummaries: [] }) });
+    await expect(client.searchItems('synthetic', { limit: 1 })).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+  });
+
+  it('refuses an over-length declared API body when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({ cancel() { return Promise.reject(new Error('synthetic cancel failure')); } });
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : new Response(stream, { status: 200, headers: { 'content-length': String(MAX_API_RESPONSE_BYTES + 1) } }) });
+    await expect(client.getItemByLegacyId('123')).rejects.toBeInstanceOf(EbayResponseTooLargeError);
+  });
+
+  it('refuses a chunked API stream that crossed the cap when cancelling it fails', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024).fill(0x78)); },
+      cancel() { return Promise.reject(new Error('synthetic cancel failure')); }
+    });
+    const client = new EbayClient({ ...options, fetchImpl: async (input) => String(input).includes('/oauth2/token')
+      ? ok({ access_token: 'synthetic', expires_in: 3600 })
+      : ({ ok: true, status: 200, headers: new Headers(), body: stream } as unknown as Response) });
+    await expect(client.getItemByLegacyId('123')).rejects.toBeInstanceOf(EbayResponseTooLargeError);
   });
 
   it('validates the token request timeout option', () => {
