@@ -584,7 +584,259 @@
         "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }",
         "probes": [
           {
-            "label": "supported currency USD",
+            "label": "supported currency AED",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AFN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ALL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ANG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AOA",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ARS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AUD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AWG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AZN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BAM",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BBD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BDT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BGN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BHD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BIF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BOB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BRL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BSD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BTN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BWP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BYN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CDF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CHF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CLP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CNY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency COP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CRC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CUC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CUP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CVE",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CZK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DJF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DKK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency EGP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ERN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ETB",
             "outcome": {
               "ok": true
             }
@@ -596,7 +848,709 @@
             }
           },
           {
-            "label": "supported currency at the registry end",
+            "label": "supported currency FJD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency FKP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GBP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GEL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GHS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GIP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GNF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GTQ",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HKD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HNL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HRK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HTG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HUF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IDR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ILS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency INR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IQD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IRR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ISK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JOD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JPY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KES",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KGS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KHR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KMF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KPW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KRW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KWD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KZT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LAK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LBP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LKR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LRD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LSL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MDL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MGA",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MKD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MMK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MNT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MRU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MUR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MVR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MWK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MXN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MYR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MZN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NGN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NIO",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NOK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NPR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency OMR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PAB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PEN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PGK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PHP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PKR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PLN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PYG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency QAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RON",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RSD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RUB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RWF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SBD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SCR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SDG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SEK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SGD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SHP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SLE",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SLL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SOS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SRD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SSP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency STN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SVC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SYP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SZL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency THB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TJS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TMT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TRY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TTD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TWD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TZS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UAH",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UGX",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency USD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UYU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UZS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VES",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VUV",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency WST",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XAF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XCD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XCG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XDR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XOF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XPF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XSU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency YER",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZMW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZWG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZWL",
             "outcome": {
               "ok": true
             }
@@ -627,6 +1581,42 @@
           },
           {
             "label": "metal unit-of-account code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "excluded unit-of-account code CLF",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "excluded unit-of-account code MXV",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "test currency code",
             "outcome": {
               "issues": [
                 {
@@ -843,7 +1833,259 @@
         "predicate": "function isIso4217Currency(value) { return typeof value === \"string\" && ISO_4217_CURRENCIES.has(value); }",
         "probes": [
           {
-            "label": "supported currency USD",
+            "label": "supported currency AED",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AFN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ALL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ANG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AOA",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ARS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AUD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AWG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency AZN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BAM",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BBD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BDT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BGN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BHD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BIF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BOB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BRL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BSD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BTN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BWP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BYN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency BZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CDF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CHF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CLP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CNY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency COP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CRC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CUC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CUP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CVE",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency CZK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DJF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DKK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency DZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency EGP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ERN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ETB",
             "outcome": {
               "ok": true
             }
@@ -855,7 +2097,709 @@
             }
           },
           {
-            "label": "supported currency at the registry end",
+            "label": "supported currency FJD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency FKP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GBP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GEL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GHS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GIP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GNF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GTQ",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency GYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HKD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HNL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HRK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HTG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency HUF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IDR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ILS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency INR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IQD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency IRR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ISK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JMD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JOD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency JPY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KES",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KGS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KHR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KMF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KPW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KRW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KWD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency KZT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LAK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LBP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LKR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LRD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LSL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency LYD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MDL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MGA",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MKD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MMK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MNT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MRU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MUR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MVR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MWK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MXN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MYR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency MZN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NAD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NGN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NIO",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NOK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NPR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency NZD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency OMR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PAB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PEN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PGK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PHP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PKR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PLN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency PYG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency QAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RON",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RSD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RUB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency RWF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SBD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SCR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SDG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SEK",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SGD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SHP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SLE",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SLL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SOS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SRD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SSP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency STN",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SVC",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SYP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency SZL",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency THB",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TJS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TMT",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TOP",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TRY",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TTD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TWD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency TZS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UAH",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UGX",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency USD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UYU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency UZS",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VES",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VND",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency VUV",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency WST",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XAF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XCD",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XCG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XDR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XOF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XPF",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency XSU",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency YER",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZAR",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZMW",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZWG",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "supported currency ZWL",
             "outcome": {
               "ok": true
             }
@@ -886,6 +2830,42 @@
           },
           {
             "label": "metal unit-of-account code",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "excluded unit-of-account code CLF",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "excluded unit-of-account code MXV",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "currency must be a supported ISO 4217 currency code"
+                }
+              ]
+            }
+          },
+          {
+            "label": "test currency code",
             "outcome": {
               "issues": [
                 {

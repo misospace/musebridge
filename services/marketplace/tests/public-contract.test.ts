@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { SCHEMA_VERSION, SERVICE_VERSION } from '../src/domain.js';
+import { ISO_4217_CURRENCIES, SCHEMA_VERSION, SERVICE_VERSION } from '../src/domain.js';
 import { TOOLS } from '../src/tools.js';
 
 const serviceDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -223,11 +223,10 @@ function runProbe(schema: z.ZodType, value: unknown): ProbeResult {
 // its existence and location structurally (predicate source for a `.refine`, which still only
 // names the constants and helpers it closes over) and pins its behavior with probes instead.
 // Every rule gets probes on both sides of its boundary — the largest accepted value and the
-// first refused one for a threshold, every host root and lookalike for an allowlist, the
-// registry member and the excluded code for a currency — so changing a constant, helper, or
-// registry that the predicate merely references flips a recorded probe outcome instead of
-// passing under the existing version. The bijection test refuses a probed-kind site without
-// probes and a probe without a site, so the coverage stays complete as schemas grow.
+// first refused one for a threshold, every host root and lookalike for an allowlist, and every
+// registry member plus the excluded codes for a currency. Changing a constant, helper, or
+// registry the predicate merely references flips a recorded probe outcome. The bijection test
+// refuses a probed-kind site without probes and a probe without a site, so coverage stays complete.
 const PROBE_TOKEN = 'a'.repeat(16);
 const PROBE_DIGEST = 'a'.repeat(64);
 
@@ -305,22 +304,25 @@ const HTTP_URL_PROBES: ReadonlyArray<Probe> = [
   { label: 'unparseable url', value: 'not-a-url' }
 ];
 
+const sortedCurrencies = [...ISO_4217_CURRENCIES].sort();
+
 const CURRENCY_PROBES: ReadonlyArray<Probe> = [
-  { label: 'supported currency USD', value: 'USD' },
-  { label: 'supported currency EUR', value: 'EUR' },
-  { label: 'supported currency at the registry end', value: 'ZWG' },
+  ...sortedCurrencies.map((code) => ({ label: `supported currency ${code}`, value: code })),
   { label: 'well-formed but unsupported currency', value: 'ABC' },
   { label: 'pseudo currency code', value: 'XXX' },
   { label: 'metal unit-of-account code', value: 'XAU' },
+  { label: 'excluded unit-of-account code CLF', value: 'CLF' },
+  { label: 'excluded unit-of-account code MXV', value: 'MXV' },
+  { label: 'test currency code', value: 'XTS' },
   { label: 'lower-case currency', value: 'usd' }
 ];
 
 const CURRENCY_PREPARE_PROBES: ReadonlyArray<Probe> = [
-  { label: 'supported currency', value: 'USD' },
-  { label: 'lower-case supported currency', value: 'usd' },
-  { label: 'lower-case supported currency at the registry end', value: 'zwg' },
+  ...sortedCurrencies.map((code) => ({ label: `lower-case supported currency ${code}`, value: code.toLowerCase() })),
   { label: 'well-formed but unsupported currency', value: 'ABC' },
-  { label: 'pseudo currency code', value: 'XXX' }
+  { label: 'lower-case well-formed but unsupported currency', value: 'abc' },
+  { label: 'pseudo currency code', value: 'XXX' },
+  { label: 'lower-case pseudo currency code', value: 'xxx' }
 ];
 
 const SELLER_IMAGE_PROBES: ReadonlyArray<Probe> = [
@@ -697,6 +699,13 @@ describe('public contract snapshot', () => {
 });
 
 describe('runtime constraint inventory', () => {
+  it('probes every member of the ISO 4217 currency registry', () => {
+    const strictValues = new Set(CURRENCY_PROBES.map((probe) => probe.value));
+    for (const code of ISO_4217_CURRENCIES) expect(strictValues.has(code)).toBe(true);
+    const prepareValues = new Set(CURRENCY_PREPARE_PROBES.map((probe) => probe.value));
+    for (const code of ISO_4217_CURRENCIES) expect(prepareValues.has(code.toLowerCase())).toBe(true);
+  });
+
   it('records the fetch-by-reference arity rule the JSON schema cannot represent', () => {
     const tool = buildContract().find((entry) => entry.name === 'events_fetch');
     const arity = tool?.constraints.input.find((entry) => entry.kind === 'refine');

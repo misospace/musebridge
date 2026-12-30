@@ -1222,7 +1222,7 @@ export type OwnListingStatus = typeof OWN_LISTING_STATUSES[number];
 // (`XAU`, `CLF`, `MXV`) that are not pricing currencies, and fabricated tokens. Validation only — a
 // code is never rewritten. Shared by the own-listings read and the prepare input + canonical payload
 // so the read, the submission, and the digest-bound draft cannot drift apart.
-const ISO_4217_CURRENCIES: ReadonlySet<string> = new Set([
+export const ISO_4217_CURRENCIES: ReadonlySet<string> = new Set([
   'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD',
   'AWG', 'AZN', 'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF',
   'BMD', 'BND', 'BOB', 'BRL', 'BSD', 'BTN', 'BWP', 'BYN',
