@@ -72,7 +72,9 @@ const fetchByReferenceInput = (idSchema: z.ZodString) => z.object({
 // because Browse also issues RESTful `v1|...|...` ids.
 const providerItemIdSchema = z.string().min(1).max(MAX_LISTING_ID_LENGTH).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
-const isoDateTimeSchema = z.string().datetime({ offset: true });
+// Length-bounded so a wire field carrying one stays finitely sized: the date-time shape
+// itself allows unbounded fractional digits, which would defeat any byte cap sized on it.
+const isoDateTimeSchema = z.string().datetime({ offset: true }).max(64);
 
 // The thread-id grammar, owned beside the schema that enforces it, so the tool contract and the
 // provider-route validation cannot drift. (In-page extractors restate it by necessity: an

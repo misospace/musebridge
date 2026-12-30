@@ -14,7 +14,8 @@ const baseUrl = 'http://127.0.0.1:9000';
 const serviceToken = 'synth-service-token';
 const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
 
-const MAX_RESPONSE_BYTES = 1024 * 1024; // keeps step with MAX_RESPONSE_BYTES in src/mautrix-meta.ts
+const MAX_THREAD_LIST_RESPONSE_BYTES = 1024 * 1024; // keeps step with MAX_THREAD_LIST_RESPONSE_BYTES in src/mautrix-meta.ts
+const MAX_MESSAGES_RESPONSE_BYTES = 3 * 1024 * 1024; // keeps step with MAX_MESSAGES_RESPONSE_BYTES in src/mautrix-meta.ts
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024; // keeps step with MAX_ERROR_RESPONSE_BYTES in src/mautrix-meta.ts
 
 const threadRow = { thread_id: 'synth-meta-thread-001', preview: 'Synthetic list preview.' };
@@ -290,12 +291,12 @@ describe('MautrixMetaClient', () => {
   });
 
   it('refuses a success body over the cap on listThreads', async () => {
-    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_THREAD_LIST_RESPONSE_BYTES + 1), { status: 200 }) });
     await expect(client.listThreads(5)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
   });
 
   it('refuses a success body over the cap on readThreadTail', async () => {
-    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_MESSAGES_RESPONSE_BYTES + 1), { status: 200 }) });
     await expect(client.readThreadTail('synth-meta-thread-001')).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
   });
 
@@ -317,15 +318,64 @@ describe('MautrixMetaClient', () => {
       pull(controller) { produced += 1; controller.enqueue(new Uint8Array(1024)); },
       cancel() { cancelled = true; }
     });
-    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_RESPONSE_BYTES + 1) } }) });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-length': String(MAX_THREAD_LIST_RESPONSE_BYTES + 1) } }) });
     await expect(client.listThreads(5)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
     expect(cancelled).toBe(true);
     expect(produced).toBeLessThan(64);
   });
 
   it('refuses a success body over the cap on backfillThread', async () => {
-    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_RESPONSE_BYTES + 1), { status: 200 }) });
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => new Response('x'.repeat(MAX_MESSAGES_RESPONSE_BYTES + 1), { status: 200 }) });
     await expect(client.backfillThread('synth-meta-thread-001', 1_700_000_000_000, 10)).rejects.toBeInstanceOf(MautrixMetaResponseTooLargeError);
+  });
+
+  // Worst-case wire pages: 200 rows at the schema maxima (2000-char text, 128-char sender
+  // name). Japanese text is three UTF-8 bytes per character, and a control character
+  // JSON-escapes to six bytes per character; either encoding puts a valid page over 1 MiB.
+  it('accepts worst-case tail and backfill pages over 1 MiB', async () => {
+    const startMs = Date.parse('2025-03-01T00:00:00.000Z');
+    const maxPage = (fill: string, kind: 'tail' | 'backfill') => {
+      const messages = Array.from({ length: 200 }, (_, index) => ({
+        sender: 'other' as const,
+        sender_name: fill.repeat(128),
+        text: fill.repeat(2000),
+        sent_at: new Date(startMs + index * 1000).toISOString()
+      }));
+      return kind === 'tail'
+        ? { messages, coverage: { window: 'tail', scanned_rows: 200, truncated: true } }
+        : { messages, coverage: { window: 'backfill', scanned_rows: 200, has_more_before: true } };
+    };
+    for (const fill of ['あ', '\u0001']) {
+      for (const kind of ['tail', 'backfill'] as const) {
+        const body = maxPage(fill, kind);
+        const encodedBytes = new TextEncoder().encode(JSON.stringify(body)).length;
+        expect(encodedBytes).toBeGreaterThan(1024 * 1024);
+        expect(encodedBytes).toBeLessThanOrEqual(MAX_MESSAGES_RESPONSE_BYTES);
+        const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ok(body) });
+        if (kind === 'tail') {
+          await expect(client.readThreadTail('synth-meta-thread-001')).resolves.toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ text: fill.repeat(2000) })]) });
+        } else {
+          await expect(client.backfillThread('synth-meta-thread-001', Date.parse('2025-03-01T00:04:00.000Z'), 50)).resolves.toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ text: fill.repeat(2000) })]) });
+        }
+      }
+    }
+  });
+
+  // Worst-case thread-list page: 100 threads, each with 8 participants of 128 chars, a
+  // 280-char preview, and a 128-char item_id, all control-filled (six encoded bytes each).
+  it('accepts a worst-case thread list page under the 1 MiB cap', async () => {
+    const body = {
+      threads: Array.from({ length: 100 }, (_, index) => ({
+        thread_id: `synth-thread-${String(index).padStart(3, '0')}`,
+        participants: Array.from({ length: 8 }, () => '\u0001'.repeat(128)),
+        preview: '\u0001'.repeat(280),
+        item_id: '\u0001'.repeat(128)
+      })),
+      truncated: true
+    };
+    expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThanOrEqual(MAX_THREAD_LIST_RESPONSE_BYTES);
+    const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ok(body) });
+    await expect(client.listThreads(20)).resolves.toMatchObject({ threads: expect.arrayContaining([expect.objectContaining({ thread_id: 'synth-thread-099' })]) });
   });
 
   it('keeps the status as an unknown typed failure when a chunked error body exceeds the error cap', async () => {
