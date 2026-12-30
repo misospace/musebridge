@@ -1,3 +1,6 @@
+// Imported first: it patches the superRefine method before the contract schemas are built so the
+// inventory can record each closure's source.
+import { capturedSuperRefineSource } from './super-refine-source-capture.js';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +171,10 @@ function collectConstraints(schema: z.ZodType, path: string, seen: Set<unknown>,
     if (Array.isArray(checkDef.path)) entry.issuePath = [...(checkDef.path as string[])];
     const fn = checkDef.fn;
     if (typeof fn === 'function') entry.predicate = normalizePredicateSource(String(fn));
+    else if (checkKind(kind, checkDef) === 'superRefine') {
+      const captured = capturedSuperRefineSource(schema);
+      if (captured !== undefined) entry.predicate = normalizePredicateSource(captured);
+    }
     out.push({ entry, owner: schema });
   }
   const type = def.type;
@@ -220,13 +227,14 @@ function runProbe(schema: z.ZodType, value: unknown): ProbeResult {
 }
 
 // A refine or superRefine predicate is a closure zod cannot serialize, so the inventory records
-// its existence and location structurally (predicate source for a `.refine`, which still only
-// names the constants and helpers it closes over) and pins its behavior with probes instead.
-// Every rule gets probes on both sides of its boundary — the largest accepted value and the
-// first refused one for a threshold, every host root and lookalike for an allowlist, and every
-// registry member plus the excluded codes for a currency. Changing a constant, helper, or
-// registry the predicate merely references flips a recorded probe outcome. The bijection test
-// refuses a probed-kind site without probes and a probe without a site, so coverage stays complete.
+// its source — the `.refine` predicate directly, the `.superRefine` closure as captured when the
+// schema was built — and pins its behavior with probes. The source still only names the constants
+// and helpers a predicate closes over, so every rule also gets probes on both sides of its
+// boundary — the largest accepted value and the first refused one for a threshold, every host root
+// and lookalike for an allowlist, and every registry member plus the excluded codes for a currency.
+// Changing a constant, helper, or registry the predicate merely references flips a recorded probe
+// outcome. The bijection test refuses a probed-kind site without probes, a probe without a site,
+// and a superRefine site without a recorded closure source, so coverage stays complete.
 const PROBE_TOKEN = 'a'.repeat(16);
 const PROBE_DIGEST = 'a'.repeat(64);
 
@@ -727,6 +735,22 @@ describe('runtime constraint inventory', () => {
     expect(sites.map((site) => site.entry)).not.toEqual(invertedSites.map((site) => site.entry));
   });
 
+  it('detects a superRefine rule change the JSON schema cannot represent', () => {
+    const shape = () => z.object({ items: z.array(z.string()) });
+    const first = shape().superRefine((value, ctx) => {
+      if (value.items.length > 1) ctx.addIssue({ code: 'custom', message: 'too many items' });
+    });
+    const second = shape().superRefine((value, ctx) => {
+      if (value.items.length > 2) ctx.addIssue({ code: 'custom', message: 'too many items' });
+    });
+    expect(z.toJSONSchema(first)).toEqual(z.toJSONSchema(second));
+    const firstSites: ConstraintSite[] = [];
+    collectConstraints(first, '', new Set(), firstSites);
+    const secondSites: ConstraintSite[] = [];
+    collectConstraints(second, '', new Set(), secondSites);
+    expect(firstSites.map((site) => site.entry)).not.toEqual(secondSites.map((site) => site.entry));
+  });
+
   it('pins every refine and superRefine constraint with a behavioral probe', () => {
     const pinned = new Set<string>();
     for (const tool of buildContract()) {
@@ -738,6 +762,9 @@ describe('runtime constraint inventory', () => {
           expect(probes.length).toBeGreaterThan(0);
           expect(probes.some((probe) => 'ok' in probe.outcome)).toBe(true);
           expect(probes.some((probe) => !('ok' in probe.outcome))).toBe(true);
+          if (entry.kind === 'superRefine') {
+            expect(entry.predicate, `superRefine site ${tool.name}:${side}:${entry.path} has no captured closure source`).toBeTypeOf('string');
+          }
         }
       }
     }

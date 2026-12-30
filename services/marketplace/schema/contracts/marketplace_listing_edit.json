@@ -377,6 +377,7 @@
       {
         "path": "",
         "kind": "superRefine",
+        "predicate": "(input, ctx) => { if (input.changes.images !== undefined && input.expected.images === undefined) { ctx.addIssue({ code: \"custom\", message: \"a photo-set replacement must declare the old photo set it replaces\", path: [\"expected\", \"images\"] }); } }",
         "probes": [
           {
             "label": "title-only edit",
@@ -1733,6 +1734,7 @@
       {
         "path": "anyOf[0]",
         "kind": "superRefine",
+        "predicate": "(result, ctx) => { if (result.status === \"edited\") { if (result.listing === null) { ctx.addIssue({ code: \"custom\", message: \"an edited result must carry the updated listing record\", path: [\"listing\"] }); }; if (result.reconciliation !== undefined) { ctx.addIssue({ code: \"custom\", message: \"a confirmed edit has nothing to reconcile before retry\", path: [\"reconciliation\"] }); } }; if (result.status === \"unknown\") { if (result.listing !== null) { ctx.addIssue({ code: \"custom\", message: \"an unknown result cannot name a listing state it did not confirm\", path: [\"listing\"] }); }; if (result.reconciliation !== \"reconcile_before_retry\") { ctx.addIssue({ code: \"custom\", message: \"an unknown result must tell the caller to reconcile before any retry\", path: [\"reconciliation\"] }); } } }",
         "probes": [
           {
             "label": "confirmed edit",
@@ -1799,6 +1801,7 @@
       {
         "path": "anyOf[0].listing",
         "kind": "superRefine",
+        "predicate": "(listing, ctx) => { if (listing.status === \"draft\" && listing.url !== null) { ctx.addIssue({ code: \"custom\", message: \"a draft listing cannot carry a public url\", path: [\"url\"] }); } }",
         "probes": [
           {
             "label": "published edited listing",

@@ -316,6 +316,7 @@
       {
         "path": "anyOf[0].reputation",
         "kind": "superRefine",
+        "predicate": "(value, ctx) => { if (value.rating !== null && (value.rating_count === null || value.rating_count === 0)) { ctx.addIssue({ code: \"custom\", message: \"a rating requires a verified positive rating_count\", path: [\"rating\"] }); }; if (value.rating_count === 0 && value.feedback.length > 0) { ctx.addIssue({ code: \"custom\", message: \"a verified-empty rating count contradicts non-empty feedback\", path: [\"feedback\"] }); } }",
         "probes": [
           {
             "label": "rated reputation",

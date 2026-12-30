@@ -374,6 +374,7 @@
       {
         "path": "anyOf[0]",
         "kind": "superRefine",
+        "predicate": "(page, ctx) => { if (page.listings.length + page.unavailable_ids.length > MAX_SAVED_LISTINGS_WINDOW) { ctx.addIssue({ code: \"custom\", message: \"a page may examine at most 20 saved entries across listings and unavailable_ids combined\", path: [\"listings\"] }); }; if (page.next_cursor !== null && !isSavedListingsCursor(page.next_cursor)) { ctx.addIssue({ code: \"custom\", message: \"next_cursor must be a canonical opaque continuation token\", path: [\"next_cursor\"] }); }; if (page.coverage === \"complete\" && page.next_cursor !== null) { ctx.addIssue({ code: \"custom\", message: \"a complete page cannot carry a continuation cursor\", path: [\"next_cursor\"] }); } }",
         "probes": [
           {
             "label": "complete page without a cursor",

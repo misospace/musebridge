@@ -139,27 +139,66 @@ describe('schema change ledger script', () => {
         expect(readEntry(branchA.dir, 'feature-alpha').version).toBe('1.28.0');
         expect(readGenerated(branchA.dir)).toContain("'1.28.0'");
 
-        const mergedBase = createBase();
-        writeEntry(mergedBase, releasedEntry);
-        writeEntry(mergedBase, { change: 'feature-alpha', kind: 'additive', version: '1.28.0', summary: 'An additive change.' });
-        writeContract(mergedBase, '{"tools":[]}\n');
-
+        // Branch B starts from the same base and is assigned independently, so both branches
+        // claim 1.28.0 and both edit the one generated version file.
         withSandbox((branchB) => {
           writeEntry(branchB.dir, releasedEntry);
-          writeEntry(branchB.dir, { change: 'feature-alpha', kind: 'additive', version: '1.28.0', summary: 'An additive change.' });
           writeContract(branchB.dir, '{"tools":[]}\n');
-          writeGenerated(branchB.dir, '1.28.0');
+          writeGenerated(branchB.dir, '1.27.0');
           writeEntry(branchB.dir, { change: 'feature-beta', kind: 'additive', summary: 'Another additive change.' });
 
-          const assignB = branchB.run(['--assign', '--base-dir', mergedBase]);
+          const assignB = branchB.run(['--assign', '--base-dir', baseDir]);
           expect(assignB.status).toBe(0);
-          expect(readEntry(branchB.dir, 'feature-beta').version).toBe('1.29.0');
-          // The branch never edits feature-alpha, so the two ledger files never contend.
-          expect(readEntry(branchB.dir, 'feature-alpha').version).toBe('1.28.0');
-          expect(readEntry(branchA.dir, 'feature-alpha').version).toBe('1.28.0');
-        });
+          expect(readEntry(branchB.dir, 'feature-beta').version).toBe('1.28.0');
+          expect(readGenerated(branchB.dir)).toContain("'1.28.0'");
 
-        rmSync(mergedBase, { recursive: true, force: true });
+          // Once branch A is integrated, assigning against the new base first requires the
+          // published entry to be present locally, so the branch merges the base in first.
+          const mergedBase = createBase();
+          writeEntry(mergedBase, releasedEntry);
+          writeEntry(mergedBase, { change: 'feature-alpha', kind: 'additive', version: '1.28.0', summary: 'An additive change.' });
+          writeContract(mergedBase, '{"tools":[]}\n');
+
+          withSandbox((stale) => {
+            writeEntry(stale.dir, releasedEntry);
+            writeContract(stale.dir, '{"tools":[]}\n');
+            writeGenerated(stale.dir, '1.28.0');
+            writeEntry(stale.dir, { change: 'feature-beta', kind: 'additive', version: '1.28.0', summary: 'Another additive change.' });
+
+            const staleAssign = stale.run(['--assign', '--base-dir', mergedBase]);
+            expect(staleAssign.status).toBe(1);
+            expect(staleAssign.stderr).toContain('missing from the change ledger');
+          });
+
+          // Merging the integrated base into branch B brings feature-alpha in; both sides wrote
+          // the same generated version, so the version file merges cleanly. The assignment
+          // against the new base then rewrites the duplicate claim.
+          writeEntry(branchB.dir, { change: 'feature-alpha', kind: 'additive', version: '1.28.0', summary: 'An additive change.' });
+
+          const reassign = branchB.run(['--assign', '--base-dir', mergedBase]);
+          expect(reassign.status).toBe(0);
+          expect(readEntry(branchB.dir, 'feature-beta').version).toBe('1.29.0');
+          expect(readEntry(branchB.dir, 'feature-alpha').version).toBe('1.28.0');
+          expect(readGenerated(branchB.dir)).toContain("'1.29.0'");
+
+          const recheck = branchB.run(['--check', '--base-dir', mergedBase]);
+          expect(recheck.status).toBe(0);
+
+          // The integrated result — the new base plus branch B's reassigned entry and generated
+          // file — is a valid ledger in which no version is claimed twice.
+          withSandbox((integrated) => {
+            writeEntry(integrated.dir, releasedEntry);
+            writeEntry(integrated.dir, { change: 'feature-alpha', kind: 'additive', version: '1.28.0', summary: 'An additive change.' });
+            writeEntry(integrated.dir, { change: 'feature-beta', kind: 'additive', version: '1.29.0', summary: 'Another additive change.' });
+            writeContract(integrated.dir, '{"tools":[]}\n');
+            writeGenerated(integrated.dir, '1.29.0');
+
+            const integratedCheck = integrated.run(['--check']);
+            expect(integratedCheck.status).toBe(0);
+          });
+
+          rmSync(mergedBase, { recursive: true, force: true });
+        });
       });
     });
   });

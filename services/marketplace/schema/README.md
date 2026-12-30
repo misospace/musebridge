@@ -19,7 +19,9 @@ value and the branch checks run again on the new head.
   instead of one shared file. Each snapshot carries the tool's JSON schema shape plus a
   `constraints` inventory of the runtime contract constraints `z.toJSONSchema` cannot represent:
   every refinement check the JSON schema drops (kind, message, issue path, and the predicate
-  source for a `.refine`), plus behavioral probes for every `.refine` and `.superRefine` site.
+  source — the `.refine` predicate, or the `.superRefine` closure captured when the schema is
+  built, because zod wraps that closure and hides it), plus behavioral probes for every `.refine`
+  and `.superRefine` site.
   The probes sit on both sides of each rule's boundary — the largest accepted value and the
   first refused one for a threshold, every host root and lookalike for an allowlist, and
   registry members beside excluded codes for a currency — because a predicate source only names
@@ -89,6 +91,14 @@ only the entry version and the generated version file to the merged result.
 The integrator runs the same commands against the merge base. When the base moved since the branch
 was written, the assignment is rewritten to the next free version, so the branch is updated and
 reviewed again at its new head.
+
+Merge the base into the branch before assigning: the assignment requires the base's published
+entries to be present in the local ledger. Both branches may have written the one generated
+version file, so that merge can conflict on `src/schema-version.ts` when the branches assigned
+different versions. The conflict is mechanical — take either side — because the assignment
+rewrites the entry versions and regenerates the version file from the ledger anyway. After the
+assignment the branch passes its checks against the new base, and the final merge into the base is
+clean because the merge base already contains the base's version.
 
 The version is therefore final at integration time, not when the change is written. Two branches
 that start from the same base receive the same version, and the branch that is integrated second

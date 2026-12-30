@@ -1404,6 +1404,7 @@
       {
         "path": "anyOf[0]",
         "kind": "superRefine",
+        "predicate": "(result, ctx) => { if (result.status === \"published\") { if (result.listing_id === null) { ctx.addIssue({ code: \"custom\", message: \"a published result must carry a canonical provider listing id\", path: [\"listing_id\"] }); }; if (result.reconciliation !== undefined) { ctx.addIssue({ code: \"custom\", message: \"a confirmed publish has nothing to reconcile before retry\", path: [\"reconciliation\"] }); } }; if (result.status === \"unknown\") { if (result.listing_id !== null || result.url !== null) { ctx.addIssue({ code: \"custom\", message: \"an unknown result cannot name a listing identity it did not confirm\", path: [\"listing_id\"] }); }; if (result.reconciliation !== \"reconcile_before_retry\") { ctx.addIssue({ code: \"custom\", message: \"an unknown result must tell the caller to reconcile before any retry\", path: [\"reconciliation\"] }); } } }",
         "probes": [
           {
             "label": "confirmed publish",

@@ -370,6 +370,7 @@
       {
         "path": "anyOf[0]",
         "kind": "superRefine",
+        "predicate": "(page, ctx) => { if (page.next_cursor !== null && !isOwnListingsCursor(page.next_cursor)) { ctx.addIssue({ code: \"custom\", message: \"next_cursor must be a canonical opaque continuation token\", path: [\"next_cursor\"] }); }; if (page.coverage === \"complete\" && page.next_cursor !== null) { ctx.addIssue({ code: \"custom\", message: \"a complete page cannot carry a continuation cursor\", path: [\"next_cursor\"] }); }; // The served window is a subset of the observed set, so it can never be larger. A `complete` page // may legitimately be smaller (a later page of a set partly read already), and the schema cannot // know the cursor's offset, so this bound is the relation it can always prove. if (page.listings.length > page.observed_count) { ctx.addIssue({ code: \"custom\", message: \"a page cannot serve more listings than its observed set contains\", path: [\"observed_count\"] }); } }",
         "probes": [
           {
             "label": "empty observed page",
@@ -430,6 +431,7 @@
       {
         "path": "anyOf[0].listings[]",
         "kind": "superRefine",
+        "predicate": "(listing, ctx) => { // A draft is unpublished, so it carries no public URL; a backend serving both is a contradiction // the shared contract refuses rather than passes through. if (listing.status === \"draft\" && listing.url !== null) { ctx.addIssue({ code: \"custom\", message: \"a draft listing cannot carry a public url\", path: [\"url\"] }); } }",
         "probes": [
           {
             "label": "published listing",

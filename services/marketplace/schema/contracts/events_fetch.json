@@ -424,6 +424,7 @@
       {
         "path": "anyOf[0].event",
         "kind": "superRefine",
+        "predicate": "(event, ctx) => { // Consistency applies only when timing fields are present; local_date is never required to match starts_at's local day. if (event.time_precision === \"instant\" && event.starts_at === null) { ctx.addIssue({ code: \"custom\", message: \"time_precision instant requires starts_at\", path: [\"time_precision\"] }); }; if (event.time_precision === \"date\" && !(event.starts_at === null && typeof event.local_date === \"string\")) { ctx.addIssue({ code: \"custom\", message: \"time_precision date requires starts_at null and local_date present\", path: [\"time_precision\"] }); }; if (event.time_precision === \"unknown\" && !(event.starts_at === null && (event.local_date === null || event.local_date === undefined))) { ctx.addIssue({ code: \"custom\", message: \"time_precision unknown requires starts_at null and no confirmed local_date\", path: [\"time_precision\"] }); } }",
         "probes": [
           {
             "label": "instant event with a start time",
