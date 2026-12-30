@@ -67,6 +67,15 @@ const metaErrorBodySchema = z.object({
   }).strict()
 }).strict();
 
+// Wire-only timestamp bound: the date-time shape allows unbounded fractional digits, which
+// would defeat the byte caps sized on the wire schemas. This stays at the mautrix-meta
+// boundary; the public domain schema admits any valid ISO instant.
+const WIRE_ISO_DATE_TIME_MAX_LENGTH = 64;
+const wireIsoDateTimeSchema = z.string().datetime({ offset: true }).max(WIRE_ISO_DATE_TIME_MAX_LENGTH);
+const metaConversationMessageSchema = conversationMessageSchema.extend({
+  sent_at: wireIsoDateTimeSchema.optional()
+}).strict();
+
 // Wire responses. The tail read carries the same `tail` coverage contract the browser read
 // established (#146). The backfill wire coverage carries only the provider's own signals —
 // `has_more_before` plus a scanned-row count; `before` is echoed from the request and
@@ -83,12 +92,12 @@ export const metaThreadListResponseSchema = z.object({
 }).strict();
 
 export const metaThreadTailResponseSchema = z.object({
-  messages: z.array(conversationMessageSchema).max(200),
+  messages: z.array(metaConversationMessageSchema).max(200),
   coverage: conversationReadCoverageSchema
 }).strict();
 
 export const metaThreadBackfillResponseSchema = z.object({
-  messages: z.array(conversationMessageSchema).max(200),
+  messages: z.array(metaConversationMessageSchema).max(200),
   coverage: z.object({
     window: z.literal('backfill'),
     scanned_rows: z.number().int().nonnegative(),
@@ -285,8 +294,8 @@ export class MautrixMetaResponseTooLargeError extends Error {
 
 // Caps are sized per response type from the wire schemas above, counting free text and
 // `item_id` at six encoded bytes per character (a control character JSON-escapes to \uXXXX),
-// `thread_id` and timestamps at their ASCII length (timestamps are length-bounded in
-// domain.ts), and counts at their safe-integer digit count. A 100-thread page is at most
+// `thread_id` and timestamps at their ASCII length (wire timestamps are length-bounded
+// above), and counts at their safe-integer digit count. A 100-thread page is at most
 // ~880 KiB, so 1 MiB fits it; a 200-message page is at most ~2.5 MiB (2000-char text plus
 // a 128-char sender name per row), so 3 MiB fits it. One shared cap cannot fit both: 1 MiB
 // rejects valid message pages whose text is three UTF-8 bytes per character.

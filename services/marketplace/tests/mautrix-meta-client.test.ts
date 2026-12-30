@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { conversationMessageSchema, listingSchema } from '../src/domain.js';
 import {
   MautrixMetaClient,
   MautrixMetaContractError,
@@ -376,6 +377,40 @@ describe('MautrixMetaClient', () => {
     expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThanOrEqual(MAX_THREAD_LIST_RESPONSE_BYTES);
     const client = new MautrixMetaClient({ baseUrl, fetchImpl: async () => ok(body) });
     await expect(client.listThreads(20)).resolves.toMatchObject({ threads: expect.arrayContaining([expect.objectContaining({ thread_id: 'synth-thread-099' })]) });
+  });
+
+  it('bounds wire sent_at to 64 characters while the public schemas stay unbounded', async () => {
+    // '2025-03-01T10:00:00.' is 20 characters, plus the fraction and 'Z': 43 fraction
+    // digits make 64 characters and 44 make 65.
+    const timestamp = (fractionDigits: number) => `2025-03-01T10:00:00.${'0'.repeat(fractionDigits)}Z`;
+    expect(timestamp(43)).toHaveLength(64);
+    expect(timestamp(44)).toHaveLength(65);
+    const clientFor = (body: unknown) => new MautrixMetaClient({ baseUrl, fetchImpl: async () => ok(body) });
+    const tailWith = (sentAt: string) => clientFor({ messages: [{ text: 'Synthetic row.', sent_at: sentAt }], coverage: { window: 'tail', scanned_rows: 1, truncated: false } });
+    const backfillWith = (sentAt: string) => clientFor({ messages: [{ text: 'Synthetic row.', sent_at: sentAt }], coverage: { window: 'backfill', scanned_rows: 1, has_more_before: false } });
+    await expect(tailWith(timestamp(43)).readThreadTail('t1')).resolves.toMatchObject({ messages: [{ sent_at: timestamp(43) }] });
+    await expect(backfillWith(timestamp(43)).backfillThread('t1', Date.parse(timestamp(43)) + 1000, 25)).resolves.toMatchObject({ messages: [{ sent_at: timestamp(43) }] });
+    await expect(tailWith(timestamp(44)).readThreadTail('t1')).rejects.toBeInstanceOf(z.ZodError);
+    await expect(backfillWith(timestamp(44)).backfillThread('t1', Date.parse(timestamp(44)) + 1000, 25)).rejects.toBeInstanceOf(z.ZodError);
+    // The wire row stays strict: an extra field is still drift under the extended schema.
+    await expect(clientFor({ messages: [{ text: 'Synthetic row.', sent_at: timestamp(43), unexpected: 1 }], coverage: { window: 'tail', scanned_rows: 1, truncated: false } }).readThreadTail('t1')).rejects.toBeInstanceOf(z.ZodError);
+    // The public contract admits a valid ISO instant with more fractional digits than the
+    // wire bound allows, on both message rows and listings.
+    expect(conversationMessageSchema.parse({ text: 'Synthetic row.', sent_at: timestamp(100) })).toMatchObject({ sent_at: timestamp(100) });
+    expect(listingSchema.parse({
+      id: 'synth-listing-001',
+      url: 'https://example.com/marketplace/listing/synth-listing-001',
+      title: 'Contract item',
+      price: 10,
+      currency: 'USD',
+      location: 'Portland, OR',
+      posted_at: timestamp(100),
+      updated_at: null,
+      description: 'Contract item for timestamp tests.',
+      images: [],
+      seller: null,
+      state: 'active'
+    })).toMatchObject({ posted_at: timestamp(100) });
   });
 
   it('keeps the status as an unknown typed failure when a chunked error body exceeds the error cap', async () => {
