@@ -1,0 +1,614 @@
+{
+  "name": "events_fetch",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "type": "string"
+      },
+      "url": {
+        "format": "uri",
+        "maxLength": 2048,
+        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "event": {
+            "additionalProperties": false,
+            "properties": {
+              "classifications": {
+                "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              },
+              "currency": {
+                "anyOf": [
+                  {
+                    "pattern": "^[A-Z]{3}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              },
+              "local_date": {
+                "anyOf": [
+                  {
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "maxLength": 256,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "on_sale_end": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "on_sale_start": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "price_max": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "price_min": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "provider": {
+                "const": "ticketmaster",
+                "type": "string"
+              },
+              "starts_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "on_sale",
+                  "off_sale",
+                  "sold_out",
+                  "cancelled",
+                  "postponed",
+                  "rescheduled",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "time_precision": {
+                "enum": [
+                  "instant",
+                  "date",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "timezone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "venue": {
+                "anyOf": [
+                  {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "id",
+              "url",
+              "name",
+              "starts_at",
+              "timezone",
+              "status",
+              "price_min",
+              "price_max",
+              "currency",
+              "venue",
+              "location",
+              "on_sale_start",
+              "on_sale_end",
+              "classifications",
+              "images"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "event"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "ticketmaster",
+      "surface": "events"
+    }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Provide exactly one of id or url",
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1",
+        "probes": [
+          {
+            "label": "id only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "id and url together",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          },
+          {
+            "label": "neither id nor url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].event",
+        "kind": "superRefine",
+        "predicate": "(event, ctx) => { // Consistency applies only when timing fields are present; local_date is never required to match starts_at's local day. if (event.time_precision === \"instant\" && event.starts_at === null) { ctx.addIssue({ code: \"custom\", message: \"time_precision instant requires starts_at\", path: [\"time_precision\"] }); }; if (event.time_precision === \"date\" && !(event.starts_at === null && typeof event.local_date === \"string\")) { ctx.addIssue({ code: \"custom\", message: \"time_precision date requires starts_at null and local_date present\", path: [\"time_precision\"] }); }; if (event.time_precision === \"unknown\" && !(event.starts_at === null && (event.local_date === null || event.local_date === undefined))) { ctx.addIssue({ code: \"custom\", message: \"time_precision unknown requires starts_at null and no confirmed local_date\", path: [\"time_precision\"] }); } }",
+        "probes": [
+          {
+            "label": "instant event with a start time",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "date event with a local date and no start time",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown event with neither start time nor local date",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "event without a time precision",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "instant event without a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision instant requires starts_at"
+                }
+              ]
+            }
+          },
+          {
+            "label": "date event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision date requires starts_at null and local_date present"
+                }
+              ]
+            }
+          },
+          {
+            "label": "date event without a local date",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision date requires starts_at null and local_date present"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown event with a start time",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision unknown requires starts_at null and no confirmed local_date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown event with a local date",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "time_precision",
+                  "code": "custom",
+                  "message": "time_precision unknown requires starts_at null and no confirmed local_date"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].event.url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].event.local_date",
+        "kind": "refine",
+        "message": "Must be a valid calendar date",
+        "predicate": "(value) => { const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }",
+        "probes": [
+          {
+            "label": "leap day in a leap year",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "leap day in a common year",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "impossible month and day",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

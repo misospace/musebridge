@@ -1,0 +1,476 @@
+{
+  "name": "marketplace_fetch",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "type": "string"
+      },
+      "url": {
+        "format": "uri",
+        "maxLength": 2048,
+        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "listing": {
+            "additionalProperties": false,
+            "properties": {
+              "condition": {
+                "enum": [
+                  "new",
+                  "used_like_new",
+                  "used_good",
+                  "used_fair",
+                  "used",
+                  "refurbished",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "currency": {
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "description_coverage": {
+                "enum": [
+                  "preview",
+                  "observed_full",
+                  "truncated",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              },
+              "location": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "posted_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "price": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "seller": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "url": {
+                        "format": "uri",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "active",
+                  "sold",
+                  "pending",
+                  "removed",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updated_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "title",
+              "price",
+              "currency",
+              "location",
+              "posted_at",
+              "updated_at",
+              "description",
+              "images",
+              "seller",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "listing"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "marketplace"
+    }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "",
+        "kind": "refine",
+        "message": "Provide exactly one of id or url",
+        "predicate": "(input) => Number(input.id !== undefined) + Number(input.url !== undefined) === 1",
+        "probes": [
+          {
+            "label": "id only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url only",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "id and url together",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          },
+          {
+            "label": "neither id nor url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Provide exactly one of id or url"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].listing",
+        "kind": "refine",
+        "message": "A description with \"preview\" coverage must be at most 280 characters",
+        "issuePath": [
+          "description"
+        ],
+        "predicate": "(listing) => listing.description_coverage !== \"preview\" || listing.description.length <= MAX_LISTING_PREVIEW_DESCRIPTION_LENGTH",
+        "probes": [
+          {
+            "label": "preview at the preview bound",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "non-preview past the preview bound",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "preview past the preview bound",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "description",
+                  "code": "custom",
+                  "message": "A description with \"preview\" coverage must be at most 280 characters"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].listing.url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

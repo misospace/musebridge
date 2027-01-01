@@ -1,0 +1,313 @@
+{
+  "name": "messenger_meta_thread_backfill",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "format": "date-time",
+        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+        "type": "string"
+      },
+      "limit": {
+        "default": 25,
+        "maximum": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "thread_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "thread_id",
+      "before",
+      "limit"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "coverage": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                "type": "string"
+              },
+              "has_more_before": {
+                "type": "boolean"
+              },
+              "scanned_rows": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "window": {
+                "const": "backfill",
+                "type": "string"
+              }
+            },
+            "required": [
+              "window",
+              "before",
+              "scanned_rows",
+              "has_more_before",
+              "truncated"
+            ],
+            "type": "object"
+          },
+          "messages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "sender": {
+                  "enum": [
+                    "you",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                "sender_name": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "sent_at": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                  "type": "string"
+                },
+                "text": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "thread_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "thread_id",
+          "messages",
+          "coverage"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "messenger_meta"
+    }
+  },
+  "requires": {
+    "metaMethod": "backfillThread"
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "before",
+        "kind": "refine",
+        "message": "before must be a whole-millisecond ISO 8601 instant",
+        "predicate": "function isMillisecondInstant(value) { const fraction = /\\.(\\d+)/.exec(value)?.[1] ?? \"\"; return fraction.length <= 3; }",
+        "probes": [
+          {
+            "label": "whole-second instant",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "whole-millisecond instant",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "sub-millisecond instant",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "before must be a whole-millisecond ISO 8601 instant"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

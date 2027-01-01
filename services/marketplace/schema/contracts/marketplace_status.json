@@ -1,0 +1,181 @@
+{
+  "name": "marketplace_status",
+  "input": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "output": {
+    "additionalProperties": false,
+    "properties": {
+      "backend": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "capabilities": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "backend": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "currency": {
+              "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            },
+            "provider": {
+              "enum": [
+                "facebook",
+                "ebay",
+                "ticketmaster",
+                "threads"
+              ],
+              "type": "string"
+            },
+            "surface": {
+              "enum": [
+                "marketplace",
+                "shopping",
+                "messenger",
+                "messenger_meta",
+                "events",
+                "social"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "surface",
+            "provider",
+            "backend"
+          ],
+          "type": "object"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "events_backend": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "facebook_session": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "session_unknown",
+              "session_usable",
+              "session_needs_reauth"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "marketplace_session": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "session_unknown",
+              "session_usable",
+              "session_needs_reauth",
+              "disabled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "messenger_session": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "session_unknown",
+              "session_usable",
+              "session_needs_reauth",
+              "disabled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "messenger_transport": {
+        "enum": [
+          "browser",
+          "mautrix-meta"
+        ],
+        "type": "string"
+      },
+      "ok": {
+        "const": true,
+        "type": "boolean"
+      },
+      "schema_version": {
+        "const": "<schema_version>",
+        "type": "string"
+      },
+      "service_version": {
+        "const": "<service_version>",
+        "type": "string"
+      },
+      "shopping_backend": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "threads_backend": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      }
+    },
+    "required": [
+      "ok",
+      "service_version",
+      "schema_version",
+      "backend",
+      "capabilities"
+    ],
+    "type": "object"
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "marketplace"
+    }
+  },
+  "constraints": {
+    "input": [],
+    "output": []
+  }
+}

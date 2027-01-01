@@ -1,0 +1,299 @@
+{
+  "name": "consumer_threads_search",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "default": 10,
+        "maximum": 20,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "query": {
+        "allOf": [
+          {
+            "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+          },
+          {
+            "pattern": "\\S"
+          }
+        ],
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "query",
+      "limit"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "coverage": {
+            "additionalProperties": false,
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "searchable_fields": {
+                "items": {
+                  "enum": [
+                    "participants",
+                    "preview"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "type": "array"
+              },
+              "threads_observed": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "const": "recent-load",
+                "type": "string"
+              }
+            },
+            "required": [
+              "threads_observed",
+              "window",
+              "complete",
+              "searchable_fields"
+            ],
+            "type": "object"
+          },
+          "matches": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "matched_on": {
+                  "items": {
+                    "enum": [
+                      "participants",
+                      "preview"
+                    ],
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "participants": {
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                "preview": {
+                  "maxLength": 280,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "route": {
+                  "enum": [
+                    "plain",
+                    "e2ee"
+                  ],
+                  "type": "string"
+                },
+                "thread_id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "thread_id",
+                "route",
+                "matched_on"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "matches",
+          "truncated",
+          "coverage"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "messenger"
+    }
+  },
+  "requires": {
+    "method": "searchConsumerThreads"
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "query",
+        "kind": "trim"
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].matches[].thread_id",
+        "kind": "trim"
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

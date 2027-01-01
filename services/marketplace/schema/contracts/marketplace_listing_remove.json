@@ -1,0 +1,286 @@
+{
+  "name": "marketplace_listing_remove",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "idempotency_token": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+        "type": "string"
+      },
+      "listing_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "idempotency_token",
+      "listing_id"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "idempotency_token": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$",
+            "type": "string"
+          },
+          "listing_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "reconciliation": {
+            "const": "reconcile_before_retry",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "removed",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "status",
+          "listing_id",
+          "idempotency_token"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "send",
+    "scope": {
+      "account": "default",
+      "provider": "facebook",
+      "surface": "marketplace"
+    }
+  },
+  "requires": {
+    "marketplaceMethods": [
+      "removeListing",
+      "listOwnListings"
+    ]
+  },
+  "constraints": {
+    "input": [],
+    "output": [
+      {
+        "path": "anyOf[0]",
+        "kind": "superRefine",
+        "predicate": "(result, ctx) => { if (result.status === options.confirmedStatus) { if (result.listing_id === null) { ctx.addIssue({ code: \"custom\", message: `a ${options.confirmedStatus} result must carry a canonical provider listing id`, path: [\"listing_id\"] }); }; if (result.reconciliation !== undefined) { ctx.addIssue({ code: \"custom\", message: `a confirmed ${options.confirmedNoun} has nothing to reconcile before retry`, path: [\"reconciliation\"] }); } }; if (result.status === \"unknown\") { if (result.listing_id !== null) { ctx.addIssue({ code: \"custom\", message: \"an unknown result cannot name a listing identity it did not confirm\", path: [\"listing_id\"] }); }; if (result.reconciliation !== \"reconcile_before_retry\") { ctx.addIssue({ code: \"custom\", message: \"an unknown result must tell the caller to reconcile before any retry\", path: [\"reconciliation\"] }); } } }",
+        "probes": [
+          {
+            "label": "confirmed transition",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "unknown with a reconcile directive and no identity",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "confirmed without an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "a removed result must carry a canonical provider listing id"
+                }
+              ]
+            }
+          },
+          {
+            "label": "confirmed with a reconcile directive",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "a confirmed removal has nothing to reconcile before retry"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown naming an identity",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "listing_id",
+                  "code": "custom",
+                  "message": "an unknown result cannot name a listing identity it did not confirm"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unknown without a reconcile directive",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "reconciliation",
+                  "code": "custom",
+                  "message": "an unknown result must tell the caller to reconcile before any retry"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

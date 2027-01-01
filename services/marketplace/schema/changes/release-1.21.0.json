@@ -1,0 +1,6 @@
+{
+  "change": "release-1.21.0",
+  "kind": "additive",
+  "version": "1.21.0",
+  "summary": "The `marketplace_my_listings` own-listings read and the side-effect-free `marketplace_listing_prepare` tool ship with their output contracts and their authorization `subject_digest` (#222)."
+}

@@ -1,0 +1,625 @@
+{
+  "name": "threads_mentions_list",
+  "input": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "default": 10,
+        "maximum": 20,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "since": {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "limit"
+    ],
+    "type": "object"
+  },
+  "output": {
+    "anyOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "mentions": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "like_count": {
+                  "anyOf": [
+                    {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "media_type": {
+                  "enum": [
+                    "TEXT_POST",
+                    "IMAGE",
+                    "VIDEO",
+                    "CAROUSEL_ALBUM",
+                    "REPOST_FACADE",
+                    "UNKNOWN"
+                  ],
+                  "type": "string"
+                },
+                "media_urls": {
+                  "items": {
+                    "format": "uri",
+                    "maxLength": 2048,
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "type": "array"
+                },
+                "permalink": {
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                  "type": "string"
+                },
+                "posted_at": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "provider": {
+                  "const": "threads",
+                  "type": "string"
+                },
+                "reply_count": {
+                  "anyOf": [
+                    {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "text": {
+                  "anyOf": [
+                    {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "threads_user_id": {
+                  "anyOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "id",
+                "threads_user_id",
+                "permalink",
+                "text",
+                "media_type",
+                "media_urls",
+                "reply_count",
+                "like_count",
+                "posted_at"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "backend",
+          "mentions",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "action_required": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "code": {
+                "enum": [
+                  "AUTH_EXPIRED",
+                  "LOGIN_REQUIRED",
+                  "CAPTCHA_REQUIRED",
+                  "SESSION_INVALID",
+                  "RATE_LIMITED",
+                  "UPSTREAM_ERROR",
+                  "TIMEOUT",
+                  "NOT_FOUND",
+                  "INTERNAL_ERROR",
+                  "APPROVAL_REQUIRED",
+                  "ACTION_FORBIDDEN",
+                  "SURFACE_DISABLED"
+                ],
+                "type": "string"
+              },
+              "login_url": {
+                "format": "uri",
+                "maxLength": 2048,
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$",
+                "type": "string"
+              },
+              "message": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "retry_after": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submit_triggered": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "definition": {
+    "riskClass": "read",
+    "scope": {
+      "account": "default",
+      "provider": "threads",
+      "surface": "social"
+    }
+  },
+  "constraints": {
+    "input": [
+      {
+        "path": "since",
+        "kind": "refine",
+        "message": "Must be a valid calendar date",
+        "predicate": "(value) => { // A date-shaped string is not necessarily a calendar date: `2025-99-99` or `2025-02-30` // must be rejected rather than forwarded to the provider. Round-trip through UTC and // require every component to survive, so rollover dates fail closed. const [year, month, day] = value.split(\"-\").map(Number); const date = new Date(Date.UTC(year, month - 1, day)); return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day; }",
+        "probes": [
+          {
+            "label": "leap day in a leap year",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "first date at the endpoint minimum",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "leap day in a common year",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "day before the endpoint minimum",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "since",
+        "kind": "refine",
+        "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date",
+        "predicate": "(value) => { try { (0,mentionsSinceUnixSeconds)(value); return true; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "leap day in a leap year",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "first date at the endpoint minimum",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "leap day in a common year",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be a valid calendar date"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date"
+                }
+              ]
+            }
+          },
+          {
+            "label": "day before the endpoint minimum",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must not be earlier than the mentions endpoint minimum timestamp 1688540400 (2023-07-05T07:00:00Z), i.e. 2023-07-06 or later as a UTC calendar date"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "output": [
+      {
+        "path": "anyOf[0].mentions[].permalink",
+        "kind": "refine",
+        "message": "Must be an https URL on threads.net or threads.com",
+        "predicate": "(value) => { try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; const host = url.hostname.toLowerCase(); return isThreadsHost(host); } catch { return false; } }",
+        "probes": [
+          {
+            "label": "threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads host as a suffix of another host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net or threads.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "threads host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net or threads.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "media cdn host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net or threads.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "http permalink",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net or threads.com"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unrelated host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net or threads.com"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[0].mentions[].media_urls[]",
+        "kind": "refine",
+        "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host",
+        "predicate": "function isOfficialThreadsMediaUrl(value) { if (typeof value !== \"string\" || value.length > MAX_THREADS_MEDIA_URL_LENGTH) return false; try { const url = new URL(value); if (url.protocol !== \"https:\") return false; if (url.username || url.password) return false; return isOfficialMediaHost(url.hostname.toLowerCase()); } catch { return false; } }",
+        "probes": [
+          {
+            "label": "threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.net host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "www.threads.com host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "cdninstagram dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "fbcdn root host",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "fbcdn dotted subdomain",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "threads host as a suffix of another host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "threads host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "cdn host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "fbcdn host without a dot boundary",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "http media url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unrelated host",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an https URL on threads.net, threads.com, or an official Meta media CDN host"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "path": "anyOf[1].error.login_url",
+        "kind": "refine",
+        "message": "Must be an HTTP(S) URL",
+        "predicate": "(value) => { try { const url = new URL(value); return (url.protocol === \"http:\" || url.protocol === \"https:\") && !url.username && !url.password; } catch { return false; } }",
+        "probes": [
+          {
+            "label": "https url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "http url",
+            "outcome": {
+              "ok": true
+            }
+          },
+          {
+            "label": "url with userinfo",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          },
+          {
+            "label": "unparseable url",
+            "outcome": {
+              "issues": [
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid URL"
+                },
+                {
+                  "path": "",
+                  "code": "invalid_format",
+                  "message": "Invalid string: must match pattern /^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/@]+(?:[/?#][^\\s]*)?$/"
+                },
+                {
+                  "path": "",
+                  "code": "custom",
+                  "message": "Must be an HTTP(S) URL"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

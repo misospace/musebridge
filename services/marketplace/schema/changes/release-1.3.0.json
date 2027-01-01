@@ -1,0 +1,6 @@
+{
+  "change": "release-1.3.0",
+  "kind": "additive",
+  "version": "1.3.0",
+  "summary": "The runtime failure envelope gains the `SURFACE_DISABLED` policy code, so a surface that is switched off reports a typed failure instead of an empty success."
+}

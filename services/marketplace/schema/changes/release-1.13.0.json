@@ -1,0 +1,6 @@
+{
+  "change": "release-1.13.0",
+  "kind": "additive",
+  "version": "1.13.0",
+  "summary": "The `events_search` tool gains the optional region, classification, sort, and page inputs, and its optional `coverage` output object is added, reported only from validated echoed page metadata (#281)."
+}

@@ -1,0 +1,6 @@
+{
+  "change": "release-1.17.0",
+  "kind": "additive",
+  "version": "1.17.0",
+  "summary": "The `shopping` capability row of `marketplace_status` gains the optional `currency` field (#286). It reports the configured eBay marketplace currency (`EBAY_MARKETPLACE_ID`) and is absent whenever the shopping backend is fixture or host-injected rather than assembled from eBay config."
+}

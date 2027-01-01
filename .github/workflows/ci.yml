@@ -52,6 +52,28 @@ jobs:
         # mirror. These tests assert on ARIA roles and DOM structure, never rendered output, so
         # font coverage is not load-bearing. A missing library fails the Chromium launch loudly.
         run: npx playwright install chromium
+      - name: Check the schema change ledger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # The base commit is not in the shallow checkout, and the ledger check
+            # compares the branch against the ledger and snapshots of that commit.
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --depth=1 origin "$BASE_REF"
+            fi
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              base="$BASE_SHA"
+            else
+              base="FETCH_HEAD"
+            fi
+            node services/marketplace/scripts/schema-changes.mjs --check --require-assigned --base "$base"
+          else
+            node services/marketplace/scripts/schema-changes.mjs --check --require-assigned
+          fi
       - name: Typecheck
         run: npm run typecheck
       - name: Lint

@@ -16,6 +16,10 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "lint": "oxlint --type-aware src tests scripts",
+    "schema:check": "node scripts/schema-changes.mjs --check --require-assigned",
+    "schema:assign": "node scripts/schema-changes.mjs --assign",
+    "schema:history": "node scripts/schema-changes.mjs --history",
+    "schema:contract": "UPDATE_PUBLIC_CONTRACT=1 vitest run tests/public-contract.test.ts",
     "start": "node dist/index.js"
   },
   "dependencies": {

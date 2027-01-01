@@ -1,0 +1,6 @@
+{
+  "change": "release-1.9.0",
+  "kind": "additive",
+  "version": "1.9.0",
+  "summary": "The `consumer_threads_list` and `consumer_threads_search` tools and their coverage fields are added."
+}

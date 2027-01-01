@@ -1,0 +1,6 @@
+{
+  "change": "release-1.16.0",
+  "kind": "additive",
+  "version": "1.16.0",
+  "summary": "The `threads_profile_get` tool and its own-account profile output contract are added (#283). The input is empty, the live read rejects a response whose `id` differs from the configured account, and unknown optional profile metadata is `null`."
+}
