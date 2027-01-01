@@ -63,7 +63,7 @@ import {
 } from './domain.js';
 import { subjectDigest } from './authorization.js';
 import { FIXTURE_CONVERSATIONS, FIXTURE_LISTINGS, FIXTURE_OWN_LISTINGS, FIXTURE_OWN_LISTINGS_ACCOUNT, FIXTURE_SAVED_LISTINGS, FIXTURE_SELLER_REPUTATION_OBSERVATIONS } from './fixtures.js';
-import { listingMatchesSearchFilters, sortListingsForSearchOrder } from './marketplace-search-filters.js';
+import { applyMarketplaceSearchFilters, type MarketplaceSearchPriceBoundOutcome } from './marketplace-search-filters.js';
 import { searchConsumerThreads } from './consumer-thread-search.js';
 
 // Saved-listing discovery (#279): one bounded page of the caller's own saved bookmarks. The
@@ -160,6 +160,8 @@ export interface SellerReputationObservation {
 export interface MarketplaceSearchPage {
   listings: Listing[];
   coverage: MarketplaceSearchCoverage;
+  /** Built-in backends report the pre-limit bound outcome so dispatch does not re-judge a narrowed slice. */
+  priceBounds?: MarketplaceSearchPriceBoundOutcome;
 }
 
 export interface MarketplaceBackend {
@@ -640,34 +642,27 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
     const query = input.query.toLowerCase();
     const location = input.location.toLowerCase();
 
-    // The observation is the text/location search itself; the caller's price bounds are applied
-    // afterwards, like the browser path where a price filter drops already-valid cards. So
-    // `observed_cards` counts every text/location match and `truncated` covers both price-bound
-    // and limit drops — a set emptied by the price filter is a truncated window, never a
-    // provider-confirmed no-results.
+    // Bounds and filters apply after the text/location observation, so `observed_cards` counts every
+    // text/location match and a trimmed or emptied window reads truncated.
     const observed = this.listings.filter((listing) => {
       const matchesText = listing.title.toLowerCase().includes(query) || listing.description.toLowerCase().includes(query);
       const matchesLocation = listing.location.toLowerCase().includes(location);
       return matchesText && matchesLocation;
     });
 
-    const matching = observed.filter((listing) => {
-      const matchesMin = input.min_price === undefined || (listing.price !== null && listing.price >= input.min_price);
-      const matchesMax = input.max_price === undefined || (listing.price !== null && listing.price <= input.max_price);
-      return matchesMin && matchesMax;
-    });
-
-    // The fixture holds its whole synthetic set, so a requested filter is enforced before the limit
-    // slice and the window holds the best-matching entries rather than whatever the catalog order
-    // happened to surface first. Dispatch re-applies the same rule and owns the reported scope.
-    const now = new Date();
-    const requestedFilters = input.filters;
-    const filtered = requestedFilters === undefined
-      ? matching
-      : matching.filter((listing) => listingMatchesSearchFilters(listing, requestedFilters, now));
-    const ordered = input.filters?.sort === undefined
-      ? filtered
-      : sortListingsForSearchOrder(input.filters.sort, filtered);
+    // The fixture holds its whole synthetic set, so bounds and filters apply before the limit slice;
+    // dispatch re-applies the same rule and owns the reported scope.
+    const outcome = applyMarketplaceSearchFilters(
+      observed,
+      input.filters ?? {},
+      this.searchFilterSupport,
+      new Date(),
+      {
+        ...(input.min_price !== undefined ? { min_price: input.min_price } : {}),
+        ...(input.max_price !== undefined ? { max_price: input.max_price } : {})
+      }
+    );
+    const ordered = outcome.listings;
 
     // `completeness` keeps the public rule: any non-empty window is `unknown` — holding the set in
     // full is not the provider signal the contract requires — and only a window that observed zero
@@ -680,6 +675,10 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
       description_coverage: 'preview' as const
     }));
     const truncated = observed.length > listings.length;
+    const boundsRequested = input.min_price !== undefined || input.max_price !== undefined;
+    const priceBounds: MarketplaceSearchPriceBoundOutcome | undefined = !boundsRequested
+      ? undefined
+      : outcome.unapplied.includes('min_price') || outcome.unapplied.includes('max_price') ? 'unapplied' : 'applied';
     return {
       listings,
       coverage: {
@@ -687,7 +686,8 @@ export class FixtureBackend implements MarketplaceBackend, ConversationBackend {
         observed_cards: observed.length,
         truncated,
         completeness: observed.length === 0 ? 'provider_confirmed' : 'unknown'
-      }
+      },
+      ...(priceBounds !== undefined ? { priceBounds } : {})
     };
   }
 

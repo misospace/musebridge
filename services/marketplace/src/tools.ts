@@ -651,6 +651,7 @@ export function registerMarketplaceTools(
           // a scope, count, or exhaustion claim the backend never made.
           const returnedListings = Array.isArray(page) ? page : page.listings;
           const returnedCoverage: MarketplaceSearchCoverage | undefined = Array.isArray(page) ? undefined : page.coverage;
+          const returnedPriceBounds = Array.isArray(page) ? undefined : page.priceBounds;
           // Validate the backend's own returned window against the success contract before any local
           // filtering. A filter must never hide a malformed row or an over-bound page by dropping it
           // first: schema drift fails closed as INTERNAL_ERROR exactly as an unfiltered search does.
@@ -662,19 +663,22 @@ export function registerMarketplaceTools(
           });
           let listings = validatedPage.listings;
           let coverage = validatedPage.coverage;
-          // Requested filters are then enforced over the validated window for the dimensions this
-          // backend declares it can prove, and every requested dimension is reported (#280). A filter
-          // that dropped an otherwise valid card truncates the window, the rule a price bound already
-          // follows; an unprovable dimension is named in `unapplied`, never silently ignored. A
-          // dropped card also voids any provider-exhaustion claim: a window a filter emptied or
-          // trimmed must never read as provider-confirmed absence.
+          // Enforce requested filters and bounds over the validated window; a dropped or trimmed
+          // window truncates coverage and voids any provider-confirmation claim. Every requested
+          // dimension is reported, and a mixed-currency window declines a bound (#280, #340).
           let filters: MarketplaceSearchFilterReport | undefined;
-          if (searchInput.filters !== undefined) {
+          const boundsRequested = searchInput.min_price !== undefined || searchInput.max_price !== undefined;
+          if (searchInput.filters !== undefined || boundsRequested) {
             const outcome = applyMarketplaceSearchFilters(
               listings,
-              searchInput.filters,
+              searchInput.filters ?? {},
               backend.searchFilterSupport ?? [],
-              new Date()
+              new Date(),
+              {
+                ...(searchInput.min_price !== undefined ? { min_price: searchInput.min_price } : {}),
+                ...(searchInput.max_price !== undefined ? { max_price: searchInput.max_price } : {})
+              },
+              returnedPriceBounds
             );
             listings = outcome.listings;
             if (coverage !== undefined && outcome.dropped > 0) {

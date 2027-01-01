@@ -10,6 +10,14 @@ export interface MarketplaceSearchFilterOutcome {
   unapplied: MarketplaceSearchFilterField[];
 }
 
+/** Requested price bounds over the observed window, in the same units the caller asked for. */
+export interface MarketplaceSearchPriceBounds {
+  min_price?: number;
+  max_price?: number;
+}
+
+export type MarketplaceSearchPriceBoundOutcome = 'applied' | 'unapplied';
+
 function postedAtMs(listing: Listing): number | null {
   if (listing.posted_at === null) return null;
   const parsed = Date.parse(listing.posted_at);
@@ -30,8 +38,7 @@ export function listingMatchesSearchFilters(listing: Listing, filters: Marketpla
   return true;
 }
 
-/** True when priced rows in the window carry more than one currency. Amounts in different units are
- * incomparable, so no ranking over them is an observed fact (#337). Null prices carry no amount. */
+/** True when priced rows in the window carry more than one currency; amounts in different units are incomparable (#337). */
 function hasMixedPriceCurrencies(listings: readonly Listing[]): boolean {
   let unit: string | undefined;
   for (const listing of listings) {
@@ -42,6 +49,20 @@ function hasMixedPriceCurrencies(listings: readonly Listing[]): boolean {
     else if (currency !== unit) return true;
   }
   return false;
+}
+
+/** A price bound is enforceable only when priced rows in the window share one currency (#337). */
+export function priceBoundsEnforceable(listings: readonly Listing[]): boolean {
+  return !hasMixedPriceCurrencies(listings);
+}
+
+/** A bound excludes rows without an observed price and rows outside the requested range. */
+export function listingMatchesPriceBounds(listing: Listing, bounds: MarketplaceSearchPriceBounds): boolean {
+  if (bounds.min_price === undefined && bounds.max_price === undefined) return true;
+  if (listing.price === null) return false;
+  if (bounds.min_price !== undefined && listing.price < bounds.min_price) return false;
+  if (bounds.max_price !== undefined && listing.price > bounds.max_price) return false;
+  return true;
 }
 
 /** Stable local sort over the observed window. Unknown ordering facts sink to the end rather than
@@ -86,12 +107,15 @@ function sortFactObserved(order: MarketplaceSortOrder, listings: readonly Listin
  * fact that backend never reads; sort claims `applied` only when at least one surviving row carried
  * the ordering fact, so an empty window never claims an order it did not observe. `relevance` is
  * the order-preserving baseline and carries no ordering fact of its own: it is `applied` whenever
- * the window is non-empty, and never claims the provider's own ranking. */
+ * the window is non-empty, and never claims the provider's own ranking. Price bounds need no
+ * backend support declaration and apply only over a window whose priced rows share one currency. */
 export function applyMarketplaceSearchFilters(
   listings: readonly Listing[],
   filters: MarketplaceSearchFilters,
   supported: readonly MarketplaceSearchFilterField[],
-  now: Date
+  now: Date,
+  bounds: MarketplaceSearchPriceBounds = {},
+  boundsOutcome?: MarketplaceSearchPriceBoundOutcome
 ): MarketplaceSearchFilterOutcome {
   const applied: MarketplaceSearchFilterField[] = [];
   const unapplied: MarketplaceSearchFilterField[] = [];
@@ -103,6 +127,21 @@ export function applyMarketplaceSearchFilters(
     else unapplied.push(field);
   };
 
+  const requestedBounds: MarketplaceSearchFilterField[] = [];
+  if (bounds.min_price !== undefined) requestedBounds.push('min_price');
+  if (bounds.max_price !== undefined) requestedBounds.push('max_price');
+  if (requestedBounds.length > 0) {
+    // A mixed-currency window declines the bound; priced rows in different units are incomparable (#340).
+    const enforce = boundsOutcome === 'applied' || (boundsOutcome === undefined && priceBoundsEnforceable(kept));
+    if (enforce) {
+      const before = kept.length;
+      kept = kept.filter((listing) => listingMatchesPriceBounds(listing, bounds));
+      dropped += before - kept.length;
+      applied.push(...requestedBounds);
+    } else {
+      unapplied.push(...requestedBounds);
+    }
+  }
   if (filters.conditions !== undefined) {
     const conditions = filters.conditions;
     request('conditions', () => {

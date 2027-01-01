@@ -19,6 +19,12 @@ import {
   parseMarketplaceItemId,
   type FacebookMarket
 } from './facebook-marketplace-url.js';
+import {
+  listingMatchesPriceBounds,
+  priceBoundsEnforceable,
+  type MarketplaceSearchPriceBoundOutcome,
+  type MarketplaceSearchPriceBounds
+} from './marketplace-search-filters.js';
 
 export const MARKETPLACE_PAGE_KINDS = ['results', 'no_results', 'login', 'checkpoint', 'captcha', 'rate_limited', 'unknown'] as const;
 export type MarketplacePageKind = typeof MARKETPLACE_PAGE_KINDS[number];
@@ -292,6 +298,7 @@ export interface MarketplaceParseStats {
 export interface MarketplaceParseResult {
   listings: readonly Listing[];
   stats: MarketplaceParseStats;
+  priceBounds?: MarketplaceSearchPriceBoundOutcome;
 }
 
 const LOCATION_PATTERN = /^[A-Za-z .'-]+,\s*[A-Z]{2}$/;
@@ -362,7 +369,7 @@ export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceP
   }
 
   const skipReasons: Record<string, number> = {};
-  const skip = (reason: string): void => { skipReasons[reason] = (skipReasons[reason] ?? 0) + 1; };
+  const skip = (reason: string, count = 1): void => { skipReasons[reason] = (skipReasons[reason] ?? 0) + count; };
   const candidates: Listing[] = [];
   const seenIds = new Set<string>();
   const cardPriceTokens: number[] = [];
@@ -483,33 +490,38 @@ export function parseMarketplacePage(input: ParseMarketplaceInput): MarketplaceP
       continue;
     }
     seenIds.add(id);
-
-    if ((input.minPrice !== undefined || input.maxPrice !== undefined) && parsed.data.price === null) {
-      skip('price_filter');
-      continue;
-    }
-    if (input.minPrice !== undefined && (parsed.data.price ?? -1) < input.minPrice) {
-      skip('price_filter');
-      continue;
-    }
-    if (input.maxPrice !== undefined && (parsed.data.price ?? Number.POSITIVE_INFINITY) > input.maxPrice) {
-      skip('price_filter');
-      continue;
-    }
     candidates.push(parsed.data);
   }
 
-  const listings = candidates.slice(0, input.limit);
-  for (let index = input.limit; index < candidates.length; index += 1) skip('limit');
+  // A bound applies only when priced candidates share one currency; a mixed window keeps every candidate (#340).
+  const bounds: MarketplaceSearchPriceBounds = {
+    ...(input.minPrice !== undefined ? { min_price: input.minPrice } : {}),
+    ...(input.maxPrice !== undefined ? { max_price: input.maxPrice } : {})
+  };
+  const boundsRequested = input.minPrice !== undefined || input.maxPrice !== undefined;
+  const boundsEnforced = boundsRequested && priceBoundsEnforceable(candidates);
+  let bounded = candidates;
+  if (boundsEnforced) {
+    bounded = candidates.filter((candidate) => listingMatchesPriceBounds(candidate, bounds));
+    const dropped = candidates.length - bounded.length;
+    if (dropped > 0) skip('price_filter', dropped);
+  }
+  const priceBounds: MarketplaceSearchPriceBoundOutcome | undefined = boundsRequested
+    ? (boundsEnforced ? 'applied' : 'unapplied')
+    : undefined;
+
+  const listings = bounded.slice(0, input.limit);
+  for (let index = input.limit; index < bounded.length; index += 1) skip('limit');
   return {
     listings,
-    stats: { cardsSeen: input.page.cards.length, structurallyValid, duplicates, skipReasons, ambiguousPrices, cardPriceTokens }
+    stats: { cardsSeen: input.page.cards.length, structurallyValid, duplicates, skipReasons, ambiguousPrices, cardPriceTokens },
+    ...(priceBounds !== undefined ? { priceBounds } : {})
   };
 }
 
 export type MarketplaceSearchOutcome =
-  | { kind: 'listings'; listings: readonly Listing[]; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage }
-  | { kind: 'empty'; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage }
+  | { kind: 'listings'; listings: readonly Listing[]; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage; priceBounds?: MarketplaceSearchPriceBoundOutcome }
+  | { kind: 'empty'; stats: MarketplaceParseStats; coverage: MarketplaceSearchCoverage; priceBounds?: MarketplaceSearchPriceBoundOutcome }
   | { kind: 'error'; code: 'LOGIN_REQUIRED' | 'CAPTCHA_REQUIRED' | 'SESSION_INVALID' | 'RATE_LIMITED' | 'UPSTREAM_ERROR'; message: string };
 
 export const MARKETPLACE_ITEM_KINDS = ['item', 'unavailable', 'login', 'checkpoint', 'captcha', 'rate_limited', 'unknown'] as const;
@@ -671,7 +683,12 @@ export function interpretMarketplacePage(input: ParseMarketplaceInput): Marketpl
   // were present and the page exposes no signal that the provider has no further results.
   const coverage = searchCoverageOf(input.page, result.stats, result.listings.length, false);
   if (result.listings.length > 0) return { kind: 'listings', ...result, coverage };
-  return { kind: 'empty', stats: result.stats, coverage };
+  return {
+    kind: 'empty',
+    stats: result.stats,
+    coverage,
+    ...(result.priceBounds !== undefined ? { priceBounds: result.priceBounds } : {})
+  };
 }
 
 // Truthful search-window coverage (#277), kept pure so the exact semantics are unit-testable without a

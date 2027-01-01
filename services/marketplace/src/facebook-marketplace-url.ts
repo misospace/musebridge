@@ -109,6 +109,7 @@ export interface MarketplaceSearchUrlInput {
   readonly baseUrl: string;
   readonly market: FacebookMarket;
   readonly query: string;
+  // Retained for direct URL-builder callers; FacebookMarketplaceBackend.search sends neither bound (#340).
   readonly minPrice?: number;
   readonly maxPrice?: number;
 }

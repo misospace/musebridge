@@ -239,6 +239,77 @@ describe('applyMarketplaceSearchFilters', () => {
   });
 });
 
+describe('price bounds over the observed window (#340)', () => {
+  it('declines a bound over a window that mixes currencies and keeps every row in order', () => {
+    const eur = makeListing('f-bound-mix-a', { price: 5, currency: 'EUR' });
+    const usdHigh = makeListing('f-bound-mix-b', { price: 300 });
+    const usdLow = makeListing('f-bound-mix-c', { price: 10 });
+    const outcome = applyMarketplaceSearchFilters(
+      [eur, usdHigh, usdLow],
+      {},
+      [],
+      NOW,
+      { min_price: 10, max_price: 100 }
+    );
+    expect(outcome.applied).toEqual([]);
+    expect(outcome.unapplied).toEqual(['min_price', 'max_price']);
+    expect(ids(outcome.listings)).toEqual(['f-bound-mix-a', 'f-bound-mix-b', 'f-bound-mix-c']);
+    expect(outcome.dropped).toBe(0);
+  });
+
+  it('applies a bound over a single-currency window and drops the rows outside it', () => {
+    const inside = makeListing('f-bound-usd-a', { price: 20 });
+    const below = makeListing('f-bound-usd-b', { price: 5 });
+    const above = makeListing('f-bound-usd-c', { price: 300 });
+    const noPrice = makeListing('f-bound-usd-d', { price: null });
+    const outcome = applyMarketplaceSearchFilters(
+      [inside, below, above, noPrice],
+      {},
+      [],
+      NOW,
+      { min_price: 10, max_price: 100 }
+    );
+    expect(outcome.applied).toEqual(['min_price', 'max_price']);
+    expect(outcome.unapplied).toEqual([]);
+    expect(ids(outcome.listings)).toEqual(['f-bound-usd-a']);
+    expect(outcome.dropped).toBe(3);
+  });
+
+  it('enforces a bound whatever the backend declares, and over an empty window', () => {
+    const outcome = applyMarketplaceSearchFilters([], {}, [], NOW, { min_price: 10 });
+    expect(outcome.applied).toEqual(['min_price']);
+    expect(outcome.unapplied).toEqual([]);
+    expect(outcome.listings).toEqual([]);
+  });
+
+  it('applies a bound before the sort so a price order sees only the surviving amounts', () => {
+    const high = makeListing('f-bound-sort-a', { price: 300 });
+    const low = makeListing('f-bound-sort-b', { price: 10 });
+    const outside = makeListing('f-bound-sort-c', { price: 5 });
+    const outcome = applyMarketplaceSearchFilters(
+      [high, low, outside],
+      { sort: 'price_asc' },
+      ['sort'],
+      NOW,
+      { min_price: 10 }
+    );
+    expect(outcome.applied).toEqual(['sort', 'min_price']);
+    expect(ids(outcome.listings)).toEqual(['f-bound-sort-b', 'f-bound-sort-a']);
+  });
+
+  it('orders the bound fields canonically beside the requested filter dimensions', () => {
+    const outcome = applyMarketplaceSearchFilters(
+      [makeListing('f-order-bounds', { condition: 'new', posted_at: daysBeforeNow(1) })],
+      { sort: 'newest', delivery: 'shipping', max_age_days: 30, conditions: ['new'] },
+      ['conditions', 'sort'],
+      NOW,
+      { min_price: 5 }
+    );
+    expect(outcome.applied).toEqual(['conditions', 'sort', 'min_price']);
+    expect(outcome.unapplied).toEqual(['max_age_days', 'delivery']);
+  });
+});
+
 describe('marketplaceSearchFiltersSchema', () => {
   it('rejects non-object filters and unknown keys inside filters', () => {
     for (const bad of [[], 'new', 5, null, { color: 'red' }]) {
@@ -340,5 +411,30 @@ describe('FixtureBackend.search with filters', () => {
     expect(page.listings).toEqual(baseline.listings);
     expect(page.coverage).toEqual(baseline.coverage);
     expect(Object.keys(page)).toEqual(['listings', 'coverage']);
+  });
+
+  it('keeps every card of a mixed-currency fixture window: the bound is declined, not applied (#340)', () => {
+    const listings = [
+      makeListing('f-fix-mix-a', { price: 500, currency: 'EUR' }),
+      makeListing('f-fix-mix-b', { price: 10 }),
+      makeListing('f-fix-mix-c', { price: 30, currency: 'GBP' })
+    ];
+    const page = new FixtureBackend(listings).search(testItemSearch({ min_price: 5, max_price: 100, limit: 2 }), signal);
+    // The declined bound drops no card, so the limit slice alone decides the window.
+    expect(ids(page.listings)).toEqual(['f-fix-mix-a', 'f-fix-mix-b']);
+    expect(page.coverage).toMatchObject({ observed_cards: 3, truncated: true });
+    expect(page.priceBounds).toBe('unapplied');
+  });
+
+  it('still drops the out-of-range cards of a single-currency fixture window', () => {
+    const listings = [
+      makeListing('f-fix-usd-a', { price: 10 }),
+      makeListing('f-fix-usd-b', { price: 30 }),
+      makeListing('f-fix-usd-c', { price: 500 })
+    ];
+    const page = new FixtureBackend(listings).search(testItemSearch({ min_price: 5, max_price: 100 }), signal);
+    expect(ids(page.listings)).toEqual(['f-fix-usd-a', 'f-fix-usd-b']);
+    expect(page.coverage).toMatchObject({ observed_cards: 3, truncated: true });
+    expect(page.priceBounds).toBe('applied');
   });
 });

@@ -147,12 +147,11 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
 
     await this.credentialRecovery.ensureUsableSession(signal);
 
+    // Price bounds are enforced locally over the observed window, never as a provider URL parameter (#340).
     const searchUrl = assertFacebookOrigin(buildMarketplaceSearchUrl({
       baseUrl: this.probe.baseUrl,
       market,
-      query: input.query,
-      ...(input.min_price !== undefined ? { minPrice: input.min_price } : {}),
-      ...(input.max_price !== undefined ? { maxPrice: input.max_price } : {})
+      query: input.query
     }));
 
     let extracted: ExtractedMarketplacePage;
@@ -226,7 +225,11 @@ export class FacebookMarketplaceBackend implements MarketplaceBackend {
     this.logger.error('Facebook Marketplace search parse diagnostics:', marketplaceSearchParseDiagnostic(outcome.stats));
     // Coverage is composed by the pure interpreter (`searchCoverageOf`), unit-tested without a browser.
     // `outcome` is already narrowed to listings-or-empty (the error branch threw above).
-    return { listings: outcome.kind === 'listings' ? [...outcome.listings] : [], coverage: outcome.coverage };
+    return {
+      listings: outcome.kind === 'listings' ? [...outcome.listings] : [],
+      coverage: outcome.coverage,
+      ...(outcome.priceBounds !== undefined ? { priceBounds: outcome.priceBounds } : {})
+    };
   }
 
   async fetch(input: ReturnType<typeof fetchInputSchema.parse>, signal: AbortSignal): Promise<Listing | null> {
