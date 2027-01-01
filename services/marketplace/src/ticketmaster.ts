@@ -1,6 +1,7 @@
 import { drainErrorBody } from './error-body.js';
 import { normalizeRetryAfterHeader } from './retry-after.js';
 import { resolveCredentialBaseUrl } from './credential-url.js';
+import { readBoundedBody } from './bounded-body.js';
 
 export interface TicketmasterClientOptions {
   apiKey: string;
@@ -108,48 +109,12 @@ export class TicketmasterClient {
       headers: { Accept: 'application/json' }, signal
     });
     if (!response.ok) throw await responseError(response);
-    const body = await readBoundedBody(response);
+    // Bounded read (#367): neither JSON.parse nor the underflow audit ever sees an
+    // unbounded body.
+    const body = await readBoundedBody(response, MAX_RESPONSE_BYTES, () => new TicketmasterResponseTooLargeError());
     const payload = JSON.parse(body);
     return { payload, underflowed: markUnderflowedNumbers(body, payload, target) };
   }
-}
-
-// Read the success body with a hard byte cap, cancelling as soon as the stream crosses it, so
-// neither JSON.parse nor the underflow audit ever sees an unbounded body (#367). The header is a
-// fast path only; the count over the chunks is what enforces the cap. Either refusal cancels the
-// stream it abandons, because a provider that stalls after sending headers must not keep the
-// connection occupied after the tool has returned, and a cancellation that fails never masks the
-// typed size error.
-async function readBoundedBody(response: Response): Promise<string> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new TicketmasterResponseTooLargeError();
-  }
-  if (response.body === null) return '';
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (value !== undefined) {
-        total += value.byteLength;
-        if (total > MAX_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => undefined);
-          throw new TicketmasterResponseTooLargeError();
-        }
-        chunks.push(value);
-      }
-      if (done) break;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  let body = '';
-  for (const chunk of chunks) body += decoder.decode(chunk, { stream: true });
-  return body + decoder.decode();
 }
 
 // A JSON number that states a nonzero amount but decodes to zero (`1e-400` -> +0) is
